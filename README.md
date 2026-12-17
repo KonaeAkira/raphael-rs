@@ -14,6 +14,7 @@ It produces crafting macros that are tailored to your stats.
 
 - [Optimal macro selection](#optimal-macro-selection)
 - [How does it work?](#how-does-it-work)
+- [Running the native version](#running-the-native-version)
 - [Building from source](#building-from-source)
   - [Native GUI](#native-gui)
   - [Web GUI](#web-gui)
@@ -39,6 +40,31 @@ If you find a macro that beats the generated macro according to the specificatio
 
 - Short answer: Branch-and-bound, best-first-search, dynamic programming, Pareto optimization.
 - Long answer: [Algorithm Overview](https://github.com/KonaeAkira/raphael-rs/wiki/Algorithm-Overview)
+
+## Running the native version
+
+The solver's native version can be downloaded as a prebuilt application from the
+[Releases](https://github.com/KonaeAkira/raphael-rs/releases) page, or alternatively via the
+[Nix](https://nixos.org) package manager. The latter also bundles [the CLI](#native-cli) in the package.
+
+### Running the native GUI in an ephemeral shell
+```bash
+nix-shell -p raphael-xiv --run raphael-gui
+```
+
+### Installing the solver on your machine
+Non-NixOS
+```bash
+nix-env -iA nixos.raphael-xiv
+```
+
+NixOS (in `configuration.nix`)
+```nix
+  environment.systemPackages = [
+    [...]
+    pkgs.raphael-xiv
+  ];
+```
 
 ## Building from source
 
