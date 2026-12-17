@@ -80,7 +80,8 @@ pub mod update {
 
     use raphael_translations::t;
 
-    const GH_RELEASE_API: &str = "https://api.github.com/repos/KonaeAkira/raphael-rs/releases/latest";
+    const GH_RELEASE_API: &str =
+        "https://api.github.com/repos/KonaeAkira/raphael-rs/releases/latest";
     const GH_RELEASE_URL: &str = "https://github.com/KonaeAkira/raphael-rs/releases/latest";
 
     static CURRENT_VERSION: LazyLock<semver::Version> =
@@ -200,16 +201,17 @@ pub mod update {
             UpdateStatus::None => rsx! {},
             UpdateStatus::Available {
                 latest_version,
+                #[cfg_attr(not(feature = "auto-update"), expect(unused_variables))]
                 asset_url,
-            } => cfg_select! {
-                feature = "auto-update" => {
+            } => {
+                #[cfg(feature = "auto-update")]
+                {
                     rsx! {
                         crate::ui::Modal {
                             title: t!(locale, "New version available!"),
                             size: "sm",
                             onclose: move |_| close(),
                             footer: rsx! {
-                                
                                 if let Some(asset_url) = asset_url {
                                     button {
                                         class: "btn primary",
@@ -228,8 +230,9 @@ pub mod update {
                             }
                         }
                     }
-                },
-                _ => {
+                }
+                #[cfg(not(feature = "auto-update"))]
+                {
                     rsx! {
                         crate::ui::Modal {
                             title: t!(locale, "New version available!"),
@@ -245,7 +248,7 @@ pub mod update {
                         }
                     }
                 }
-            },
+            }
             #[cfg(feature = "auto-update")]
             UpdateStatus::Updating => rsx! {
                 crate::ui::Modal {

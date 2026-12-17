@@ -41,19 +41,16 @@ pub fn Dialogs() -> Element {
     }
 }
 
-cfg_select! {
-    all(not(target_arch = "wasm32"), feature = "detect-update") => {
-        fn native_dialogs() -> Element {
-            rsx! {
-                crate::native::update::UpdateDialogs {}
-            }
-        }
-    },
-    _ => {
-        fn native_dialogs() -> Element {
-            rsx! {}
-        }
+#[cfg(all(not(target_arch = "wasm32"), feature = "detect-update"))]
+fn native_dialogs() -> Element {
+    rsx! {
+        crate::native::update::UpdateDialogs {}
     }
+}
+
+#[cfg(any(target_arch = "wasm32", not(feature = "detect-update")))]
+fn native_dialogs() -> Element {
+    rsx! {}
 }
 
 #[component]
