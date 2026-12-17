@@ -1,6 +1,4 @@
-use std::io::Read;
-#[cfg(feature = "update-toml")]
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 
 use toml_edit::DocumentMut;
 
@@ -30,9 +28,11 @@ pub fn generate_toml_entry_hash(string_literal_body: &str) -> String {
 }
 
 pub fn get_translations(literal_details: StringLiteralDetails) -> Vec<Translation> {
+    let update_toml = std::env::var("RAPHAEL_TRANSLATIONS_UPDATE_TOML").is_ok();
+
     let hash = &generate_toml_entry_hash(&literal_details.body);
 
-    let mut toml_file = open_translation_toml_file();
+    let mut toml_file = open_translation_toml_file(update_toml);
     let mut doc = String::new();
     toml_file.read_to_string(&mut doc).unwrap();
     let mut doc = doc
@@ -50,38 +50,35 @@ pub fn get_translations(literal_details: StringLiteralDetails) -> Vec<Translatio
                 translations.push(Translation::new(language_key, str, &literal_details));
             }
         }
-        #[cfg(feature = "update-toml")]
-        if item["version"].as_str().unwrap() != env!("CARGO_PKG_VERSION") {
-            item["version"] = toml_edit::value(env!("CARGO_PKG_VERSION"));
-            let mut arr = toml_edit::Array::new();
-            arr.push(literal_details.source_location_string());
-            item["appearances"] = toml_edit::value(arr);
-        } else {
-            let appearances = item["appearances"].as_array_mut().unwrap();
-            let source_location = literal_details.source_location_string();
-            if !appearances
-                .iter()
-                .any(|value| value.as_str().is_some_and(|str| str == source_location))
-            {
-                appearances.push(source_location);
+        if update_toml {
+            if item["version"].as_str().unwrap() != env!("CARGO_PKG_VERSION") {
+                item["version"] = toml_edit::value(env!("CARGO_PKG_VERSION"));
+                let mut arr = toml_edit::Array::new();
+                arr.push(literal_details.source_location_string());
+                item["appearances"] = toml_edit::value(arr);
+            } else {
+                let appearances = item["appearances"].as_array_mut().unwrap();
+                let source_location = literal_details.source_location_string();
+                if !appearances
+                    .iter()
+                    .any(|value| value.as_str().is_some_and(|str| str == source_location))
+                {
+                    appearances.push(source_location);
+                }
             }
         }
-    } else {
-        #[cfg(feature = "update-toml")]
-        {
-            doc[hash] = toml_edit::table();
-            doc[hash]["en"] = format!("'''{}'''", literal_details.body)
-                .parse::<toml_edit::Item>()
-                .unwrap();
-            doc[hash]["version"] = toml_edit::value(env!("CARGO_PKG_VERSION"));
-            let mut arr = toml_edit::Array::new();
-            arr.push(literal_details.source_location_string());
-            doc[hash]["appearances"] = toml_edit::value(arr);
-        }
+    } else if update_toml {
+        doc[hash] = toml_edit::table();
+        doc[hash]["en"] = format!("'''{}'''", literal_details.body)
+            .parse::<toml_edit::Item>()
+            .unwrap();
+        doc[hash]["version"] = toml_edit::value(env!("CARGO_PKG_VERSION"));
+        let mut arr = toml_edit::Array::new();
+        arr.push(literal_details.source_location_string());
+        doc[hash]["appearances"] = toml_edit::value(arr);
     }
 
-    #[cfg(feature = "update-toml")]
-    {
+    if update_toml {
         toml_file.set_len(0).unwrap();
         toml_file.rewind().unwrap();
         toml_file

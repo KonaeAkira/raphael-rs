@@ -1,4 +1,3 @@
-#[cfg(feature = "update-toml")]
 use std::io::{Read, Seek, Write};
 
 #[path = "src/util.rs"]
@@ -10,6 +9,9 @@ fn main() {
         "cargo:rerun-if-env-changed={}",
         util::RAPHAEL_TRANSLATIONS_TOML_ENV
     );
+    println!("cargo:rerun-if-env-changed=RAPHAEL_TRANSLATIONS_RESET_APPEARANCES");
+    println!("cargo:rerun-if-env-changed=RAPHAEL_TRANSLATIONS_UPDATE_TOML");
+
     println!(
         "cargo::rerun-if-changed={}",
         toml_path
@@ -17,9 +19,8 @@ fn main() {
             .expect("Translation TOML file path is not valid unicode!")
     );
 
-    #[cfg(feature = "update-toml")]
     if std::env::var("RAPHAEL_TRANSLATIONS_RESET_APPEARANCES").is_ok() {
-        let mut toml_file = util::open_translation_toml_file();
+        let mut toml_file = util::open_translation_toml_file(true);
         let mut doc = String::new();
         toml_file.read_to_string(&mut doc).unwrap();
         let mut doc = doc

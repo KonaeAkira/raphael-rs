@@ -1,6 +1,6 @@
 [package]
 name = "raphael-translations"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 
 [lints]
@@ -20,7 +20,3 @@ base64 = "0.22"
 
 [build-dependencies]
 toml_edit = { workspace = true }
-
-[features]
-default = []
-update-toml = ["proc-macro2/span-locations"]
