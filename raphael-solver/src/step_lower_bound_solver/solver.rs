@@ -92,6 +92,9 @@ impl<'alloc> StepLbSolver<'alloc> {
         }
         let initial_state = SimulationState::new(&self.context.settings.simulator_settings);
         for budget in precomputed_budget.saturating_add(1)..=total_budget {
+            if self.context.interrupt_signal.is_set() {
+                return Err(SolverException::Interrupted);
+            }
             self.quality_upper_bound(initial_state, NonZeroU8::new(budget).unwrap())?;
             self.precomputed_budget = Some(budget);
         }
