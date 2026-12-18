@@ -9,7 +9,7 @@ use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
 use crate::quality_upper_bound_solver::{
     QualityUbSolverShard, QualityUbSolverStats, QualityUbStates,
 };
-use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats, StepLbStates};
+use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats};
 use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
 use crate::{FinishSolver, QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
@@ -145,6 +145,13 @@ impl<'a> MacroSolver<'a> {
                 return Err(SolverException::Interrupted);
             }
 
+            if score.quality_upper_bound >= self.settings.max_quality()
+                && score.steps_lower_bound != u8::MAX
+            {
+                let budget = score.steps_lower_bound.saturating_add(1);
+                step_lb_solver.extend_precompute(budget)?;
+            }
+
             let create_worker_data = || WorkerData {
                 settings: &self.settings,
                 finish_solver: &self.finish_solver,
@@ -207,7 +214,6 @@ impl<'a> MacroSolver<'a> {
             // Extend inner solvers with local states from all workers.
             for worker_result in worker_results {
                 quality_ub_solver.extend_solved_states(worker_result.quality_ub_states);
-                step_lb_solver.extend_solved_states(worker_result.step_lb_states);
             }
 
             (self.progress_callback)(search_queue.runtime_stats().processed_nodes);
@@ -237,7 +243,6 @@ impl<'a> MacroSolver<'a> {
 
 struct WorkerResult<'alloc> {
     quality_ub_states: QualityUbStates<'alloc>,
-    step_lb_states: StepLbStates<'alloc>,
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
     best_intermediate_solution: Option<Solution>,
@@ -260,7 +265,6 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
             .sort_by_key(|candidate| candidate.score);
         WorkerResult {
             quality_ub_states: self.quality_ub_solver_shard.solved_states(),
-            step_lb_states: self.step_lb_solver_shard.solved_states(),
             min_accepted_score: self.min_accepted_score,
             candidate_states: self.candidate_states,
             best_intermediate_solution: self.best_intermediate_solution,
