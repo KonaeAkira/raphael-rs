@@ -35,7 +35,7 @@ pub fn Header() -> Element {
                     span { class: "brand-name", "Raphael" }
                     span { class: "brand-sub", "| FFXIV Crafting Solver" }
                 }
-                span { class: "pill", "v{env!(\"CARGO_PKG_VERSION\")}" }
+                VersionNumber { }
             }
             nav { class: "links",
                 ExternalLink {
@@ -75,6 +75,31 @@ pub fn Header() -> Element {
                 }
             }
         }
+    }
+}
+
+#[component]
+fn VersionNumber() -> Element {
+    #[cfg(feature = "detect-update")]
+    {
+        use crate::native::update::{UPDATE_STATUS_SIGNAL, UpdateStatus};
+
+        rsx! {
+            if UPDATE_STATUS_SIGNAL() == UpdateStatus::AvailableInactive {
+                button {
+                    class: "pill",
+                    class: "primary",
+                    onclick: move |_| *UPDATE_STATUS_SIGNAL.write() = UpdateStatus::Available,
+                    "v{env!(\"CARGO_PKG_VERSION\")}"
+                }
+            } else {
+                span { class: "pill", "v{env!(\"CARGO_PKG_VERSION\")}" }
+            }
+        }
+    }
+    #[cfg(not(feature = "detect-update"))]
+    {
+        rsx! { span { class: "pill", "v{env!(\"CARGO_PKG_VERSION\")}" } }
     }
 }
 

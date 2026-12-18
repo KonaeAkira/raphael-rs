@@ -93,6 +93,8 @@ pub mod update {
     static LATEST_VERSION: OnceLock<LatestVersion> = OnceLock::new();
 
     static UPDATE_STATUS: LazyLock<Mutex<UpdateStatus>> = LazyLock::new(Mutex::default);
+    pub static UPDATE_STATUS_SIGNAL: GlobalSignal<UpdateStatus> =
+        GlobalSignal::new(|| UpdateStatus::Fetching);
 
     #[derive(Debug, Clone)]
     struct LatestVersion {
@@ -101,7 +103,7 @@ pub mod update {
     }
 
     #[derive(Debug, Clone, Default, PartialEq)]
-    enum UpdateStatus {
+    pub enum UpdateStatus {
         #[default]
         Fetching,
         UpToDate,
@@ -209,33 +211,31 @@ pub mod update {
     pub fn UpdateDialogs() -> Element {
         let locale = crate::ui::use_app_context().read().locale;
         // The update status is changed from background threads, so it is polled.
-        let current_status = UPDATE_STATUS.lock().unwrap().clone();
-        let mut status = use_signal(|| current_status.clone());
         let mut signal_sync_future = use_future(move || async move {
             loop {
                 let current = UPDATE_STATUS.lock().unwrap().clone();
-                if *status.peek() != current {
-                    status.set(current);
+                if *UPDATE_STATUS_SIGNAL.peek() != current {
+                    *UPDATE_STATUS_SIGNAL.write() = current;
                 }
                 crate::platform::sleep(web_time::Duration::from_millis(250)).await;
             }
         });
 
-        let mut close = move || {
+        let close = move || {
             set_update_status(UpdateStatus::AvailableInactive);
-            status.set(UpdateStatus::AvailableInactive);
+            *UPDATE_STATUS_SIGNAL.write() = UpdateStatus::AvailableInactive;
         };
-        let mut ignore = move |latest_version: &semver::Version| {
+        let ignore = move |latest_version: &semver::Version| {
             save_single_value(
                 IGNORED_UPDATE_VERSION.to_owned(),
                 format!("\"{latest_version}\""),
             );
             log::info!("Ignored latest version: {latest_version}.");
             set_update_status(UpdateStatus::AvailableInactive);
-            status.set(UpdateStatus::AvailableInactive);
+            *UPDATE_STATUS_SIGNAL.write() = UpdateStatus::AvailableInactive;
         };
 
-        match status() {
+        match UPDATE_STATUS_SIGNAL() {
             UpdateStatus::Fetching => rsx! {},
             UpdateStatus::UpToDate | UpdateStatus::AvailableInactive => {
                 signal_sync_future.cancel();
@@ -261,7 +261,7 @@ pub mod update {
                                         class: "btn primary",
                                         onclick: move |_| {
                                             set_update_status(UpdateStatus::Updating);
-                                            status.set(UpdateStatus::Updating);
+                                            *UPDATE_STATUS_SIGNAL.write() = UpdateStatus::Updating;
                                             signal_sync_future.restart();
                                             download_and_replace_executable(asset_url);
                                         },
