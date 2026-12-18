@@ -73,7 +73,8 @@ fn main() {
     use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
 
     init_logging();
-    native::check_for_update();
+    #[cfg(feature = "detect-update")]
+    native::update::check_for_update();
 
     let window = WindowBuilder::new()
         .with_title("Raphael XIV")

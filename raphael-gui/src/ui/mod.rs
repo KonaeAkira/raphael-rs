@@ -11,7 +11,7 @@ mod stats_edit;
 mod virtual_list;
 mod widgets;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "detect-update"))]
 pub use widgets::Modal;
 
 use dioxus::{core::Task, prelude::*};

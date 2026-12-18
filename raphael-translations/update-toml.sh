@@ -2,7 +2,9 @@
 
 set -exo pipefail
 
-RAPHAEL_TRANSLATIONS_RESET_APPEARANCES=true \
-cargo build --package raphael-gui --features=raphael-translations/update-toml
+export RAPHAEL_TRANSLATIONS_UPDATE_TOML=true
 
-cargo build --package raphael-gui --features=raphael-translations/update-toml --config ./.cargo/config_wasm.toml
+RAPHAEL_TRANSLATIONS_RESET_APPEARANCES=true \
+cargo build --package raphael-gui --all-features
+
+cargo build --package raphael-gui --all-features --config ./.cargo/config_wasm.toml

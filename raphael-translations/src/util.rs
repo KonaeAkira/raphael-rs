@@ -12,19 +12,14 @@ pub fn translation_toml_path() -> PathBuf {
     )
 }
 
-#[cfg(feature = "update-toml")]
-pub fn open_translation_toml_file() -> File {
+pub fn open_translation_toml_file(write: bool) -> File {
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .write(true)
+        .write(write)
         .open(translation_toml_path())
         .expect("Failed to open tranlstation TOML file!");
-    file.lock().unwrap();
+    if write {
+        file.lock().unwrap();
+    }
     file
-}
-
-#[cfg(not(feature = "update-toml"))]
-#[allow(dead_code)] // other implementation is used in `build.rs` when `update-toml` feature is enabled
-pub fn open_translation_toml_file() -> File {
-    File::open(translation_toml_path()).expect("Failed to open tranlstation TOML file!")
 }

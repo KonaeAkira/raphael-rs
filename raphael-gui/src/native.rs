@@ -1,15 +1,8 @@
 //! Native-only functionality: serving bundled assets to the webview and self-updating.
 
-use std::error::Error;
-use std::io::Write;
-use std::sync::{LazyLock, Mutex};
-
 use dioxus::desktop::{use_asset_handler, wry::http::Response};
 use dioxus::prelude::*;
 use include_dir::{Dir, include_dir};
-use raphael_translations::t;
-
-use crate::ui::use_app_context;
 
 static ACTION_ICONS: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/../assets/action-icons");
 static ICON_FONT: &[u8] =
@@ -78,180 +71,225 @@ pub fn use_zoom(app_context: Signal<crate::context::AppContext>) {
     });
 }
 
-const GH_RELEASE_API: &str = "https://api.github.com/repos/KonaeAkira/raphael-rs/releases/latest";
-const GH_RELEASE_URL: &str = "https://github.com/KonaeAkira/raphael-rs/releases/latest";
+#[cfg(feature = "detect-update")]
+pub mod update {
+    use std::error::Error;
+    use std::sync::{LazyLock, Mutex};
 
-static CURRENT_VERSION: LazyLock<semver::Version> =
-    LazyLock::new(|| semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
-static UPDATE_STATUS: LazyLock<Mutex<UpdateStatus>> = LazyLock::new(Mutex::default);
+    use dioxus::prelude::*;
 
-#[derive(Debug, Clone, Default, PartialEq)]
-enum UpdateStatus {
-    #[default]
-    None,
-    Available {
-        latest_version: semver::Version,
-        asset_url: Option<String>,
-    },
-    Updating,
-    Error(String),
-    Success,
-}
+    use raphael_translations::t;
 
-fn set_update_status(status: UpdateStatus) {
-    *UPDATE_STATUS.lock().unwrap() = status;
-}
+    const GH_RELEASE_API: &str =
+        "https://api.github.com/repos/KonaeAkira/raphael-rs/releases/latest";
+    const GH_RELEASE_URL: &str = "https://github.com/KonaeAkira/raphael-rs/releases/latest";
 
-pub fn check_for_update() {
-    #[derive(serde::Deserialize)]
-    struct Asset {
-        name: String,
-        browser_download_url: String,
+    static CURRENT_VERSION: LazyLock<semver::Version> =
+        LazyLock::new(|| semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
+
+    static UPDATE_STATUS: LazyLock<Mutex<UpdateStatus>> = LazyLock::new(Mutex::default);
+
+    #[derive(Debug, Clone, Default, PartialEq)]
+    enum UpdateStatus {
+        #[default]
+        None,
+        Available {
+            latest_version: semver::Version,
+            asset_url: Option<String>,
+        },
+
+        #[cfg(feature = "auto-update")]
+        Updating,
+        #[cfg(feature = "auto-update")]
+        Error(String),
+        #[cfg(feature = "auto-update")]
+        Success,
     }
-    #[derive(serde::Deserialize)]
-    struct ApiResponse {
-        tag_name: String,
-        assets: Vec<Asset>,
+
+    fn set_update_status(status: UpdateStatus) {
+        *UPDATE_STATUS.lock().unwrap() = status;
     }
-    let fetch_latest_version = || -> Result<(), Box<dyn Error>> {
-        let parsed_response: ApiResponse = ureq::get(GH_RELEASE_API).call()?.into_json()?;
-        let latest_version =
-            semver::Version::parse(parsed_response.tag_name.trim_start_matches('v'))?;
-        if CURRENT_VERSION.ge(&latest_version) {
-            log::info!("Already up-to-date. Latest version: {latest_version}.");
-            return Ok(());
-        }
-        let asset_url = parsed_response
-            .assets
-            .into_iter()
-            .find(|asset| is_compatible_executable(&asset.name))
-            .map(|asset| asset.browser_download_url);
-        set_update_status(UpdateStatus::Available {
-            latest_version,
-            asset_url,
-        });
-        Ok(())
-    };
-    std::thread::spawn(move || {
-        if let Err(error) = fetch_latest_version() {
-            log::error!("Error when fetching latest version: {error}");
-        }
-    });
-}
 
-/// Release assets are named `Raphael_<arch>_<os>[.exe]`.
-///
-/// The capitalized prefix is deliberate: versions before the Dioxus rewrite matched a lowercase
-/// `raphael` prefix. Those versions therefore find no compatible asset and only show the release
-/// page instead of auto-updating. The `notes` job in `.github/workflows/release.yaml` appends
-/// `.github/RELEASE_TEMPLATE.md`, which lists the new runtime requirements, to every release.
-fn is_compatible_executable(asset_name: &str) -> bool {
-    use std::env::consts::{ARCH, OS};
-    asset_name.starts_with("Raphael") && asset_name.contains(ARCH) && asset_name.contains(OS)
-}
-
-fn download_and_replace_executable(asset_url: &str) {
-    let asset_url = asset_url.to_owned();
-    let download_and_replace = move || -> Result<(), Box<dyn Error>> {
-        let mut response = ureq::get(&asset_url).call()?.into_reader();
-        let mut temp_exe = tempfile::NamedTempFile::new()?;
-        std::io::copy(&mut response, &mut temp_exe)?;
-        temp_exe.flush()?;
-        self_replace::self_replace(&temp_exe)?;
-        set_update_status(UpdateStatus::Success);
-        Ok(())
-    };
-    std::thread::spawn(move || {
-        if let Err(error) = download_and_replace() {
-            let error_message = format!("{error:?}");
-            log::error!("Error when updating to latest version: {error_message}");
-            set_update_status(UpdateStatus::Error(error_message));
+    pub fn check_for_update() {
+        #[derive(serde::Deserialize)]
+        struct Asset {
+            name: String,
+            browser_download_url: String,
         }
-    });
-}
-
-#[component]
-pub fn UpdateDialogs() -> Element {
-    let locale = use_app_context().read().locale;
-    // The update status is changed from background threads, so it is polled.
-    let mut status = use_signal(UpdateStatus::default);
-    use_future(move || async move {
-        loop {
-            let current = UPDATE_STATUS.lock().unwrap().clone();
-            if *status.peek() != current {
-                status.set(current);
+        #[derive(serde::Deserialize)]
+        struct ApiResponse {
+            tag_name: String,
+            assets: Vec<Asset>,
+        }
+        let fetch_latest_version = || -> Result<(), Box<dyn Error>> {
+            let parsed_response: ApiResponse = ureq::get(GH_RELEASE_API).call()?.into_json()?;
+            let latest_version =
+                semver::Version::parse(parsed_response.tag_name.trim_start_matches('v'))?;
+            if CURRENT_VERSION.ge(&latest_version) {
+                log::info!("Already up-to-date. Latest version: {latest_version}.");
+                return Ok(());
             }
-            crate::platform::sleep(web_time::Duration::from_millis(250)).await;
-        }
-    });
-    let close = move || set_update_status(UpdateStatus::None);
+            let asset_url = parsed_response
+                .assets
+                .into_iter()
+                .find(|asset| is_compatible_executable(&asset.name))
+                .map(|asset| asset.browser_download_url);
+            set_update_status(UpdateStatus::Available {
+                latest_version,
+                asset_url,
+            });
+            Ok(())
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = fetch_latest_version() {
+                log::error!("Error when fetching latest version: {error}");
+            }
+        });
+    }
 
-    match status() {
-        UpdateStatus::None => rsx! {},
-        UpdateStatus::Available {
-            latest_version,
-            asset_url,
-        } => rsx! {
-            crate::ui::Modal {
-                title: t!(locale, "New version available!"),
-                size: "sm",
-                onclose: move |_| close(),
-                footer: rsx! {
-                    if let Some(asset_url) = asset_url {
-                        button {
-                            class: "btn primary",
-                            onclick: move |_| {
-                                set_update_status(UpdateStatus::Updating);
-                                download_and_replace_executable(&asset_url);
+    /// Release assets are named `Raphael_<arch>_<os>[.exe]`.
+    ///
+    /// The capitalized prefix is deliberate: versions before the Dioxus rewrite matched a lowercase
+    /// `raphael` prefix. Those versions therefore find no compatible asset and only show the release
+    /// page instead of auto-updating. The `notes` job in `.github/workflows/release.yaml` appends
+    /// `.github/RELEASE_TEMPLATE.md`, which lists the new runtime requirements, to every release.
+    fn is_compatible_executable(asset_name: &str) -> bool {
+        use std::env::consts::{ARCH, OS};
+        asset_name.starts_with("Raphael") && asset_name.contains(ARCH) && asset_name.contains(OS)
+    }
+
+    #[cfg(feature = "auto-update")]
+    fn download_and_replace_executable(asset_url: &str) {
+        use std::io::Write;
+
+        let asset_url = asset_url.to_owned();
+        let download_and_replace = move || -> Result<(), Box<dyn Error>> {
+            let mut response = ureq::get(&asset_url).call()?.into_reader();
+            let mut temp_exe = tempfile::NamedTempFile::new()?;
+            std::io::copy(&mut response, &mut temp_exe)?;
+            temp_exe.flush()?;
+            self_replace::self_replace(&temp_exe)?;
+            set_update_status(UpdateStatus::Success);
+            Ok(())
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = download_and_replace() {
+                let error_message = format!("{error:?}");
+                log::error!("Error when updating to latest version: {error_message}");
+                set_update_status(UpdateStatus::Error(error_message));
+            }
+        });
+    }
+
+    #[component]
+    pub fn UpdateDialogs() -> Element {
+        let locale = crate::ui::use_app_context().read().locale;
+        // The update status is changed from background threads, so it is polled.
+        let mut status = use_signal(UpdateStatus::default);
+        use_future(move || async move {
+            loop {
+                let current = UPDATE_STATUS.lock().unwrap().clone();
+                if *status.peek() != current {
+                    status.set(current);
+                }
+                crate::platform::sleep(web_time::Duration::from_millis(250)).await;
+            }
+        });
+        let close = move || set_update_status(UpdateStatus::None);
+
+        match status() {
+            UpdateStatus::None => rsx! {},
+            UpdateStatus::Available {
+                latest_version,
+                #[cfg_attr(not(feature = "auto-update"), expect(unused_variables))]
+                asset_url,
+            } => {
+                #[cfg(feature = "auto-update")]
+                {
+                    rsx! {
+                        crate::ui::Modal {
+                            title: t!(locale, "New version available!"),
+                            size: "sm",
+                            onclose: move |_| close(),
+                            footer: rsx! {
+                                if let Some(asset_url) = asset_url {
+                                    button {
+                                        class: "btn primary",
+                                        onclick: move |_| {
+                                            set_update_status(UpdateStatus::Updating);
+                                            download_and_replace_executable(&asset_url);
+                                        },
+                                        {t!(locale, "Update")}
+                                    }
+                                }
+                                button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
                             },
-                            {t!(locale, "Update")}
+                            p {
+                                "v{*CURRENT_VERSION} → v{latest_version} "
+                                a { href: GH_RELEASE_URL, target: "_blank", {t!(locale, "(view on GitHub)")} }
+                            }
                         }
                     }
-                    button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
-                },
-                p {
-                    "v{*CURRENT_VERSION} → v{latest_version} "
-                    a { href: GH_RELEASE_URL, target: "_blank", {t!(locale, "(view on GitHub)")} }
                 }
-            }
-        },
-        UpdateStatus::Updating => rsx! {
-            crate::ui::Modal {
-                title: t!(locale, "Updating..."),
-                size: "xs",
-                closable: false,
-                onclose: |_| {},
-                div { class: "solving",
-                    div { class: "spinner" }
-                }
-            }
-        },
-        UpdateStatus::Error(message) => rsx! {
-            crate::ui::Modal {
-                title: t!(locale, "Error"),
-                size: "sm",
-                onclose: move |_| close(),
-                footer: rsx! {
-                    button { class: "btn primary block", onclick: move |_| close(), {t!(locale, "Close")} }
-                },
-                pre { class: "error-text", "{message}" }
-            }
-        },
-        UpdateStatus::Success => rsx! {
-            crate::ui::Modal {
-                title: t!(locale, "Success"),
-                size: "sm",
-                onclose: move |_| close(),
-                footer: rsx! {
-                    button {
-                        class: "btn primary block",
-                        // Close the application so that the user reopens the updated version.
-                        onclick: move |_| dioxus::desktop::window().close(),
-                        {t!(locale, "Close")}
+                #[cfg(not(feature = "auto-update"))]
+                {
+                    rsx! {
+                        crate::ui::Modal {
+                            title: t!(locale, "New version available!"),
+                            size: "sm",
+                            onclose: move |_| close(),
+                            footer: rsx! {
+                                button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
+                            },
+                            p {
+                                "v{*CURRENT_VERSION} → v{latest_version} "
+                                a { href: GH_RELEASE_URL, target: "_blank", {t!(locale, "(view on GitHub)")} }
+                            }
+                        }
                     }
-                },
-                p { {t!(locale, "Reopen the application for the updated version.")} }
+                }
             }
-        },
+            #[cfg(feature = "auto-update")]
+            UpdateStatus::Updating => rsx! {
+                crate::ui::Modal {
+                    title: t!(locale, "Updating..."),
+                    size: "xs",
+                    closable: false,
+                    onclose: |_| {},
+                    div { class: "solving",
+                        div { class: "spinner" }
+                    }
+                }
+            },
+            #[cfg(feature = "auto-update")]
+            UpdateStatus::Error(message) => rsx! {
+                crate::ui::Modal {
+                    title: t!(locale, "Error"),
+                    size: "sm",
+                    onclose: move |_| close(),
+                    footer: rsx! {
+                        button { class: "btn primary block", onclick: move |_| close(), {t!(locale, "Close")} }
+                    },
+                    pre { class: "error-text", "{message}" }
+                }
+            },
+            #[cfg(feature = "auto-update")]
+            UpdateStatus::Success => rsx! {
+                crate::ui::Modal {
+                    title: t!(locale, "Success"),
+                    size: "sm",
+                    onclose: move |_| close(),
+                    footer: rsx! {
+                        button {
+                            class: "btn primary block",
+                            // Close the application so that the user reopens the updated version.
+                            onclick: move |_| dioxus::desktop::window().close(),
+                            {t!(locale, "Close")}
+                        }
+                    },
+                    p { {t!(locale, "Reopen the application for the updated version.")} }
+                }
+            },
+        }
     }
 }
