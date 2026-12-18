@@ -80,6 +80,10 @@ pub mod update {
 
     use raphael_translations::t;
 
+    use crate::storage::{load, save_single_value};
+
+    pub const IGNORED_UPDATE_VERSION: &str = "IGNORED_UPDATE_VERSION";
+
     const GH_RELEASE_API: &str =
         "https://api.github.com/repos/KonaeAkira/raphael-rs/releases/latest";
     const GH_RELEASE_URL: &str = "https://github.com/KonaeAkira/raphael-rs/releases/latest";
@@ -127,6 +131,13 @@ pub mod update {
                 semver::Version::parse(parsed_response.tag_name.trim_start_matches('v'))?;
             if CURRENT_VERSION.ge(&latest_version) {
                 log::info!("Already up-to-date. Latest version: {latest_version}.");
+                return Ok(());
+            }
+            if let Some(ignored_version) =
+                load::<String>(IGNORED_UPDATE_VERSION).and_then(|s| semver::Version::parse(&s).ok())
+                && latest_version == ignored_version
+            {
+                log::info!("Latest version was previously ignored: {latest_version}.");
                 return Ok(());
             }
             let asset_url = parsed_response
@@ -193,9 +204,15 @@ pub mod update {
                     status.set(current);
                 }
                 crate::platform::sleep(web_time::Duration::from_millis(250)).await;
+                eprintln!("here"); // TODO: remove this
             }
         });
         let close = move || set_update_status(UpdateStatus::None);
+        let ignore = move |version: &semver::Version| {
+            save_single_value(IGNORED_UPDATE_VERSION.to_owned(), format!("\"{version}\""));
+            log::info!("Ignored version: {version}.");
+            set_update_status(UpdateStatus::None);
+        };
 
         match status() {
             UpdateStatus::None => rsx! {},
@@ -204,6 +221,7 @@ pub mod update {
                 #[cfg_attr(not(feature = "auto-update"), expect(unused_variables))]
                 asset_url,
             } => {
+                let latest_version_clone = latest_version.clone();
                 #[cfg(feature = "auto-update")]
                 {
                     rsx! {
@@ -222,6 +240,7 @@ pub mod update {
                                         {t!(locale, "Update")}
                                     }
                                 }
+                                button { class: "btn", onclick: move |_| ignore(&latest_version_clone), {t!(locale, "Ignore")} },
                                 button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
                             },
                             p {
@@ -239,6 +258,7 @@ pub mod update {
                             size: "sm",
                             onclose: move |_| close(),
                             footer: rsx! {
+                                button { class: "btn", onclick: move |_| ignore(&latest_version_clone), {t!(locale, "Ignore")} },
                                 button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
                             },
                             p {
