@@ -100,8 +100,7 @@ fn rinascita_3700_3280() {
                 values: 16783512,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -154,8 +153,7 @@ fn pactmaker_3240_3130() {
                 values: 13132200,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -210,8 +208,7 @@ fn pactmaker_3240_3130_heart_and_soul() {
                 values: 27637872,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -264,8 +261,7 @@ fn diadochos_4021_3660() {
                 values: 17344841,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -318,8 +314,7 @@ fn indagator_3858_4057() {
                 values: 16209297,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 0,
-                states_on_shards: 0,
+                states: 0,
                 values: 0,
             },
         }
@@ -359,8 +354,8 @@ fn rarefied_tacos_de_carne_asada_4785_4758() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 431806,
-                processed_nodes: 70816,
+                inserted_nodes: 431894,
+                processed_nodes: 70831,
             },
             finish_solver_stats: FinishSolverStats {
                 states: 15891,
@@ -372,9 +367,8 @@ fn rarefied_tacos_de_carne_asada_4785_4758() {
                 values: 16494733,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 943777,
-                states_on_shards: 274390,
-                values: 14294760,
+                states: 1346938,
+                values: 14916055,
             },
         }
     "#]];
@@ -428,9 +422,8 @@ fn stuffed_peppers_2() {
                 values: 8685118,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 429544,
-                states_on_shards: 165904,
-                values: 5727333,
+                states: 550256,
+                values: 5361723,
             },
         }
     "#]];
@@ -473,8 +466,8 @@ fn stuffed_peppers_2_heart_and_soul() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 58975,
-                processed_nodes: 3179,
+                inserted_nodes: 206930,
+                processed_nodes: 11821,
             },
             finish_solver_stats: FinishSolverStats {
                 states: 31096,
@@ -486,9 +479,8 @@ fn stuffed_peppers_2_heart_and_soul() {
                 values: 20676364,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 723616,
-                states_on_shards: 362430,
-                values: 12388376,
+                states: 949697,
+                values: 10963085,
             },
         }
     "#]];
@@ -544,9 +536,8 @@ fn stuffed_peppers_2_quick_innovation() {
                 values: 17827208,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 432530,
-                states_on_shards: 170200,
-                values: 5794412,
+                states: 554495,
+                values: 5400299,
             },
         }
     "#]];
@@ -598,9 +589,8 @@ fn rakaznar_lapidary_hammer_4462_4391() {
                 values: 9640076,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 429544,
-                states_on_shards: 159765,
-                values: 6075722,
+                states: 550256,
+                values: 5731436,
             },
         }
     "#]];
@@ -639,8 +629,8 @@ fn black_star_4048_3997() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 146191,
-                processed_nodes: 10245,
+                inserted_nodes: 146431,
+                processed_nodes: 10260,
             },
             finish_solver_stats: FinishSolverStats {
                 states: 3248,
@@ -652,9 +642,8 @@ fn black_star_4048_3997() {
                 values: 2531253,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 28376,
-                states_on_shards: 45625,
-                values: 388325,
+                states: 66334,
+                values: 351684,
             },
         }
     "#]];
@@ -693,8 +682,8 @@ fn claro_walnut_lumber_4900_4800() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 503314,
-                processed_nodes: 28602,
+                inserted_nodes: 503558,
+                processed_nodes: 28615,
             },
             finish_solver_stats: FinishSolverStats {
                 states: 8079,
@@ -706,9 +695,8 @@ fn claro_walnut_lumber_4900_4800() {
                 values: 4421957,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 115313,
-                states_on_shards: 110075,
-                values: 1402012,
+                states: 207566,
+                values: 1293085,
             },
         }
     "#]];
@@ -760,9 +748,8 @@ fn rakaznar_lapidary_hammer_4900_4800() {
                 values: 7088635,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 321119,
-                states_on_shards: 147971,
-                values: 4047950,
+                states: 429544,
+                values: 3774287,
             },
         }
     "#]];
@@ -814,9 +801,8 @@ fn rarefied_tacos_de_carne_asada_4966_4817() {
                 values: 6152909,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 229899,
-                states_on_shards: 117353,
-                values: 2906499,
+                states: 321119,
+                values: 2681054,
             },
         }
     "#]];
@@ -868,9 +854,8 @@ fn archeo_kingdom_broadsword_4966_4914() {
                 values: 12661820,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 513399,
-                states_on_shards: 260572,
-                values: 7813209,
+                states: 738437,
+                values: 7573073,
             },
         }
     "#]];
@@ -909,8 +894,8 @@ fn hardened_survey_plank_5558_5216() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1228940,
-                processed_nodes: 172691,
+                inserted_nodes: 1229995,
+                processed_nodes: 172846,
             },
             finish_solver_stats: FinishSolverStats {
                 states: 3619,
@@ -918,13 +903,12 @@ fn hardened_survey_plank_5558_5216() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 994029,
-                states_on_shards: 9790,
-                values: 11580612,
+                states_on_shards: 9843,
+                values: 11580808,
             },
             step_lb_stats: StepLbSolverStats {
-                states_on_main: 169611,
-                states_on_shards: 64599,
-                values: 2038001,
+                states: 258987,
+                values: 2079839,
             },
         }
     "#]];
