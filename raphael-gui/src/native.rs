@@ -74,7 +74,7 @@ pub fn use_zoom(app_context: Signal<crate::context::AppContext>) {
 #[cfg(feature = "detect-update")]
 pub mod update {
     use std::error::Error;
-    use std::sync::{LazyLock, Mutex};
+    use std::sync::{LazyLock, Mutex, OnceLock};
 
     use dioxus::prelude::*;
 
@@ -90,18 +90,23 @@ pub mod update {
 
     static CURRENT_VERSION: LazyLock<semver::Version> =
         LazyLock::new(|| semver::Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
+    static LATEST_VERSION: OnceLock<LatestVersion> = OnceLock::new();
 
     static UPDATE_STATUS: LazyLock<Mutex<UpdateStatus>> = LazyLock::new(Mutex::default);
+
+    #[derive(Debug, Clone)]
+    struct LatestVersion {
+        pub version: semver::Version,
+        pub asset_url: Option<String>,
+    }
 
     #[derive(Debug, Clone, Default, PartialEq)]
     enum UpdateStatus {
         #[default]
-        None,
-        Available {
-            latest_version: semver::Version,
-            asset_url: Option<String>,
-        },
-
+        Fetching,
+        UpToDate,
+        Available,
+        AvailableInactive,
         #[cfg(feature = "auto-update")]
         Updating,
         #[cfg(feature = "auto-update")]
@@ -129,8 +134,22 @@ pub mod update {
             let parsed_response: ApiResponse = ureq::get(GH_RELEASE_API).call()?.into_json()?;
             let latest_version =
                 semver::Version::parse(parsed_response.tag_name.trim_start_matches('v'))?;
+            let asset_url = parsed_response
+                .assets
+                .into_iter()
+                .find(|asset| is_compatible_executable(&asset.name))
+                .map(|asset| asset.browser_download_url);
+            if let Err(LatestVersion { version, .. }) = LATEST_VERSION.set(LatestVersion {
+                version: latest_version.clone(),
+                asset_url,
+            }) {
+                log::error!(
+                    "Latest version info (for {version}) was already fetched. The current implementation assumes this happens only once!"
+                )
+            }
             if CURRENT_VERSION.ge(&latest_version) {
                 log::info!("Already up-to-date. Latest version: {latest_version}.");
+                set_update_status(UpdateStatus::UpToDate);
                 return Ok(());
             }
             if let Some(ignored_version) =
@@ -138,17 +157,11 @@ pub mod update {
                 && latest_version == ignored_version
             {
                 log::info!("Latest version was previously ignored: {latest_version}.");
+                set_update_status(UpdateStatus::AvailableInactive);
                 return Ok(());
             }
-            let asset_url = parsed_response
-                .assets
-                .into_iter()
-                .find(|asset| is_compatible_executable(&asset.name))
-                .map(|asset| asset.browser_download_url);
-            set_update_status(UpdateStatus::Available {
-                latest_version,
-                asset_url,
-            });
+
+            set_update_status(UpdateStatus::Available);
             Ok(())
         };
         std::thread::spawn(move || {
@@ -196,32 +209,45 @@ pub mod update {
     pub fn UpdateDialogs() -> Element {
         let locale = crate::ui::use_app_context().read().locale;
         // The update status is changed from background threads, so it is polled.
-        let mut status = use_signal(UpdateStatus::default);
-        use_future(move || async move {
+        let current_status = UPDATE_STATUS.lock().unwrap().clone();
+        let mut status = use_signal(|| current_status.clone());
+        let mut signal_sync_future = use_future(move || async move {
             loop {
                 let current = UPDATE_STATUS.lock().unwrap().clone();
                 if *status.peek() != current {
                     status.set(current);
                 }
                 crate::platform::sleep(web_time::Duration::from_millis(250)).await;
-                eprintln!("here"); // TODO: remove this
             }
         });
-        let close = move || set_update_status(UpdateStatus::None);
-        let ignore = move |version: &semver::Version| {
-            save_single_value(IGNORED_UPDATE_VERSION.to_owned(), format!("\"{version}\""));
-            log::info!("Ignored version: {version}.");
-            set_update_status(UpdateStatus::None);
+
+        let mut close = move || {
+            set_update_status(UpdateStatus::AvailableInactive);
+            status.set(UpdateStatus::AvailableInactive);
+        };
+        let mut ignore = move |latest_version: &semver::Version| {
+            save_single_value(
+                IGNORED_UPDATE_VERSION.to_owned(),
+                format!("\"{latest_version}\""),
+            );
+            log::info!("Ignored latest version: {latest_version}.");
+            set_update_status(UpdateStatus::AvailableInactive);
+            status.set(UpdateStatus::AvailableInactive);
         };
 
         match status() {
-            UpdateStatus::None => rsx! {},
-            UpdateStatus::Available {
-                latest_version,
-                #[cfg_attr(not(feature = "auto-update"), expect(unused_variables))]
-                asset_url,
-            } => {
-                let latest_version_clone = latest_version.clone();
+            UpdateStatus::Fetching => rsx! {},
+            UpdateStatus::UpToDate | UpdateStatus::AvailableInactive => {
+                signal_sync_future.cancel();
+                rsx! {}
+            }
+            UpdateStatus::Available => {
+                let LatestVersion {
+                    version: latest_version,
+                    #[cfg_attr(not(feature = "auto-update"), expect(unused_variables))]
+                    asset_url,
+                } = LATEST_VERSION.wait();
+                signal_sync_future.cancel();
                 #[cfg(feature = "auto-update")]
                 {
                     rsx! {
@@ -235,12 +261,14 @@ pub mod update {
                                         class: "btn primary",
                                         onclick: move |_| {
                                             set_update_status(UpdateStatus::Updating);
-                                            download_and_replace_executable(&asset_url);
+                                            status.set(UpdateStatus::Updating);
+                                            signal_sync_future.restart();
+                                            download_and_replace_executable(asset_url);
                                         },
                                         {t!(locale, "Update")}
                                     }
                                 }
-                                button { class: "btn", onclick: move |_| ignore(&latest_version_clone), {t!(locale, "Ignore")} },
+                                button { class: "btn", onclick: move |_| ignore(latest_version), {t!(locale, "Ignore")} },
                                 button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
                             },
                             p {
@@ -258,7 +286,7 @@ pub mod update {
                             size: "sm",
                             onclose: move |_| close(),
                             footer: rsx! {
-                                button { class: "btn", onclick: move |_| ignore(&latest_version_clone), {t!(locale, "Ignore")} },
+                                button { class: "btn", onclick: move |_| ignore(latest_version), {t!(locale, "Ignore")} },
                                 button { class: "btn", onclick: move |_| close(), {t!(locale, "Close")} }
                             },
                             p {
