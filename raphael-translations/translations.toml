@@ -1407,3 +1407,15 @@ ko = '''우주 임무'''
 tc = '''探索任務'''
 version = "0.1.0"
 appearances = ["src/elements/panels/recipe_select.rs:471:48"]
+
+["SOJ+5swO9nlb5JUVSdVlfA=="]
+en = '''⚠ Stellar Steady Hand substantially increases solve time and memory usage. It is recommended that you download and use the native version if you want to use Stellar Steady Hand.'''
+ko = '''⚠ 우주 안정된 솜씨는 계산시간과 메모리 사용량이 대폭 늘어납니다. 사용하시는 경우에는 프로그램 버전 사용을 추천합니다.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/config_panel.rs:273:33"]
+
+["idtInGCMfVBJpqUUnBsgSw=="]
+en = '''⚠ Stellar Steady Hand substantially increases solve time and memory usage.'''
+ko = '''⚠ 우주 안정된 솜씨는 계산시간과 메모리 사용량이 대폭 늘어납니다.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/config_panel.rs:283:33"]
