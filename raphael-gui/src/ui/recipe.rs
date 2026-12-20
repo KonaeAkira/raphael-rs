@@ -134,13 +134,19 @@ fn RecipeSearch() -> Element {
             div { class: "search",
                 Icon { kind: IconKind::Search }
                 input {
+                    id: "recipeInput",
                     r#type: "search",
                     placeholder: strip_icon(t!(locale, "🔍 Search")),
-                    value: "{search_text}",
+                    initial_value: "{search_text}",
                     oninput: move |event| {
                         search.write().recipe = event.value().replace('\0', "");
                     },
-                }
+                },
+                script { {
+                    r"recipeInput.addEventListener('input', (event) => {
+                        event.target.value = event.target.value.replaceAll('\0', '');
+                    });"
+                } }
             }
             button {
                 class: if filters_active { "btn icon-btn active" } else { "btn icon-btn" },

@@ -153,7 +153,7 @@ fn MacroConfigDialog() -> Element {
                     r#type: "text",
                     placeholder: "/macrolock <wait.5>",
                     disabled: !config.intro_enabled || config.intro_config.default_intro,
-                    value: "{config.intro_config.custom_intro_format}",
+                    initial_value: "{config.intro_config.custom_intro_format}",
                     oninput: move |event| {
                         app_context.write().macro_view_config.intro_config.custom_intro_format = event.value();
                     },
@@ -201,7 +201,7 @@ fn MacroConfigDialog() -> Element {
                         class: "text-input mono",
                         r#type: "text",
                         placeholder: "/echo Done {{index}}/{{max_index}} <se.1>",
-                        value: "{config.notification_config.custom_notification_format}",
+                        initial_value: "{config.notification_config.custom_notification_format}",
                         oninput: move |event| {
                             app_context.write().macro_view_config.notification_config.custom_notification_format = event
                                 .value();
@@ -219,7 +219,7 @@ fn MacroConfigDialog() -> Element {
                         r#type: "text",
                         placeholder: "/echo All macros done <se.2>",
                         disabled: !config.notification_config.different_last_notification,
-                        value: "{config.notification_config.custom_last_notification_format}",
+                        initial_value: "{config.notification_config.custom_last_notification_format}",
                         oninput: move |event| {
                             app_context
                                 .write()
