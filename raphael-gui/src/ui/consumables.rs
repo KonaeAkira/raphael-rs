@@ -174,11 +174,17 @@ pub fn ConsumablePanel(kind: ConsumableKind) -> Element {
                     div { class: "search",
                         Icon { kind: IconKind::Search }
                         input {
+                            id: "consumable{kind:?}Input",
                             r#type: "search",
                             placeholder: strip_icon(t!(locale, "🔍 Search")),
-                            value: "{search_text}",
+                            initial_value: "{search_text}",
                             oninput: move |event| {
                                 *kind.search_text_mut(&mut search.write()) = event.value().replace('\0', "");
+                            },
+                            script {
+                                "consumable{kind:?}Input.addEventListener('input', (event) => {{
+                                    event.target.value = event.target.value.replaceAll('\\0', '');
+                                }});",
                             },
                         }
                     }

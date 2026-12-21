@@ -50,8 +50,6 @@ pub fn StatsEditDialog() -> Element {
                                     crate::platform::sleep(web_time::Duration::from_millis(1200)).await;
                                     pasted.set(false);
                                 });
-                            } else {
-                                paste_text.set(text);
                             }
                         },
                     }
