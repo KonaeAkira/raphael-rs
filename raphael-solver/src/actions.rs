@@ -118,7 +118,7 @@ impl ActionCombo {
     }
 }
 
-pub const FULL_SEARCH_ACTIONS: [ActionCombo; 36] = [
+pub const FULL_SEARCH_ACTIONS: [ActionCombo; 37] = [
     ActionCombo::AdvancedTouch,
     ActionCombo::TricksOfTheTrade,
     ActionCombo::IntensiveSynthesis,
@@ -159,9 +159,10 @@ pub const FULL_SEARCH_ACTIONS: [ActionCombo; 36] = [
     // misc
     ActionCombo::Single(Action::DelicateSynthesis),
     ActionCombo::Single(Action::StellarSteadyHand),
+    ActionCombo::Single(Action::Observe),
 ];
 
-pub const PROGRESS_ONLY_SEARCH_ACTIONS: [ActionCombo; 16] = [
+pub const PROGRESS_ONLY_SEARCH_ACTIONS: [ActionCombo; 17] = [
     ActionCombo::IntensiveSynthesis,
     ActionCombo::TricksOfTheTrade,
     // progress
@@ -181,6 +182,7 @@ pub const PROGRESS_ONLY_SEARCH_ACTIONS: [ActionCombo; 16] = [
     ActionCombo::Single(Action::TrainedPerfection),
     // misc
     ActionCombo::Single(Action::StellarSteadyHand),
+    ActionCombo::Single(Action::Observe),
 ];
 
 pub fn use_action_combo(
