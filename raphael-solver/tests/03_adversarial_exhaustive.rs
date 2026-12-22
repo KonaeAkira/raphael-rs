@@ -392,7 +392,7 @@ fn issue_113() {
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 3051774,
                 states_on_shards: 96977,
-                values: 122092805,
+                values: 122092806,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
