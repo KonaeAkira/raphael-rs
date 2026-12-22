@@ -726,3 +726,57 @@ fn standalone_observe_required_to_finish() {
         ]
     );
 }
+
+#[test]
+/// https://github.com/KonaeAkira/raphael-rs/issues/396
+fn muscle_memory_progress_rounding() {
+    let simulator_settings = Settings {
+        max_cp: 620,
+        max_durability: 35,
+        max_progress: 7150,
+        max_quality: 10675,
+        base_progress: 274,
+        base_quality: 301,
+        job_level: 100,
+        allowed_actions: ActionMask::regular(),
+        adversarial: false,
+        backload_progress: false,
+        stellar_steady_hand_charges: 0,
+    };
+    let solver_settings = SolverSettings {
+        simulator_settings,
+        allow_non_max_quality_solutions: false,
+    };
+    let expected_score = expect![[r#"
+        Ok(
+            SolutionScore {
+                capped_quality: 10675,
+                steps: 22,
+                duration: 59,
+                overflow_quality: 45,
+            },
+        )
+    "#]];
+    let expected_runtime_stats = expect![[r#"
+        MacroSolverStats {
+            search_queue_stats: SearchQueueStats {
+                inserted_nodes: 1834,
+                processed_nodes: 1415,
+            },
+            finish_solver_stats: FinishSolverStats {
+                states: 7042,
+                values: 196532,
+            },
+            quality_ub_stats: QualityUbSolverStats {
+                states_on_main: 824248,
+                states_on_shards: 28741,
+                values: 19327925,
+            },
+            step_lb_stats: StepLbSolverStats {
+                states: 637691,
+                values: 10060772,
+            },
+        }
+    "#]];
+    test_with_settings(solver_settings, expected_score, expected_runtime_stats);
+}
