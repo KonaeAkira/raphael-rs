@@ -780,3 +780,59 @@ fn muscle_memory_progress_rounding() {
     "#]];
     test_with_settings(solver_settings, expected_score, expected_runtime_stats);
 }
+
+#[test]
+fn delicate_synthesis_required_to_finish() {
+    let simulator_settings = Settings {
+        max_cp: 32,
+        max_durability: 10,
+        max_progress: 150,
+        max_quality: 100,
+        base_progress: 100,
+        base_quality: 100,
+        job_level: 100,
+        allowed_actions: ActionMask::none()
+            .add(Action::BasicSynthesis)
+            .add(Action::DelicateSynthesis),
+        adversarial: true,
+        backload_progress: false,
+        stellar_steady_hand_charges: 0,
+    };
+    let solver_settings = SolverSettings {
+        simulator_settings,
+        allow_non_max_quality_solutions: true,
+    };
+    let expected_score = expect![[r#"
+        Ok(
+            SolutionScore {
+                capped_quality: 100,
+                steps: 1,
+                duration: 3,
+                overflow_quality: 0,
+            },
+        )
+    "#]];
+    let expected_runtime_stats = expect![[r#"
+        MacroSolverStats {
+            search_queue_stats: SearchQueueStats {
+                inserted_nodes: 1,
+                processed_nodes: 1,
+            },
+            finish_solver_stats: FinishSolverStats {
+                states: 1,
+                values: 2,
+            },
+            quality_ub_stats: QualityUbSolverStats {
+                states_on_main: 67,
+                states_on_shards: 1,
+                values: 68,
+            },
+            step_lb_stats: StepLbSolverStats {
+                states: 1,
+                values: 1,
+            },
+        }
+    "#]];
+    let actions = test_with_settings(solver_settings, expected_score, expected_runtime_stats);
+    assert_eq!(actions, [Action::DelicateSynthesis]);
+}

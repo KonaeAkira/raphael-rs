@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     SolverException, SolverSettings,
-    actions::{FULL_SEARCH_ACTIONS, PROGRESS_ONLY_SEARCH_ACTIONS, use_action_combo},
+    actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     macros::internal_error,
 };
 
@@ -158,9 +158,12 @@ impl FinishSolver {
             effects: template.effects,
         };
         let mut result = 0;
-        for action in PROGRESS_ONLY_SEARCH_ACTIONS {
+        for action in FULL_SEARCH_ACTIONS {
             if let Ok(child_state) = use_action_combo(&self.settings, state, action) {
-                let key = (child_state.durability, child_state.effects);
+                let key = (
+                    child_state.durability,
+                    child_state.effects.strip_quality_effects(),
+                );
                 if child_state.is_final(&self.settings.simulator_settings) {
                     result = std::cmp::max(result, child_state.progress);
                 } else if let Some(child_breakpoints) = self.solved_states.get(&key)
@@ -204,10 +207,7 @@ fn generate_templates(settings: &SolverSettings) -> Vec<Template> {
     let mut templates = FxHashSet::default();
     templates.insert((initial_state.durability, initial_state.effects));
     let mut stack = vec![initial_state];
-    while let Some(mut state) = stack.pop() {
-        state
-            .effects
-            .set_special_quality_state(SpecialQualityState::Normal);
+    while let Some(state) = stack.pop() {
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(mut new_state) = use_action_combo(settings, state, action)
                 && new_state.durability > 0

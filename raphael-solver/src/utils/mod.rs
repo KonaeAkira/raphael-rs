@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn maximum_muscle_memory_utilization() {
+    fn test_maximum_muscle_memory_utilization() {
         // Groundwork (360% efficiency) is the best action to use Muscle Memory on.
         assert_eq!(maximum_muscle_memory_utilization(&settings(100)), 360);
         // Because of rounding, Muscle Memory is sometimes worth an additional point
