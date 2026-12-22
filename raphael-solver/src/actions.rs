@@ -1,4 +1,4 @@
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 use strum::EnumCount;
 
 use raphael_sim::*;
@@ -19,7 +19,7 @@ pub enum ActionCombo {
 }
 
 impl ActionCombo {
-    #[cfg(not(feature = "adaptive"))]
+    #[cfg(not(feature = "tropical"))]
     pub const fn into_bits(self) -> u8 {
         match self {
             Self::Single(action) => action.into_bits(),
@@ -34,7 +34,7 @@ impl ActionCombo {
         }
     }
 
-    #[cfg(not(feature = "adaptive"))]
+    #[cfg(not(feature = "tropical"))]
     pub const fn from_bits(bits: u8) -> Self {
         const N: u8 = Action::COUNT as u8;
         if bits < N {

@@ -5,7 +5,7 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{HORIZON, Query, Statistics};
+use super::{MAX_HORIZON, Query, Statistics};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverSettings};
 use raphael_sim::*;
@@ -33,7 +33,8 @@ impl Axis {
     // Veneration supplies 1.8 base units per line before rounding.
     // For larger demands, take the smaller normalized axis as columns.
     pub(super) fn select(sim: &Settings) -> Self {
-        if 5 * u32::from(sim.max_progress) > 9 * u32::from(HORIZON) * u32::from(sim.base_progress)
+        if 5 * u32::from(sim.max_progress)
+            > 9 * u32::from(MAX_HORIZON) * u32::from(sim.base_progress)
             && u32::from(sim.max_quality) * u32::from(sim.base_progress)
                 < u32::from(sim.max_progress) * u32::from(sim.base_quality)
         {
@@ -281,11 +282,11 @@ fn cross(a: [i64; 3], b: [i64; 3]) -> [i64; 3] {
     ]
 }
 
-struct Domain {
+struct PriceDomain {
     // Require each inequality g·p <= 0.
     inequalities: Vec<Cut>,
 }
-impl Domain {
+impl PriceDomain {
     fn new(sim: &Settings) -> Self {
         let mut p = vec![[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
         // A repair that restores at most m units for c CP requires
@@ -370,13 +371,13 @@ impl Domain {
         best
     }
 }
-struct Plane {
+struct PriceTable {
     price: Prices,
     weights: Vec<Vec<i32>>,
     stride: usize,
     values: Vec<i32>,
 }
-impl Plane {
+impl PriceTable {
     fn new(g: &Graph, horizon: usize, price: Prices, stats: &mut Statistics) -> Option<Self> {
         let weights: Vec<Vec<_>> = g
             .edges
@@ -411,8 +412,8 @@ impl Plane {
         for row in values.chunks_exact_mut(g.rows) {
             row[0] = 0;
         }
-        stats.states += g.edges.len();
-        stats.values += stride;
+        stats.bound_states += g.edges.len();
+        stats.bound_values += stride;
         Some(Self {
             price,
             weights,
@@ -444,7 +445,9 @@ impl Plane {
         }
         let size = stride.checked_mul(end + 1)?;
         if self.values.capacity() < size {
-            let layers = (end + 1).next_multiple_of(4).min(usize::from(HORIZON) + 1);
+            let layers = (end + 1)
+                .next_multiple_of(4)
+                .min(usize::from(MAX_HORIZON) + 1);
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
@@ -489,8 +492,8 @@ impl Plane {
                         }
                     }
                 });
-            stats.states += g.edges.len();
-            stats.values += layer.len();
+            stats.bound_states += g.edges.len();
+            stats.bound_values += layer.len();
         }
         Some(())
     }
@@ -558,10 +561,10 @@ impl Plane {
 }
 pub(super) struct Bound {
     g: Graph,
-    planes: Vec<Plane>,
+    tables: Vec<PriceTable>,
     progress: usize,
     quality: u16,
-    pub(super) first: u8,
+    pub(super) first_candidate_length: u8,
 }
 
 impl Bound {
@@ -576,32 +579,32 @@ impl Bound {
         let progress = usize::from(sim.max_progress);
         let g = Graph::compile(settings, axis, stop)?;
         let (p, reward) = g.grid.project(progress, sim.max_quality);
-        let horizon = usize::from(HORIZON);
+        let horizon = usize::from(MAX_HORIZON);
         let cells = g
             .rows
             .checked_mul(g.edges.len())?
             .checked_mul(horizon + 1)?;
         let size = cells.checked_mul(size_of::<i32>())?;
         let limit = MAXIMUM_PRICES.min(MAXIMUM_TABLE_BYTES / size);
-        let domain = Domain::new(sim);
+        let domain = PriceDomain::new(sim);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
         let target = reward * UNIT;
-        let mut planes = Vec::with_capacity(limit);
+        let mut tables = Vec::with_capacity(limit);
         let mut price = Prices::default();
         let mut current = 1;
         for _ in 0..limit {
-            let Some(table) = Plane::new(&g, horizon, price, stats) else {
+            let Some(table) = PriceTable::new(&g, horizon, price, stats) else {
                 break;
             };
-            planes.push(table);
+            tables.push(table);
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
             let upper = loop {
                 let mut ceiling = i32::MAX;
-                for plane in &mut planes {
-                    plane.extend(&g, current, stop, stats)?;
-                    ceiling = ceiling.min(plane.upper(root, current, p));
+                for table in &mut tables {
+                    table.extend(&g, current, stop, stats)?;
+                    ceiling = ceiling.min(table.upper(root, current, p));
                     if ceiling < target {
                         break;
                     }
@@ -616,7 +619,7 @@ impl Bound {
             };
             // Preserve price order, including ties between supporting cuts.
             let mut cuts = vec![Cut::default()];
-            for table in &planes {
+            for table in &tables {
                 if let Some(mut cut) = table.witness(&g, root, current, p) {
                     if !cuts.contains(&cut) {
                         cuts.push(cut);
@@ -640,20 +643,20 @@ impl Bound {
             let Some(next) = next else {
                 break;
             };
-            if planes.iter().any(|plane| plane.price == next) {
+            if tables.iter().any(|table| table.price == next) {
                 break;
             }
             price = next;
         }
-        if planes.is_empty() || stop.is_set() {
+        if tables.is_empty() || stop.is_set() {
             return None;
         }
         Some(Self {
             g,
-            planes,
+            tables,
             progress,
             quality,
-            first: current as u8,
+            first_candidate_length: current as u8,
         })
     }
 
@@ -665,16 +668,16 @@ impl Bound {
     ) -> Option<()> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
-        for plane in &mut self.planes {
-            plane.extend(&self.g, usize::from(horizon - 1), stop, stats)?;
+        for table in &mut self.tables {
+            table.extend(&self.g, usize::from(horizon - 1), stop, stats)?;
         }
         Some(())
     }
 
     #[inline]
-    pub(super) fn feasible(&self, state: SimulationState, k: u8) -> bool {
+    pub(super) fn may_finish_at_cap(&self, state: SimulationState, k: u8) -> bool {
         let k = usize::from(k);
-        if k > usize::from(HORIZON) {
+        if k > usize::from(MAX_HORIZON) {
             return true;
         }
         let g = &self.g;
@@ -693,10 +696,10 @@ impl Bound {
             .project(p, self.quality.saturating_sub(state.quality));
         let pos = id * g.rows + demand;
         let target = reward * UNIT;
-        self.planes
+        self.tables
             .iter()
             .rev()
-            .all(|plane| plane.upper(state, k, pos) >= target)
+            .all(|table| table.upper(state, k, pos) >= target)
     }
 }
 

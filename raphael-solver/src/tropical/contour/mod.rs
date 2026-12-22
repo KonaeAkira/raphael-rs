@@ -5,7 +5,7 @@ mod bound;
 mod expand;
 mod policy;
 mod progress;
-mod screen;
+mod quality_bound;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -20,17 +20,17 @@ use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
 use crate::{
     SolverException, SolverSettings,
     actions::{ActionCombo, use_action_combo},
-    adaptive::{Candidate, Query, Score, Statistics},
+    tropical::{Candidate, Query, Score, Statistics},
     utils::ScopedTimer,
 };
-use screen::Ceiling;
-pub(crate) use screen::Screen;
+use quality_bound::Ceiling;
+pub(crate) use quality_bound::PooledQualityBound;
 
 #[derive(Clone, Copy)]
 struct Label {
-    real: SimulationState,
-    seconds: u16,
-    via: ActionCombo,
+    state: SimulationState,
+    duration: u16,
+    action: ActionCombo,
     parent: usize,
     upper: u16,
 }
@@ -41,15 +41,15 @@ const _: () = assert!(size_of::<(usize, ActionCombo)>() >= 1);
 
 impl Label {
     fn dominates(self, r: Self, ceiling: Ceiling) -> bool {
-        let a = self.real;
-        let b = r.real;
+        let a = self.state;
+        let b = r.state;
         a.cp >= b.cp
             && a.durability >= b.durability
             && a.quality >= b.quality
-            && (self.seconds <= r.seconds || ceiling.below_cap() && a.quality > b.quality)
+            && (self.duration <= r.duration || ceiling.below_cap() && a.quality > b.quality)
     }
     fn key(&self) -> (u64, u16) {
-        (self.real.effects.into_bits(), self.real.progress)
+        (self.state.effects.into_bits(), self.state.progress)
     }
 }
 
@@ -127,9 +127,9 @@ impl depth::Report for Query<'_> {
 mod layers;
 mod pass;
 use pass::{Buffer, Frontier};
-mod trail;
+mod trace;
 use layers::{Levels, Pending};
-use trail::Trail;
+use trace::Trace;
 
 #[cfg(test)]
 type Rank = (u16, Reverse<u16>, Reverse<u16>, u16);
@@ -163,7 +163,7 @@ struct Sweep {
 impl Sweep {
     fn new(settings: SolverSettings, span: NonZeroU16) -> Self {
         Self {
-            projection: expand::Projection::Sampled(progress::Classes::new(settings)),
+            projection: expand::Projection::Sampled(progress::Breakpoints::new(settings)),
             span,
         }
     }
@@ -178,7 +178,7 @@ enum Interval {
 // of first crossings covers one further interval, with its own parent trace.
 struct Crossings {
     floor: u16,
-    trace: Trail,
+    trace: Trace,
     levels: Levels,
 }
 
@@ -200,20 +200,20 @@ impl Interval {
         let mut pending = Pending::new();
         let (trace, saved, buffer) = if ceiling.upper() < self.floor() {
             // A rejected root supplies no coverage for the next interval.
-            (Trail::new(), Levels::new(), None)
+            (Trace::new(), Levels::new(), None)
         } else {
             match self {
                 Self::Resume(seed) => (seed.trace, seed.levels, None),
                 Self::Root(_) => {
                     pending.seed(Label {
-                        real: SimulationState::new(&settings.simulator_settings),
-                        seconds: 0,
+                        state: SimulationState::new(&settings.simulator_settings),
+                        duration: 0,
                         parent: usize::MAX,
-                        via: ActionCombo::None,
+                        action: ActionCombo::None,
                         upper: ceiling.upper(),
                     });
                     let buffer = lower.map(Buffer::new);
-                    (Trail::new(), Levels::new(), buffer)
+                    (Trace::new(), Levels::new(), buffer)
                 }
             }
         };
@@ -232,7 +232,7 @@ impl Interval {
 #[derive(Clone, Copy)]
 struct Engine<'a> {
     settings: SolverSettings,
-    screen: &'a Screen,
+    quality_bound: &'a PooledQualityBound,
     stop: &'a crate::AtomicFlag,
 }
 
@@ -248,12 +248,17 @@ impl Engine<'_> {
     ) -> (depth::SearchState, pass::Status) {
         let schedule = depth::Schedule {
             settings: self.settings,
-            screen: self.screen,
+            quality_bound: self.quality_bound,
             projection,
             stop: self.stop,
             floor: interval.floor(),
         };
-        let state = interval.begin(self.settings, self.screen.ceiling(), incumbent, lower);
+        let state = interval.begin(
+            self.settings,
+            self.quality_bound.ceiling(),
+            incumbent,
+            lower,
+        );
         state.exhaust(schedule, reporter, stats)
     }
 }
@@ -262,7 +267,7 @@ impl Query<'_> {
     fn engine(&self, stats: &mut Statistics) -> Result<Engine<'_>, SolverException> {
         Ok(Engine {
             settings: self.settings(),
-            screen: self.screen(stats)?,
+            quality_bound: self.quality_bound(stats)?,
             stop: self.stop(),
         })
     }
@@ -271,16 +276,16 @@ impl Query<'_> {
         &self,
         stats: &mut Statistics,
     ) -> Result<Vec<Action>, SolverException> {
-        let _timer = ScopedTimer::new("All lengths");
+        let _timer = ScopedTimer::new("Tropical / Contour");
         let engine = self.engine(stats)?;
         let seed = if engine.proposing() {
-            let _timer = ScopedTimer::new("Proposal");
+            let _timer = ScopedTimer::new("Tropical / Contour / Proposal");
             engine.propose(self, stats)?
         } else {
             None
         };
         let best = {
-            let _timer = ScopedTimer::new("Proof");
+            let _timer = ScopedTimer::new("Tropical / Contour / Proof");
             engine.exhaustive(seed).finish(self, stats)?
         };
         if self.stop().is_set() {
@@ -299,7 +304,7 @@ fn capped(incumbent: Option<&Candidate>, cap: u16) -> u16 {
 
 impl<'a> Engine<'a> {
     fn proposing(self) -> bool {
-        self.settings.allow_non_max_quality_solutions && self.screen.has_table()
+        self.settings.allow_non_max_quality_solutions && self.quality_bound.has_table()
     }
 
     fn propose<R: depth::Report>(
@@ -330,10 +335,10 @@ impl<'a> Engine<'a> {
         let cap = self.settings.max_quality();
         let floor = if !self.settings.allow_non_max_quality_solutions {
             cap
-        } else if !self.screen.has_table() {
+        } else if !self.quality_bound.has_table() {
             0
         } else {
-            self.screen
+            self.quality_bound
                 .ceiling()
                 .upper()
                 .saturating_sub(sweep.span.get() - 1)
@@ -473,7 +478,7 @@ mod stellar {
     use super::*;
 
     // In this alphabet every action consumes CP, durability or a charge.
-    // Enumerate without dominance, progress classes or a time horizon.
+    // Enumerate without dominance, progress breakpoints or a time horizon.
     fn exact(settings: &SolverSettings, s: SimulationState, bound: &bound::Bound) -> Option<Rank> {
         if s.is_final(&settings.simulator_settings) {
             return (s.progress >= settings.max_progress()).then_some((
@@ -484,14 +489,14 @@ mod stellar {
             ));
         }
         let mut best = None;
-        for via in FULL_SEARCH_ACTIONS {
-            if let Ok(next) = use_action_combo(settings, s, via)
+        for action in FULL_SEARCH_ACTIONS {
+            if let Ok(next) = use_action_combo(settings, s, action)
                 && let Some((q, Reverse(n), Reverse(t), raw)) = exact(settings, next, bound)
             {
                 best = best.max(Some((
                     q,
-                    Reverse(n + u16::from(via.steps())),
-                    Reverse(t + u16::from(via.duration())),
+                    Reverse(n + u16::from(action.steps())),
+                    Reverse(t + u16::from(action.duration())),
                     raw,
                 )));
             }
@@ -598,7 +603,7 @@ mod stellar {
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
                 let query = Query::new(settings, &stop, &|_| {}).unwrap();
-                let bound = query.screen(&mut stats).unwrap().table();
+                let bound = query.quality_bound(&mut stats).unwrap().table();
                 let Some(best) = exact(&settings, SimulationState::new(sim), bound) else {
                     continue;
                 };

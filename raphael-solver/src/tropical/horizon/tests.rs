@@ -117,7 +117,7 @@ fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
     }
 }
 
-pub(super) fn enumeration_settings() -> SolverSettings {
+pub(in crate::tropical) fn enumeration_settings() -> SolverSettings {
     use Action::*;
     settings(&[
         Groundwork,
@@ -133,7 +133,7 @@ pub(super) fn enumeration_settings() -> SolverSettings {
     ])
 }
 
-pub(super) fn check_enumeration(query: &Query<'_>) {
+pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let s = query.settings();
     let sim = &s.simulator_settings;
     let mut best = None;
@@ -150,7 +150,7 @@ pub(super) fn check_enumeration(query: &Query<'_>) {
         best,
         Some((actions.len() as u8, duration, Reverse(state.quality)))
     );
-    assert!(stats.processed > 0 && stats.processed <= stats.inserted);
+    assert!(stats.expanded_labels > 0 && stats.expanded_labels <= stats.generated_labels);
 }
 
 #[test]
@@ -222,14 +222,14 @@ fn fallback_reuses_the_bound_but_starts_from_the_root() {
     let query = Query::new(s, &stop, &|_| {}).unwrap();
     let mut stats = Statistics::default();
     assert!(query.fixed_length(&mut stats).unwrap().is_none());
-    assert!(query.prior().is_some());
-    let built = stats.values;
+    assert!(query.cached_quality_bound().is_some());
+    let built = stats.bound_values;
 
     let mut fresh = Statistics::default();
-    let cold = crate::partial::solve(s, &stop, &|_| {}, &mut fresh).unwrap();
-    assert!(fresh.values > 0);
+    let cold = crate::tropical::contour::solve(s, &stop, &|_| {}, &mut fresh).unwrap();
+    assert!(fresh.bound_values > 0);
     let warm = query.all_lengths(&mut stats).unwrap();
-    assert_eq!(stats.values, built);
+    assert_eq!(stats.bound_values, built);
 
     let mut solver = MacroSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), stop.clone());
     let dispatched = solver.solve().unwrap();
@@ -255,14 +255,14 @@ fn unsupported_settings_decline_before_any_tables_are_written() {
             solve(s, &AtomicFlag::new(), &|_| {}, &mut stats),
             Err(SolverException::InternalError(_))
         ));
-        assert_eq!(stats.values, 0);
+        assert_eq!(stats.bound_values, 0);
     }
 }
 
 #[test]
 fn cp_sweep_matches_pairwise_dominance() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
-    for depth in [0, 1, 8, HORIZON] {
+    for depth in [0, 1, 8, MAX_HORIZON] {
         let mut labels: Vec<_> = (0..341usize)
             .map(|i| {
                 let mut state = SimulationState::new(&sim);

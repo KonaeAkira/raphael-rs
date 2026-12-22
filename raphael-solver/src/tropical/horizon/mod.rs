@@ -5,14 +5,11 @@
 //! Withdrawing from a length delegates the entire query to the all-lengths proof.
 mod bound;
 mod durability;
-mod query;
 
-pub(crate) use query::{Candidate, Query, Score};
-
+use super::{Candidate, Query, Score, Statistics, contour::PooledQualityBound};
 use crate::{
     AtomicFlag, SolverException, SolverSettings,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
-    partial::Screen,
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound};
@@ -21,19 +18,11 @@ use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 
-const HORIZON: u8 = 30;
-const MAX_PROCESSED: usize = 12_000_000;
-const MAX_PENDING: usize = 4_000_000;
+const MAX_HORIZON: u8 = 30;
+const MAX_EXPANDED_LABELS: usize = 12_000_000;
+const MAX_PENDING_LABELS: usize = 4_000_000;
 const CHUNK: usize = 96;
 const ROOT: u32 = u32::MAX;
-
-#[derive(Default)]
-pub(crate) struct Statistics {
-    pub inserted: usize,
-    pub processed: usize,
-    pub states: usize,
-    pub values: usize,
-}
 
 #[derive(Clone, Copy)]
 struct Label {
@@ -75,7 +64,7 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
     });
     // Every action waits two or three seconds. best[t] includes all
     // waits through 2 * depth + t. Zero means no earlier label.
-    let mut best = [0u32; HORIZON as usize + 1];
+    let mut best = [0u32; MAX_HORIZON as usize + 1];
     let mut used = 0;
     for i in 0..labels.len() {
         let x = labels[i];
@@ -128,7 +117,7 @@ fn reconstruct(trace: &[(u32, ActionCombo)], last: Label) -> Vec<Action> {
 struct Checks<'a> {
     settings: &'a SolverSettings,
     bound: &'a Bound,
-    screen: Option<&'a Screen>,
+    quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
 }
 
@@ -153,11 +142,11 @@ impl Checks<'_> {
                         continue;
                     }
                 } else if lines == remaining
-                    || !self.bound.feasible(state, remaining - lines)
+                    || !self.bound.may_finish_at_cap(state, remaining - lines)
                     || self
                         .durability
                         .is_some_and(|b| !b.allows(state, remaining - lines))
-                    || self.screen.is_some_and(|b| !b.allows(state))
+                    || self.quality_bound.is_some_and(|b| !b.may_reach_cap(state))
                 {
                     continue;
                 }
@@ -183,24 +172,20 @@ fn forecast_large(older: usize, recent: usize) -> bool {
     }
     let n = recent as u64;
     let predicted = (n * n / older as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > MAX_PENDING as u64
+    predicted > MAX_PENDING_LABELS as u64
 }
 
 impl Query<'_> {
-    pub(crate) fn solve(&self, stats: &mut Statistics) -> Result<Vec<Action>, SolverException> {
-        match self.fixed_length(stats)? {
-            Some(actions) => Ok(actions),
-            None => self.all_lengths(stats),
-        }
-    }
-
-    fn fixed_length(&self, stats: &mut Statistics) -> Result<Option<Vec<Action>>, SolverException> {
-        let _timer = ScopedTimer::new("Direct");
+    pub(super) fn fixed_length(
+        &self,
+        stats: &mut Statistics,
+    ) -> Result<Option<Vec<Action>>, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Horizon");
         let settings = self.settings();
         let stop = self.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
-        let timer = ScopedTimer::new("Envelope");
+        let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
         let bound = Bound::build(self, axis, stats);
         drop(timer);
         if stop.is_set() {
@@ -208,7 +193,7 @@ impl Query<'_> {
         }
         let Some(mut bound) = bound else {
             if axis == Axis::Quality {
-                let _timer = ScopedTimer::new("Progress certificate");
+                let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
                 let upper = durability::progress_upper_bound(settings, stop, stats);
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
@@ -230,16 +215,16 @@ impl Query<'_> {
         const MISSES: u8 = 4;
         let projection = OnceCell::new();
         let (mut older, mut recent) = (0, 0);
-        for horizon in bound.first..=HORIZON {
-            let probe = self.prior().is_none()
+        for horizon in bound.first_candidate_length..=MAX_HORIZON {
+            let probe = self.cached_quality_bound().is_none()
                 && settings.allow_non_max_quality_solutions
-                && (horizon - bound.first >= MISSES
-                    || stats.processed > bound.layer_size()
+                && (horizon - bound.first_candidate_length >= MISSES
+                    || stats.expanded_labels > bound.layer_size()
                     || forecast_large(older, recent));
-            if probe && !self.screen(stats)?.allows_root() {
+            if probe && !self.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(None);
             }
-            let before = stats.processed;
+            let before = stats.expanded_labels;
             if bound.prepare(horizon, stop, stats).is_none() {
                 return if stop.is_set() {
                     Err(SolverException::Interrupted)
@@ -252,7 +237,7 @@ impl Query<'_> {
             let mut layers: [Vec<Label>; 4] = Default::default();
             let mut trace = Vec::new();
             layers[0].push(initial);
-            stats.inserted += 1;
+            stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             for depth in 0..horizon {
                 if stop.is_set() {
@@ -261,18 +246,19 @@ impl Query<'_> {
                 let mut current = std::mem::take(&mut layers[usize::from(depth) % 4]);
                 prune(&mut current, depth);
                 let offset = trace.len();
-                if stats.processed + current.len() > MAX_PROCESSED {
+                if stats.expanded_labels + current.len() > MAX_EXPANDED_LABELS {
                     return Ok(None);
                 }
                 // Schedule only after enough work to justify the extra
                 // projection. The two admissible bounds intersect in any order.
                 // Charging a layer per price is a performance choice.
                 let durability = if axis == Axis::Quality
-                    && stats.processed + current.len() > 4 * bound.layer_size()
+                    && stats.expanded_labels + current.len() > 4 * bound.layer_size()
                 {
                     projection
                         .get_or_init(|| {
-                            let _timer = ScopedTimer::new("Durability projection");
+                            let _timer =
+                                ScopedTimer::new("Tropical / Horizon / Durability Projection");
                             durability::Table::build(settings, stop, stats)
                         })
                         .as_ref()
@@ -284,7 +270,7 @@ impl Query<'_> {
                 let checks = Checks {
                     settings: &settings,
                     bound: &bound,
-                    screen: self.prior(),
+                    quality_bound: self.cached_quality_bound(),
                     durability,
                 };
                 // Bound transient storage even when one layer fans out widely.
@@ -299,9 +285,9 @@ impl Query<'_> {
                         .enumerate()
                         .map(|(i, chunk)| checks.expand(chunk, start + i * CHUNK, remaining))
                         .collect::<Vec<_>>();
-                    stats.processed += input.len();
+                    stats.expanded_labels += input.len();
                     for out in siblings {
-                        stats.inserted += out.len();
+                        stats.generated_labels += out.len();
                         for v in out {
                             if v.state.progress >= sim.max_progress {
                                 let score = |v: Label| (v.duration, Reverse(v.state.quality));
@@ -314,14 +300,14 @@ impl Query<'_> {
                             }
                         }
                     }
-                    if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING {
+                    if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
                         compact_pending(&mut layers, depth, horizon);
-                        if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING {
+                        if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
                             return Ok(None);
                         }
                     }
                 }
-                self.report(stats.processed);
+                self.report(stats.expanded_labels);
             }
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
@@ -337,7 +323,7 @@ impl Query<'_> {
                 };
                 return self.replay(candidate).map(Some);
             }
-            (older, recent) = (recent, stats.processed - before);
+            (older, recent) = (recent, stats.expanded_labels - before);
         }
         Ok(None)
     }
@@ -354,4 +340,4 @@ pub(crate) fn solve(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

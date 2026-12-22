@@ -4,11 +4,11 @@ use raphael_sim::Action;
 
 use super::{ActionCombo, Candidate, Label, Score};
 
-pub(super) struct Trail {
+pub(super) struct Trace {
     entries: Vec<(usize, ActionCombo)>,
 }
 
-impl Trail {
+impl Trace {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -21,17 +21,17 @@ impl Trail {
 
     pub fn record(&mut self, layer: &[Label]) {
         for label in layer {
-            self.entries.push((label.parent, label.via));
+            self.entries.push((label.parent, label.action));
         }
     }
 
     fn backwards(&self, end: Label) -> Vec<ActionCombo> {
         let mut groups = Vec::new();
-        groups.push(end.via);
+        groups.push(end.action);
         let mut parent = end.parent;
         while parent != usize::MAX {
-            let (next, via) = self.entries[parent];
-            groups.push(via);
+            let (next, action) = self.entries[parent];
+            groups.push(action);
             parent = next;
         }
         groups
@@ -49,9 +49,9 @@ impl Trail {
 
     pub fn consider(&self, incumbent: &mut Option<Candidate>, target: u16, end: Label, lines: u16) {
         let score = Score {
-            quality: end.real.quality,
+            quality: end.state.quality,
             steps: lines,
-            duration: end.seconds,
+            duration: end.duration,
         };
         if let Some(best) = incumbent
             && !score.improves(best.score, target)

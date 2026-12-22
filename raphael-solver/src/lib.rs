@@ -1,20 +1,18 @@
 mod actions;
-#[cfg(feature = "adaptive")]
-mod adaptive;
-#[cfg(feature = "adaptive")]
-mod partial;
 mod stats;
+#[cfg(feature = "tropical")]
+mod tropical;
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod finish_solver;
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod quality_upper_bound_solver;
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod step_lower_bound_solver;
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 use {
     finish_solver::FinishSolver, quality_upper_bound_solver::QualityUbSolver,
     step_lower_bound_solver::StepLbSolver,
@@ -58,7 +56,7 @@ impl std::fmt::Debug for SolverException {
     }
 }
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod macros {
     macro_rules! internal_error {
         ( $desc:expr, $( $x:expr ),* ) => {

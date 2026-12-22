@@ -1,14 +1,16 @@
 //! Expand one live label. The upper bound is queried before progress
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
-use super::{ActionCombo, Label, Screen, SolverSettings, progress::Classes, use_action_combo};
+use super::{
+    ActionCombo, Label, PooledQualityBound, SolverSettings, progress::Breakpoints, use_action_combo,
+};
 use crate::actions::FULL_SEARCH_ACTIONS;
 
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
     pub threshold: u16,
     pub best_length: u16,
-    pub keep: u16,
+    pub min_upper_to_keep: u16,
 }
 
 impl Cut {
@@ -18,13 +20,13 @@ impl Cut {
 
     // Live children below the threshold can still seed the next interval.
     fn retain(self, upper: u16, lines: u16) -> bool {
-        upper >= self.keep && (upper != self.threshold || lines < self.best_length)
+        upper >= self.min_upper_to_keep && (upper != self.threshold || lines < self.best_length)
     }
 }
 
 pub(super) enum Projection {
     Exact,
-    Sampled(Classes),
+    Sampled(Breakpoints),
 }
 
 #[derive(Clone, Copy)]
@@ -37,59 +39,59 @@ pub(super) struct Expansion {
 impl Expansion {
     fn child(
         self,
-        screen: &Screen,
+        quality_bound: &PooledQualityBound,
         projection: &Projection,
         source: Label,
         parent: usize,
-        via: ActionCombo,
+        action: ActionCombo,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let Ok(mut real) = use_action_combo(&self.settings, source.real, via) else {
+        let Ok(mut state) = use_action_combo(&self.settings, source.state, action) else {
             return None;
         };
-        let upper = if real.is_final(sim) {
-            if real.progress < sim.max_progress {
+        let upper = if state.is_final(sim) {
+            if state.progress < sim.max_progress {
                 return None;
             }
-            let upper = sim.max_quality.min(real.quality);
-            if upper < self.cut.keep {
+            let upper = sim.max_quality.min(state.quality);
+            if upper < self.cut.min_upper_to_keep {
                 return None;
             }
             upper
         } else {
-            let possible = screen.upper(real);
+            let possible = quality_bound.upper(state);
             if possible < 0 {
                 return None;
             }
             let upper = possible.min(i32::from(source.upper)) as u16;
-            let lines = self.lines + u16::from(via.steps());
+            let lines = self.lines + u16::from(action.steps());
             if !self.cut.retain(upper, lines) {
                 return None;
             }
-            if let Projection::Sampled(classes) = projection {
-                real.progress = classes.class(real);
+            if let Projection::Sampled(breakpoints) = projection {
+                state.progress = breakpoints.round_down(state);
             }
             upper
         };
         Some(Label {
-            real,
-            via,
+            state,
+            action,
             upper,
             parent,
-            seconds: source.seconds + u16::from(via.duration()),
+            duration: source.duration + u16::from(action.duration()),
         })
     }
 
     fn emit(
         self,
-        screen: &Screen,
+        quality_bound: &PooledQualityBound,
         projection: &Projection,
         source: Label,
         parent: usize,
         out: &mut Vec<Label>,
     ) {
-        for via in FULL_SEARCH_ACTIONS {
-            if let Some(child) = self.child(screen, projection, source, parent, via) {
+        for action in FULL_SEARCH_ACTIONS {
+            if let Some(child) = self.child(quality_bound, projection, source, parent, action) {
                 out.push(child);
             }
         }
@@ -99,7 +101,7 @@ impl Expansion {
     // of Rayon scheduling and of how many children preceding labels emit.
     fn batch(
         self,
-        screen: &Screen,
+        quality_bound: &PooledQualityBound,
         projection: &Projection,
         sources: &[Label],
         base: usize,
@@ -112,7 +114,7 @@ impl Expansion {
             reason = "the extracted loop tracks each parent index explicitly"
         )]
         for source in sources {
-            self.emit(screen, projection, *source, parent, &mut out);
+            self.emit(quality_bound, projection, *source, parent, &mut out);
             parent += 1;
         }
         out
@@ -120,7 +122,7 @@ impl Expansion {
 
     pub fn block(
         self,
-        screen: &Screen,
+        quality_bound: &PooledQualityBound,
         projection: &Projection,
         sources: &[Label],
         base: usize,
@@ -130,7 +132,7 @@ impl Expansion {
         sources
             .par_chunks(128)
             .enumerate()
-            .map(|(index, batch)| self.batch(screen, projection, batch, base, index))
+            .map(|(index, batch)| self.batch(quality_bound, projection, batch, base, index))
             .collect()
     }
 }

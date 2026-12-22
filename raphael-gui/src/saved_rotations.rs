@@ -15,9 +15,9 @@ use crate::{
 };
 
 // The version token is also read by older clients. Keep their stock key
-// unchanged and make adaptive results a cache miss in either direction.
-const SOLVER_VERSION: &str = if raphael_solver::MacroSolver::IS_ADAPTIVE {
-    concat!("v", env!("CARGO_PKG_VERSION"), "-adaptive")
+// unchanged and make Tropical results a cache miss in either direction.
+const SOLVER_VERSION: &str = if raphael_solver::MacroSolver::IS_TROPICAL {
+    concat!("v", env!("CARGO_PKG_VERSION"), "-tropical")
 } else {
     concat!("v", env!("CARGO_PKG_VERSION"))
 };
@@ -375,16 +375,20 @@ mod tests {
             Some(actions)
         );
 
-        let other = if raphael_solver::MacroSolver::IS_ADAPTIVE {
+        let other = if raphael_solver::MacroSolver::IS_TROPICAL {
             ""
         } else {
-            "-adaptive"
+            "-tropical"
         };
-        data.solve_history[0].solver =
-            format!("Raphael v{}{other} +backload", env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            data.find_solved_rotation(&settings, 0, &solver_config),
-            None
-        );
+        // Older experimental rotations remain visible, but neither current
+        // solver should reuse them automatically.
+        for suffix in [other, "-adaptive"] {
+            data.solve_history[0].solver =
+                format!("Raphael v{}{suffix} +backload", env!("CARGO_PKG_VERSION"));
+            assert_eq!(
+                data.find_solved_rotation(&settings, 0, &solver_config),
+                None
+            );
+        }
     }
 }

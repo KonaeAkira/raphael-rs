@@ -2,7 +2,7 @@
 //! same suffix step if no possible future progress sum separates them.
 use super::*;
 
-pub(super) struct Classes {
+pub(super) struct Breakpoints {
     ordinary: Vec<u16>,
     specialist: Vec<u16>,
 }
@@ -72,7 +72,7 @@ fn representatives(sums: &[bool]) -> Vec<u16> {
     ids
 }
 
-impl Classes {
+impl Breakpoints {
     pub(super) fn new(settings: SolverSettings) -> Self {
         let sim = &settings.simulator_settings;
         let mut sums = vec![false; usize::from(sim.max_progress)];
@@ -96,7 +96,7 @@ impl Classes {
             specialist: representatives(&larger),
         }
     }
-    pub(super) fn class(&self, s: SimulationState) -> u16 {
+    pub(super) fn round_down(&self, s: SimulationState) -> u16 {
         if s.effects.combo() == Combo::SynthesisBegin
             || s.effects.muscle_memory() != 0
             || s.effects.heart_and_soul_active()

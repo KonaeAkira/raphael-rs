@@ -2,8 +2,8 @@ use std::cell::OnceCell;
 
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
-use super::Statistics;
-use crate::{AtomicFlag, SolverException, SolverSettings, partial::Screen};
+use super::{Statistics, contour::PooledQualityBound};
+use crate::{AtomicFlag, SolverException, SolverSettings};
 
 struct Progress<'a>(&'a dyn Fn(usize));
 
@@ -13,13 +13,13 @@ fn notify(progress: &Progress<'_>, processed: usize) {
 
 /// One admission and one optional pooled build per solve. Rayon tasks borrow
 /// the finished table, never the cell or the caller's progress callback.
-/// Assigning settings or installing a different screen outside this module
+/// Assigning settings or installing a different bound outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
 pub(crate) struct Query<'a> {
     settings: SolverSettings,
     stop: &'a AtomicFlag,
     progress: Progress<'a>,
-    screen: OnceCell<Screen>,
+    quality_bound: OnceCell<PooledQualityBound>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ impl<'a> Query<'a> {
             settings,
             stop,
             progress,
-            screen: OnceCell::new(),
+            quality_bound: OnceCell::new(),
         })
     }
 
@@ -76,33 +76,36 @@ impl<'a> Query<'a> {
         notify(&self.progress, processed);
     }
 
-    pub(super) fn prior(&self) -> Option<&Screen> {
-        self.screen.get()
+    pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
+        self.quality_bound.get()
     }
 
     // Keep the mutable counters outside the cell initializer. A cache
     // hit must not charge construction work to the second search.
-    fn load_screen(&self, stats: &mut Statistics) -> &Screen {
-        if let Some(screen) = self.prior() {
-            return screen;
+    fn load_quality_bound(&self, stats: &mut Statistics) -> &PooledQualityBound {
+        if let Some(quality_bound) = self.cached_quality_bound() {
+            return quality_bound;
         }
-        let screen = Screen::build(self, stats);
-        self.screen.get_or_init(|| screen)
+        let quality_bound = PooledQualityBound::build(self, stats);
+        self.quality_bound.get_or_init(|| quality_bound)
     }
 
-    pub(crate) fn screen(&self, stats: &mut Statistics) -> Result<&Screen, SolverException> {
-        let screen = self.load_screen(stats);
+    pub(crate) fn quality_bound(
+        &self,
+        stats: &mut Statistics,
+    ) -> Result<&PooledQualityBound, SolverException> {
+        let quality_bound = self.load_quality_bound(stats);
         if self.stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        Ok(screen)
+        Ok(quality_bound)
     }
 
     #[cfg(test)]
     pub(crate) fn without_table(self) -> Self {
         assert!(
-            self.screen
-                .set(Screen::unavailable(self.settings.max_quality()))
+            self.quality_bound
+                .set(PooledQualityBound::unavailable(self.settings.max_quality()))
                 .is_ok()
         );
         self
@@ -122,7 +125,7 @@ impl<'a> Query<'a> {
 // Restrict construction of this out-of-domain query to the test itself.
 #[test]
 fn zero_target_matches_enumeration_but_is_outside_public_admission() {
-    use super::tests::{check_enumeration, enumeration_settings};
+    use super::horizon::tests::{check_enumeration, enumeration_settings};
     let stop = AtomicFlag::new();
     for backload in [false, true] {
         let mut settings = enumeration_settings();
@@ -136,7 +139,7 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
             settings,
             stop: &stop,
             progress: Progress(&|_| {}),
-            screen: OnceCell::new(),
+            quality_bound: OnceCell::new(),
         };
         check_enumeration(&query);
     }

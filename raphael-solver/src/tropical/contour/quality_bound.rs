@@ -2,7 +2,7 @@
 use super::{Query, SimulationState, Statistics, bound};
 use crate::utils::ScopedTimer;
 
-pub(crate) struct Screen {
+pub(crate) struct PooledQualityBound {
     ceiling: Ceiling,
     table: Option<bound::Bound>,
 }
@@ -36,9 +36,9 @@ impl Ceiling {
     }
 }
 
-impl Screen {
+impl PooledQualityBound {
     pub(crate) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
-        let _timer = ScopedTimer::new("Pooled bound");
+        let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         Self::construct(query.settings(), query.stop(), stats)
     }
 
@@ -89,12 +89,12 @@ impl Screen {
         }
     }
 
-    pub(crate) fn allows_root(&self) -> bool {
+    pub(crate) fn root_may_reach_cap(&self) -> bool {
         !self.ceiling().below_cap()
     }
 
     #[inline]
-    pub(crate) fn allows(&self, state: SimulationState) -> bool {
+    pub(crate) fn may_reach_cap(&self, state: SimulationState) -> bool {
         self.upper(state) >= i32::from(self.ceiling.target)
     }
 }

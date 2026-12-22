@@ -166,8 +166,8 @@ pub(super) fn progress_upper_bound(
     let mut values = Vec::new();
     values.try_reserve_exact(len).ok()?;
     values.resize(len, 0u16);
-    stats.states += n;
-    stats.values += len;
+    stats.bound_states += n;
+    stats.bound_values += len;
     for t in (0..=limit).step_by(W) {
         if stop.is_set() {
             return None;
@@ -213,8 +213,8 @@ impl Table {
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let n = rows.len();
-        let mut values = vec![i32x4::splat(0); (usize::from(HORIZON) + 1) * n];
-        for k in 1..=usize::from(HORIZON) {
+        let mut values = vec![i32x4::splat(0); (usize::from(MAX_HORIZON) + 1) * n];
+        for k in 1..=usize::from(MAX_HORIZON) {
             if stop.is_set() {
                 return None;
             }
@@ -235,8 +235,8 @@ impl Table {
                 values[k * n + i] = best;
             }
         }
-        stats.states += n;
-        stats.values += 4 * values.len();
+        stats.bound_states += n;
+        stats.bound_values += 4 * values.len();
         Some(Self {
             target: sim.max_progress,
             index,

@@ -1,7 +1,7 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    Levels, Screen, Statistics, Trail, compact,
+    Levels, PooledQualityBound, Statistics, Trace, compact,
     expand::{Expansion, Projection},
     layers,
     pass::{Frontier, Layer, Status},
@@ -16,7 +16,7 @@ pub(super) trait Report {
 #[derive(Clone, Copy)]
 pub(super) struct Schedule<'a> {
     pub settings: SolverSettings,
-    pub screen: &'a Screen,
+    pub quality_bound: &'a PooledQualityBound,
     pub projection: &'a Projection,
     pub stop: &'a AtomicFlag,
     pub floor: u16,
@@ -25,7 +25,7 @@ pub(super) struct Schedule<'a> {
 pub(super) struct SearchState {
     pub frontier: Frontier,
     pub saved: Levels,
-    pub trace: Trail,
+    pub trace: Trace,
 }
 
 impl SearchState {
@@ -47,7 +47,7 @@ impl SearchState {
         self.frontier.pending = remaining;
         self.saved.drain(lines, &mut sources);
         layers::filter(&mut sources, lines, cut);
-        compact(&mut sources, schedule.screen.ceiling());
+        compact(&mut sources, schedule.quality_bound.ceiling());
         let offset = self.trace.len();
         if matches!(schedule.projection, Projection::Exact) {
             policy::propose(&mut sources);
@@ -63,7 +63,7 @@ impl SearchState {
                 cut,
             },
             projection: schedule.projection,
-            screen: schedule.screen,
+            quality_bound: schedule.quality_bound,
             stop: schedule.stop,
         };
         let status = layer.run(&sources, &self.trace, offset, &mut self.frontier, stats);
@@ -88,7 +88,7 @@ impl SearchState {
                 Status::ProposalLimit => return (self, Status::ProposalLimit),
                 Status::Interrupted => return (self, Status::Interrupted),
             }
-            reporter.report(stats.processed);
+            reporter.report(stats.expanded_labels);
             lines += 1;
         }
         (self, Status::Complete)

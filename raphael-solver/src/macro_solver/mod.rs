@@ -1,13 +1,13 @@
-#[cfg(feature = "adaptive")]
-mod adaptive;
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod pareto_front;
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod search_queue;
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 mod solver;
+#[cfg(feature = "tropical")]
+mod tropical;
 
-#[cfg(not(feature = "adaptive"))]
+#[cfg(not(feature = "tropical"))]
 use crate::FinishSolver;
 use crate::{AtomicFlag, SolverSettings, stats::MacroSolverStats};
 use raphael_sim::Action;
@@ -19,7 +19,7 @@ pub struct MacroSolver<'a> {
     settings: SolverSettings,
     solution_callback: Box<SolutionCallback<'a>>,
     progress_callback: Box<ProgressCallback<'a>>,
-    #[cfg(not(feature = "adaptive"))]
+    #[cfg(not(feature = "tropical"))]
     finish_solver: FinishSolver,
     interrupt_signal: AtomicFlag,
     last_solve_runtime_stats: MacroSolverStats,
@@ -27,7 +27,7 @@ pub struct MacroSolver<'a> {
 
 impl<'a> MacroSolver<'a> {
     /// Clients that reuse saved solutions must distinguish the two search algorithms.
-    pub const IS_ADAPTIVE: bool = cfg!(feature = "adaptive");
+    pub const IS_TROPICAL: bool = cfg!(feature = "tropical");
 
     pub fn new(
         settings: SolverSettings,
@@ -39,7 +39,7 @@ impl<'a> MacroSolver<'a> {
             settings,
             solution_callback,
             progress_callback,
-            #[cfg(not(feature = "adaptive"))]
+            #[cfg(not(feature = "tropical"))]
             finish_solver: FinishSolver::new(settings),
             interrupt_signal,
             last_solve_runtime_stats: MacroSolverStats::default(),

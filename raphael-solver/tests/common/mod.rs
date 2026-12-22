@@ -36,9 +36,9 @@ pub fn test_with_settings(
         AtomicFlag::new(),
     );
     let result = solver.solve();
-    // These settings exercise the adaptive admission check. A rejected
+    // These settings exercise the Tropical admission check. A rejected
     // request must not look like a proof that the craft is impossible.
-    #[cfg(feature = "adaptive")]
+    #[cfg(feature = "tropical")]
     if settings.simulator_settings.adversarial || settings.max_quality() == 0 {
         assert!(matches!(
             result,
@@ -66,7 +66,7 @@ pub fn test_with_settings(
     });
     expected_score.assert_debug_eq(&score);
     // Queue and precomputation snapshots describe only the stock algorithm.
-    if !cfg!(feature = "adaptive") {
+    if !cfg!(feature = "tropical") {
         expected_runtime_stats.assert_debug_eq(&solver.runtime_stats());
     }
     result.unwrap_or_default()

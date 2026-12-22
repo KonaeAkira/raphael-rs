@@ -5,29 +5,29 @@ fn graph(s: SolverSettings, axis: Axis) -> Graph {
     Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
 }
 
-fn scalar_check(plane: &Plane, g: &Graph) {
-    for index in 0..plane.values.len() {
+fn scalar_check(table: &PriceTable, g: &Graph) {
+    for index in 0..table.values.len() {
         let k = index / g.size();
         let id = (index % g.size()) / g.rows;
         let p = index % g.rows;
         let mut best = if k == 0 && p == 0 { 0 } else { NEG };
         if k > 1 {
-            let v = plane.values[(k - 1) * g.size() + g.tick[id] * g.rows + p];
+            let v = table.values[(k - 1) * g.size() + g.tick[id] * g.rows + p];
             if v > NEG / 2 {
-                best = v + plane.price.tick;
+                best = v + table.price.tick;
             }
         }
         for e in &g.edges[id] {
             if k < e.steps || (k == e.steps && !e.synthesis) {
                 continue;
             }
-            let v = plane.values
+            let v = table.values
                 [(k - e.steps) * g.size() + e.child * g.rows + p.saturating_sub(e.gain)];
             if v > NEG / 2 {
-                best = best.max(v + plane.price.value(e));
+                best = best.max(v + table.price.value(e));
             }
         }
-        let v = plane.values[index];
+        let v = table.values[index];
         assert_eq!(best, if v < NEG / 2 { NEG } else { v }, "{k} {id} {p}");
     }
 }
@@ -51,21 +51,21 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     let root = SimulationState::new(&s.simulator_settings);
     let g = graph(s, Axis::Progress);
     for cp in [0, 100, 3200] {
-        let x = Domain::new(&s.simulator_settings)
+        let x = PriceDomain::new(&s.simulator_settings)
             .prices([cp, 4000, 0], i64::from(UNIT))
             .unwrap();
-        let table = Plane::build(&g, 6, x, &AtomicFlag::new()).unwrap();
+        let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = Plane::new(&g, 6, x, &mut stats).unwrap();
+        let mut delayed = PriceTable::new(&g, 6, x, &mut stats).unwrap();
         for k in [1, 1, 4, 2, 6] {
             let used = (delayed.values.len() / g.size()).max(k + 1);
             delayed
                 .extend(&g, k, &AtomicFlag::new(), &mut stats)
                 .unwrap();
             assert_eq!(delayed.values, table.values[..used * g.size()]);
-            assert_eq!(stats.values, used * g.size());
-            assert_eq!(stats.states, used * g.edges.len());
+            assert_eq!(stats.bound_values, used * g.size());
+            assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {
             for p in 0..g.rows {
@@ -79,7 +79,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = Domain::new(&s.simulator_settings);
+    let domain = PriceDomain::new(&s.simulator_settings);
     let (lo, den, next) = domain.lower(&[
         Cut::default(),
         Cut {
@@ -100,7 +100,7 @@ fn kink_between_opposite_marginal_costs() {
 struct Check<'a> {
     settings: SolverSettings,
     g: &'a Graph,
-    planes: &'a [Plane],
+    tables: &'a [PriceTable],
     verified: usize,
 }
 impl Check<'_> {
@@ -138,11 +138,11 @@ impl Check<'_> {
             };
             let pos = id * self.g.rows + columns;
             let required = reward * UNIT;
-            for plane in self.planes {
+            for table in self.tables {
                 assert!(
-                    plane.upper(state, k, pos) >= required,
+                    table.upper(state, k, pos) >= required,
                     "{k} {state:?} {quality} {:?}",
-                    plane.price
+                    table.price
                 );
             }
             self.verified += 1;
@@ -236,7 +236,7 @@ fn no_price_excludes_a_real_suffix() {
         s.simulator_settings.backload_progress = backload;
         for axis in [Axis::Progress, Axis::Quality] {
             let g = graph(s, axis);
-            let domain = Domain::new(&s.simulator_settings);
+            let domain = PriceDomain::new(&s.simulator_settings);
             let prices = [
                 [0, 0, 0],
                 [0, 70, 0],
@@ -244,13 +244,13 @@ fn no_price_excludes_a_real_suffix() {
                 [30, 160, 0],
                 [1, 5, 500],
             ];
-            let planes = prices.map(|x| {
-                Plane::build(&g, 5, domain.prices(x, 1).unwrap(), &AtomicFlag::new()).unwrap()
+            let tables = prices.map(|x| {
+                PriceTable::build(&g, 5, domain.prices(x, 1).unwrap(), &AtomicFlag::new()).unwrap()
             });
             let mut check = Check {
                 settings: s,
                 g: &g,
-                planes: &planes,
+                tables: &tables,
                 verified: 0,
             };
             for k in 1..=5 {

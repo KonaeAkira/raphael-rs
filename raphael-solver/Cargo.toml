@@ -24,7 +24,7 @@ bump-scope = "2.2.0"
 
 [features]
 # Try fixed lengths first, then finish with the all-lengths search.
-adaptive = []
+tropical = []
 serde = ["dep:serde", "raphael-sim/serde"]
 
 [dev-dependencies]

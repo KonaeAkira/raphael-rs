@@ -1,8 +1,8 @@
 use super::MacroSolver;
 use crate::{
     SolverException,
-    adaptive::{Query, Statistics},
     stats::MacroSolverStats,
+    tropical::{Query, Statistics},
     utils::ScopedTimer,
 };
 use raphael_sim::Action;
@@ -22,7 +22,7 @@ impl MacroSolver<'_> {
     /// generated and expanded labels. Step metrics count bound states and values.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = MacroSolverStats::default();
-        let _total_time = ScopedTimer::new("Total Time");
+        let _total_time = ScopedTimer::new("Tropical / Total Time");
         let query = Query::new(
             self.settings,
             &self.interrupt_signal,
@@ -31,10 +31,10 @@ impl MacroSolver<'_> {
         let mut stats = Statistics::default();
         let result = query.solve(&mut stats);
         let runtime = &mut self.last_solve_runtime_stats;
-        runtime.search_queue_stats.inserted_nodes = stats.inserted;
-        runtime.search_queue_stats.processed_nodes = stats.processed;
-        runtime.step_lb_stats.states = stats.states;
-        runtime.step_lb_stats.values = stats.values;
+        runtime.search_queue_stats.inserted_nodes = stats.generated_labels;
+        runtime.search_queue_stats.processed_nodes = stats.expanded_labels;
+        runtime.step_lb_stats.states = stats.bound_states;
+        runtime.step_lb_stats.values = stats.bound_values;
         let actions = result?;
         (self.solution_callback)(&actions);
         Ok(actions)

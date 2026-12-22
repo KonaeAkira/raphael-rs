@@ -31,9 +31,9 @@ fn partition(v: &mut [Label], index: usize) {
     v.select_nth_unstable_by_key(index, |x| {
         (
             Reverse(x.upper),
-            Reverse(x.real.quality),
-            Reverse(x.real.cp),
-            x.seconds,
+            Reverse(x.state.quality),
+            Reverse(x.state.cp),
+            x.duration,
         )
     });
 }

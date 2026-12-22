@@ -1,6 +1,6 @@
 //! The oracle has no search combos, bounds, proposals, dominance or interval state.
 use super::*;
-use crate::adaptive;
+use crate::tropical::horizon;
 use strum::IntoEnumIterator;
 
 fn enumerate(sim: &Settings, x: SimulationState, lines: u16, wait: u16) -> Option<Rank> {
@@ -40,7 +40,7 @@ fn compare(sim: Settings) {
         allow_non_max_quality_solutions: true,
     };
     let mut stats = Statistics::default();
-    let answer = adaptive::solve(settings, &stop, &|_| {}, &mut stats);
+    let answer = horizon::solve(settings, &stop, &|_| {}, &mut stats);
     let fixed = match answer {
         Ok(word) => word.map(|a| score(&sim, &a)),
         Err(SolverException::NoSolution) => {
@@ -56,7 +56,7 @@ fn compare(sim: Settings) {
         for use_table in [false, true] {
             let query = Query::new(settings, &stop, &|_| {}).unwrap();
             let query = if use_table {
-                assert!(query.screen(&mut stats).unwrap().has_table());
+                assert!(query.quality_bound(&mut stats).unwrap().has_table());
                 query
             } else {
                 query.without_table()
@@ -176,5 +176,5 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     assert_eq!(run(s, &mut stats), Err(SolverException::NoSolution));
     stop.set();
     assert_eq!(run(s, &mut stats), Err(SolverException::Interrupted));
-    assert_eq!(stats.values, 0);
+    assert_eq!(stats.bound_values, 0);
 }

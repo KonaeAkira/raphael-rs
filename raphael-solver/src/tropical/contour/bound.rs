@@ -4,8 +4,8 @@
 use super::policy;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 #[cfg(test)]
-use crate::adaptive::Query;
-use crate::{AtomicFlag, adaptive::Statistics};
+use crate::tropical::Query;
+use crate::{AtomicFlag, tropical::Statistics};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -514,13 +514,13 @@ impl Row {
 // Once verified, the per-row credits are needed only through the
 // root credit and their maximum.
 #[derive(Clone, Copy)]
-struct Slope {
+struct ProgressBound {
     rate: i64,
     root: i64,
     max: i64,
 }
 
-impl Slope {
+impl ProgressBound {
     fn sweep(rows: &[Row], credit: &mut [i64], rate: i64) -> bool {
         let mut changed = false;
         for i in (0..rows.len()).rev() {
@@ -585,7 +585,7 @@ impl Strip {
 
 fn strips(rows: &[Row], h: usize, target: usize, step: i32, stop: &AtomicFlag) -> Vec<Strip> {
     let len = h + 1;
-    let Some(bound) = Slope::certify(rows, step, stop) else {
+    let Some(bound) = ProgressBound::certify(rows, step, stop) else {
         return vec![Strip::padded(0, target); len];
     };
     let mut bands = Vec::with_capacity(len);
@@ -769,17 +769,17 @@ fn read_cell(values: &[u16], origin: usize, strip: Strip, cell: Lookup, target: 
     i32::from(earned) + i32::from(code) - i32::from(u16::MAX - target)
 }
 
-struct Clock {
+struct BudgetSchedule {
     budget: Budget,
     phase: Vec<i32>,
     offset: Vec<i32>,
-    horizon: usize,
+    root_budget: usize,
 }
 
 // Row numbers, time coordinates and reachability limits belong to a
 // single build. Arc packing borrows them together.
 struct RowIndex {
-    clock: Clock,
+    budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
     active: Vec<usize>,
     vertices: Vec<Vertex>,
@@ -792,15 +792,17 @@ enum Packed {
 
 impl RowIndex {
     fn pack(&self, i: usize, e: &Edge) -> Option<Packed> {
-        let clock = &self.clock;
-        let phase = clock.phase[i];
-        let offset = clock.offset[i];
-        let cost = clock.budget.cost(e.cp, e.dur, phase - clock.phase[e.child]);
-        let start = offset + cost.max(clock.budget.cost(0, 2, phase));
+        let budget_schedule = &self.budget_schedule;
+        let phase = budget_schedule.phase[i];
+        let offset = budget_schedule.offset[i];
+        let cost = budget_schedule
+            .budget
+            .cost(e.cp, e.dur, phase - budget_schedule.phase[e.child]);
+        let start = offset + cost.max(budget_schedule.budget.cost(0, 2, phase));
         if start > self.hi[i] {
             return Some(Packed::Inactive);
         }
-        let delay = offset + cost - clock.offset[e.child];
+        let delay = offset + cost - budget_schedule.offset[e.child];
         if delay <= 0 || self.hi[i] - delay > self.hi[e.child] {
             return None;
         }
@@ -810,7 +812,7 @@ impl RowIndex {
             start: u16::try_from(start).ok()?,
             delay: u16::try_from(delay).ok()?,
             child: self.vertices[e.child].row?,
-            gain: u16::try_from(clock.budget.demand(e.progress)).ok()?,
+            gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
         }))
     }
@@ -844,7 +846,7 @@ impl RowIndex {
     }
 }
 
-impl Clock {
+impl BudgetSchedule {
     fn active(hi: &[i32]) -> Vec<usize> {
         let mut active = Vec::new();
         for (i, &ceiling) in hi.iter().enumerate() {
@@ -903,26 +905,26 @@ impl Layout {
 }
 
 impl Graph {
-    fn clock(&self, grid: Grid) -> Option<Clock> {
+    fn budget_schedule(&self, grid: Grid) -> Option<BudgetSchedule> {
         let sim = &self.sim;
         let budget = Budget::new(sim, grid);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let offset = self.offsets(budget, &phase)?;
-        let horizon = usize::try_from(capacity + offset[0]).ok()?;
-        Some(Clock {
+        let root_budget = usize::try_from(capacity + offset[0]).ok()?;
+        Some(BudgetSchedule {
             budget,
             phase,
             offset,
-            horizon,
+            root_budget,
         })
     }
 
-    fn limits(&self, clock: &Clock) -> Vec<i32> {
-        let budget = clock.budget;
-        let offset = &clock.offset;
-        let phase = &clock.phase;
-        let h = clock.horizon;
+    fn limits(&self, budget_schedule: &BudgetSchedule) -> Vec<i32> {
+        let budget = budget_schedule.budget;
+        let offset = &budget_schedule.offset;
+        let phase = &budget_schedule.phase;
+        let h = budget_schedule.root_budget;
         let mut hi = vec![-1; self.edges.len()];
         let mut heap = std::collections::BinaryHeap::new();
         hi[0] = h as i32;
@@ -947,14 +949,14 @@ impl Graph {
     }
 
     fn reindex(&self, grid: Grid) -> Option<RowIndex> {
-        let clock = self.clock(grid)?;
-        let hi = self.limits(&clock);
-        let active = Clock::active(&hi);
-        let vertices = clock.vertices(&active)?;
+        let budget_schedule = self.budget_schedule(grid)?;
+        let hi = self.limits(&budget_schedule);
+        let active = BudgetSchedule::active(&hi);
+        let vertices = budget_schedule.vertices(&active)?;
         // All delays are positive, so the root is the unique maximal row.
         debug_assert!(matches!(vertices[0].row, Some(0)));
         Some(RowIndex {
-            clock,
+            budget_schedule,
             hi,
             active,
             vertices,
@@ -968,9 +970,12 @@ impl Graph {
         let index = self.reindex(grid)?;
         let rows = index.rows(&self.edges)?;
         let RowIndex {
-            clock: Clock {
-                budget, horizon: h, ..
-            },
+            budget_schedule:
+                BudgetSchedule {
+                    budget,
+                    root_budget: h,
+                    ..
+                },
             vertices,
             ..
         } = index;
@@ -1034,8 +1039,8 @@ impl Graph {
 
     fn finish(self, data: (Schedule, Vec<u16>), stats: &mut Statistics) -> Bound {
         let (schedule, values) = data;
-        stats.states = stats.states.saturating_add(schedule.states);
-        stats.values = stats.values.saturating_add(values.len());
+        stats.bound_states = stats.bound_states.saturating_add(schedule.states);
+        stats.bound_values = stats.bound_values.saturating_add(values.len());
         let bound = Bound {
             graph: self,
             schedule,

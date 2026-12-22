@@ -1,7 +1,7 @@
 //! Destination of one layer's expansion. A buffer records first crossings
 //! for the lower interval. If it is dropped that interval must restart.
 use super::{
-    Candidate, Label, Levels, Pending, Statistics, Trail,
+    Candidate, Label, Levels, Pending, Statistics, Trace,
     expand::{Cut, Expansion},
     policy,
 };
@@ -51,23 +51,23 @@ impl Frontier {
             None => (0, u16::MAX),
         };
         let threshold = current.max(floor);
-        let keep = match &self.buffer {
+        let min_upper_to_keep = match &self.buffer {
             Some(buffer) => current.max(buffer.lower),
             None => threshold,
         };
         Cut {
             threshold,
             best_length,
-            keep,
+            min_upper_to_keep,
         }
     }
 
-    fn accept(&mut self, expansion: Expansion, trail: &Trail, child: Label) {
+    fn accept(&mut self, expansion: Expansion, trace: &Trace, child: Label) {
         let sim = &expansion.settings.simulator_settings;
-        let steps = child.via.steps();
+        let steps = child.action.steps();
         let lines = expansion.lines + u16::from(steps);
-        if child.real.progress >= sim.max_progress {
-            trail.consider(&mut self.incumbent, sim.max_quality, child, lines);
+        if child.state.progress >= sim.max_progress {
+            trace.consider(&mut self.incumbent, sim.max_quality, child, lines);
         } else if child.upper < expansion.cut.threshold {
             if let Some(buffer) = &mut self.buffer {
                 buffer.save(lines, child);
@@ -77,22 +77,22 @@ impl Frontier {
         }
     }
 
-    fn merge(&mut self, expansion: Expansion, trail: &Trail, batch: &[Label]) {
+    fn merge(&mut self, expansion: Expansion, trace: &Trace, batch: &[Label]) {
         for child in batch {
-            self.accept(expansion, trail, *child);
+            self.accept(expansion, trace, *child);
         }
     }
 
     pub fn collect(
         &mut self,
         expansion: Expansion,
-        trail: &Trail,
+        trace: &Trace,
         batches: &[Vec<Label>],
         stats: &mut Statistics,
     ) -> usize {
         for batch in batches {
-            stats.inserted = stats.inserted.saturating_add(batch.len());
-            self.merge(expansion, trail, batch);
+            stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
+            self.merge(expansion, trace, batch);
         }
         let live = self.pending.count();
         if let Some(buffer) = &self.buffer
@@ -111,11 +111,11 @@ pub(super) enum Status {
 }
 
 // Immutable for every worker in this layer. A block reads its source's
-// absolute trail position, independently of how many labels earlier blocks kept.
+// absolute trace position, independently of how many labels earlier blocks kept.
 pub(super) struct Layer<'a> {
     pub expansion: Expansion,
     pub projection: &'a super::expand::Projection,
-    pub screen: &'a super::Screen,
+    pub quality_bound: &'a super::PooledQualityBound,
     pub stop: &'a crate::AtomicFlag,
 }
 
@@ -123,7 +123,7 @@ impl Layer<'_> {
     pub fn run(
         self,
         sources: &[Label],
-        trail: &Trail,
+        trace: &Trace,
         base: usize,
         frontier: &mut Frontier,
         stats: &mut Statistics,
@@ -140,11 +140,11 @@ impl Layer<'_> {
                 sources.len()
             };
             let block = &sources[start..end];
-            let batches = self
-                .expansion
-                .block(self.screen, self.projection, block, base + start);
-            stats.processed = stats.processed.saturating_add(block.len());
-            let live = frontier.collect(self.expansion, trail, &batches, stats);
+            let batches =
+                self.expansion
+                    .block(self.quality_bound, self.projection, block, base + start);
+            stats.expanded_labels = stats.expanded_labels.saturating_add(block.len());
+            let live = frontier.collect(self.expansion, trace, &batches, stats);
             if matches!(self.projection, super::expand::Projection::Exact)
                 && live > policy::PROPOSAL_PENDING
             {
