@@ -8,7 +8,7 @@ workspace = true
 
 [dependencies]
 raphael-sim = { workspace = true, features = ["serde"] }
-raphael-solver = { workspace = true, features = ["serde"] }
+raphael-solver = { workspace = true, features = ["serde", "tropical"] }
 raphael-data = { workspace = true, features = ["serde"] }
 raphael-translations = { workspace = true }
 

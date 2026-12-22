@@ -9,7 +9,7 @@ harness = false
 
 [dependencies]
 raphael-sim = { workspace = true }
-raphael-solver = { workspace = true }
+raphael-solver = { workspace = true, features = ["tropical"] }
 raphael-data = { workspace = true }
 rayon = { workspace = true }
 log = { workspace = true }
