@@ -107,7 +107,13 @@ impl Effects {
     /// Removes all effects that are only relevant for Quality.
     #[must_use]
     pub const fn strip_quality_effects(self) -> Self {
-        self.with_special_quality_state(SpecialQualityState::Forbidden)
+        let special_quality_state = match self.special_quality_state() {
+            SpecialQualityState::Forbidden => SpecialQualityState::Forbidden,
+            SpecialQualityState::Normal
+            | SpecialQualityState::AdversarialGuard
+            | SpecialQualityState::AdversarialGuard2 => SpecialQualityState::Normal,
+        };
+        self.with_special_quality_state(special_quality_state)
             .with_inner_quiet(0)
             .with_innovation(0)
             .with_great_strides(0)

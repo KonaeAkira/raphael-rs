@@ -162,29 +162,6 @@ pub const FULL_SEARCH_ACTIONS: [ActionCombo; 37] = [
     ActionCombo::Single(Action::Observe),
 ];
 
-pub const PROGRESS_ONLY_SEARCH_ACTIONS: [ActionCombo; 17] = [
-    ActionCombo::IntensiveSynthesis,
-    ActionCombo::TricksOfTheTrade,
-    // progress
-    ActionCombo::Single(Action::BasicSynthesis),
-    ActionCombo::Single(Action::Veneration),
-    ActionCombo::Single(Action::MuscleMemory),
-    ActionCombo::Single(Action::CarefulSynthesis),
-    ActionCombo::Single(Action::Groundwork),
-    ActionCombo::Single(Action::PrudentSynthesis),
-    ActionCombo::Single(Action::RapidSynthesis),
-    // durability
-    ActionCombo::Single(Action::MasterMend),
-    ActionCombo::Single(Action::WasteNot),
-    ActionCombo::Single(Action::WasteNot2),
-    ActionCombo::Single(Action::Manipulation),
-    ActionCombo::Single(Action::ImmaculateMend),
-    ActionCombo::Single(Action::TrainedPerfection),
-    // misc
-    ActionCombo::Single(Action::StellarSteadyHand),
-    ActionCombo::Single(Action::Observe),
-];
-
 pub fn use_action_combo(
     settings: &SolverSettings,
     mut state: SimulationState,
