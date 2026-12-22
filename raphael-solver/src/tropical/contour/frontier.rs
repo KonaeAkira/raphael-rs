@@ -1,5 +1,5 @@
-//! Save the first crossings below the current threshold for the next
-//! interval. Dropping the set forces that interval to restart at the root.
+//! Destination of one layer's expansion. A buffer records first crossings
+//! for the lower interval. If it is dropped that interval must restart.
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Statistics, Trace,
     expand::{Cut, Expansion, SearchMode},
@@ -111,7 +111,7 @@ pub(super) enum Status {
 }
 
 // Immutable for every worker in this layer. A block reads its source's
-// absolute trace position, independently of how many labels earlier blocks kept.
+// absolute trail position, independently of how many labels earlier blocks kept.
 pub(super) struct Layer<'a> {
     pub expansion: Expansion,
     pub mode: SearchMode<'a>,

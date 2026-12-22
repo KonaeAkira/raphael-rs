@@ -126,14 +126,13 @@ impl Edge {
     }
 }
 
-// Skip Trained Perfection or exchange one credited tick for four units.
 fn optional_perfection() -> Binomial<3> {
     Term::ONE + D.powi(4) / T
 }
 
 fn budget(state: SimulationState, k: usize) -> Term {
-    // The last action may overdraw one unit, but Manipulation cannot
-    // restore durability on that action.
+    // The final action can overdraw one unit. Manipulation cannot
+    // restore durability on that last action.
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
     let cap = i32::from(state.durability / 5) + 1 + ticks as i32;
     Term::new(0, [i32::from(state.cp), cap, 0])
@@ -269,6 +268,7 @@ impl Prices {
         if effects.trained_perfection_active() {
             self.value(D.powi(4))
         } else if effects.trained_perfection_available() {
+            // Spending the unused ability consumes one credited tick.
             optional_perfection().eval(self.coordinates(), UNIT)
         } else {
             MaxPlus(0)

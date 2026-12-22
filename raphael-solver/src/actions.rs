@@ -181,11 +181,12 @@ pub fn use_action_combo(
 }
 
 fn finish_combo(mut state: SimulationState) -> SimulationState {
-    // A group consumes its entire combo. Only the opener can survive.
+    // All combos are already implemented as ActionCombo, so we reset the combo to None for cases
+    // where the full combo is not used, reducing state space.
     if state.effects.combo() != Combo::SynthesisBegin {
         state.effects.set_combo(Combo::None);
     }
-    // Daring Touch needs Stellar Steady Hand as well as Expedience.
+    // Expedience enables Daring Touch, but Daring Touch can only be used if Stellar Steady Hand is active.
     if state.effects.stellar_steady_hand() == 0 {
         state.effects.set_expedience(false);
     }

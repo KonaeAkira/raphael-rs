@@ -2,7 +2,7 @@
 //!
 //! For each length the real simulator determines legality. Relaxed remaining
 //! rewards can reject a prefix, but only an exhausted layer can win.
-//! If a length cannot be settled, Contour starts again at the root.
+//! Withdrawing from a length delegates the entire query to the all-lengths proof.
 mod bound;
 mod durability;
 
@@ -226,9 +226,9 @@ impl<'a> HorizonSolver<'a> {
         .search(stats)
     }
 
-    // Schedule only after enough work to justify the extra projection.
-    // The two admissible bounds intersect in any order. Charging a layer
-    // per price is a performance choice.
+    // Schedule only after enough work to justify the extra
+    // projection. The two admissible bounds intersect in any order.
+    // Charging a layer per price is a performance choice.
     fn durability_bound(
         &self,
         incoming: usize,

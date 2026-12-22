@@ -7,7 +7,7 @@ use crate::{AtomicFlag, SolverException, SolverSettings};
 
 /// One admission and one optional pooled build per solve. Rayon tasks borrow
 /// the finished table, never the cell or the caller's progress callback.
-/// Assigning settings or installing a different bound outside this module
+/// Assigning settings or installing a different screen outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
 pub(super) struct Query<'a> {
     settings: SolverSettings,

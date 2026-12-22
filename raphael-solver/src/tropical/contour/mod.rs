@@ -161,6 +161,8 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
         let solver = Self::new(query, stats)?;
+        // Only an exhaustive pass can issue a conclusion. The proposal is a
+        // separate call whose only useful output is a legal incumbent.
         let incumbent = if query.settings().allow_non_max_quality_solutions
             && solver.quality_bound.has_table()
         {
@@ -201,7 +203,6 @@ impl<'a> ContourSolver<'a> {
         state.exhaust(schedule, stats)
     }
 
-    /// A truncated proposal can supply a witness but cannot certify a result.
     fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
         let (state, status) = self.search_interval(
             QualityInterval::root(0),
@@ -245,8 +246,6 @@ fn capped(incumbent: Option<&Candidate>, cap: u16) -> u16 {
     }
 }
 
-/// First crossings cover exactly one lower interval. Their parent indices
-/// refer to the trace of the search that saved them.
 enum Start {
     Root,
     Resume { trace: Trace, labels: LabelsByDepth },
@@ -373,6 +372,8 @@ impl<'a> QualitySweep<'a> {
         if best >= floor {
             return Ok(Break(incumbent));
         }
+        // A failed pass has exhausted the portion above its floor. A complete set
+        // of first crossings covers one further interval, with its own parent trace.
         let start = match frontier.deferred {
             Some(deferred) => Start::Resume {
                 trace,
@@ -439,7 +440,7 @@ mod stellar {
     use super::*;
 
     // In this alphabet every action consumes CP, durability or a charge.
-    // Enumerate without dominance, progress breakpoints or a time horizon.
+    // Enumerate without dominance, progress classes or a time horizon.
     fn exact(settings: &SolverSettings, s: SimulationState, bound: &bound::Bound) -> Option<Rank> {
         if s.is_final(&settings.simulator_settings) {
             return (s.progress >= settings.max_progress()).then_some((

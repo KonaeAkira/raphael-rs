@@ -21,8 +21,10 @@ impl<T: Add<Output = T>> Mul for MaxPlus<T> {
     }
 }
 
-// Scalar and SIMD maxima share the same spelling but no common Rust trait.
-macro_rules! impl_max {
+// Each SIMD lane holds an independent score. The coordinate-wise maximum
+// of (1, 4) and (3, 2) is (3, 4). Ord::max would pick one whole vector.
+// Generate Add for each type to avoid defining a trait just for max.
+macro_rules! max_impl {
     ($ty:ty) => {
         impl Add for MaxPlus<$ty> {
             type Output = Self;
@@ -34,9 +36,9 @@ macro_rules! impl_max {
     };
 }
 
-impl_max!(i32);
-impl_max!(i64);
-impl_max!(wide::i32x4);
+max_impl!(i32);
+max_impl!(i64);
+max_impl!(wide::i32x4);
 
 impl MaxPlus<i32> {
     pub fn splat(self) -> MaxPlus<wide::i32x4> {
