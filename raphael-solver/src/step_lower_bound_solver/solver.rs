@@ -4,6 +4,7 @@ use crate::{
     SolverException, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     macros::internal_error,
+    stats::StepLbSolverStats,
     utils::{self, ParetoFrontBuilder, ParetoValue, compute_iq_quality_lut},
 };
 
@@ -16,12 +17,6 @@ use super::state::ReducedState;
 
 pub type ParetoFront = nunny::Slice<ParetoValue>;
 pub type SolvedStates<'alloc> = FxHashMap<ReducedState, &'alloc ParetoFront>;
-
-#[derive(Default, Debug, Clone, Copy)]
-pub struct StepLbSolverStats {
-    pub states: usize,
-    pub values: usize,
-}
 
 #[derive(Clone)]
 struct StepLbSolverContext<'alloc> {

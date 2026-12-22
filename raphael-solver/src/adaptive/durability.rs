@@ -1,0 +1,363 @@
+//! A second projection with exact durability, buff timers and line count.
+//! Dropping quality removes constraints. For any nonnegative price p a
+//! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
+//! A clipped refund only decreases the CP available on a real path.
+use super::*;
+use raphael_sim::{Effects, SpecialQualityState};
+use rustc_hash::FxHashMap;
+use wide::i32x4;
+
+type Key = (u16, Effects);
+fn key(s: SimulationState) -> Key {
+    (s.durability, s.effects.strip_quality_effects())
+}
+
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+struct Edge {
+    steps: usize,
+    child: usize,
+    gain: u16,
+    cp: i32,
+}
+
+pub(super) struct Table {
+    target: u16,
+    index: FxHashMap<Key, usize>,
+    values: Vec<i32x4>,
+    price: i32x4,
+}
+
+struct Graph {
+    index: FxHashMap<Key, usize>,
+    rows: Vec<Vec<Edge>>,
+}
+impl Graph {
+    fn compile(mut settings: SolverSettings, stop: &AtomicFlag) -> Option<Self> {
+        const CP: u16 = 2000;
+        let sim = &settings.simulator_settings;
+        if sim.adversarial || sim.max_cp > CP || sim.is_action_allowed::<raphael_sim::TrainedEye>()
+        {
+            return None;
+        }
+        let mut todo = vec![key(SimulationState::new(sim))];
+        let mut index = FxHashMap::default();
+        index.insert(todo[0], 0);
+        let mut rows = vec![];
+        settings.simulator_settings.max_progress = u16::MAX;
+        settings.simulator_settings.max_cp = CP + 20;
+        while rows.len() < todo.len() {
+            if stop.is_set() || todo.len() > 24_000 {
+                return None;
+            }
+            let (durability, effects) = todo[rows.len()];
+            // Remove only guards on dropped fields. Both free touches
+            // have the same timing but complementary Expedience guards.
+            let mut s = SimulationState {
+                cp: CP,
+                durability,
+                progress: 0,
+                quality: 0,
+                unreliable_quality: 0,
+                effects: effects
+                    .with_inner_quiet(10)
+                    .with_special_quality_state(SpecialQualityState::Normal)
+                    .with_quick_innovation_available(true),
+            };
+            let mut edges = vec![];
+            for via in FULL_SEARCH_ACTIONS {
+                s.effects
+                    .set_expedience(via == ActionCombo::Single(Action::DaringTouch));
+                let Ok(after) = use_action_combo(&settings, s, via) else {
+                    continue;
+                };
+                let child = if after.durability == 0 || after.progress == u16::MAX {
+                    usize::MAX
+                } else {
+                    *index.entry(key(after)).or_insert_with(|| {
+                        todo.push(key(after));
+                        todo.len() - 1
+                    })
+                };
+                edges.push(Edge {
+                    steps: usize::from(via.steps()),
+                    child,
+                    gain: after.progress,
+                    cp: i32::from(CP) - i32::from(after.cp),
+                });
+            }
+            edges.sort_unstable();
+            edges.dedup();
+            rows.push(edges);
+        }
+        Some(Self { index, rows })
+    }
+}
+
+// In the absence of a useful length envelope, evaluate the same graph
+// without a line limit. A progress shortfall excludes a completion at
+// *every* quality. Only a completed table supplies an upper bound.
+pub(super) fn progress_upper_bound(
+    settings: SolverSettings,
+    stop: &AtomicFlag,
+    stats: &mut Statistics,
+) -> Option<u16> {
+    use wide::u16x8;
+    const W: usize = 8;
+    let sim = &settings.simulator_settings;
+    if sim.max_durability > 100 || sim.base_progress == 0 {
+        return None;
+    }
+    let Graph { rows, index } = Graph::compile(settings, stop)?;
+    let n = rows.len();
+    let mut credit = vec![0; n];
+    for ((_, effects), &id) in &index {
+        credit[id] = 20 * i32::from(effects.heart_and_soul_available());
+    }
+    let limit = i32::from(sim.max_cp) + credit[0];
+    let mut parents = vec![vec![]; n];
+    let mut degree = vec![0; n];
+    let mut graph = Vec::with_capacity(n);
+    for (i, row) in rows.into_iter().enumerate() {
+        let mut arcs = Vec::with_capacity(row.len());
+        for e in row {
+            if e.gain == 0 && (e.child == i || e.child == usize::MAX) {
+                continue;
+            }
+            // A refund of at most twenty CP consumes the corresponding
+            // credit. Ignoring clipping can only increase available CP.
+            let need = credit[i] + e.cp.max(0);
+            let cost = if e.child == usize::MAX {
+                need
+            } else {
+                e.cp + credit[i] - credit[e.child]
+            };
+            if cost < 0 {
+                return None;
+            }
+            if need.max(cost) <= limit {
+                arcs.push((need.max(cost) as usize, cost as usize, e.child, e.gain));
+            }
+        }
+        arcs.sort_unstable();
+        arcs.dedup();
+        for &(_, cost, child, _) in &arcs {
+            if cost < W && child != usize::MAX {
+                parents[child].push(i);
+                degree[i] += 1;
+            }
+        }
+        graph.push(arcs);
+    }
+    // A debit of W or more only reads earlier blocks. Reject the
+    // projection if the remaining dependencies cannot be ordered.
+    let mut order: Vec<_> = (0..n).filter(|&i| degree[i] == 0).collect();
+    for t in 0..n {
+        let child = *order.get(t)?;
+        for &i in &parents[child] {
+            degree[i] -= 1;
+            if degree[i] == 0 {
+                order.push(i);
+            }
+        }
+    }
+    let limit = limit as usize;
+    let stride = (limit + 1).next_multiple_of(W) + W;
+    let len = n.checked_mul(stride)?;
+    let mut values = Vec::new();
+    values.try_reserve_exact(len).ok()?;
+    values.resize(len, 0u16);
+    stats.states += n;
+    stats.values += len;
+    for t in (0..=limit).step_by(W) {
+        if stop.is_set() {
+            return None;
+        }
+        for &i in &order {
+            let mut best = u16x8::splat(0);
+            for &(need, cost, child, gain) in &graph[i] {
+                if need >= t + W {
+                    break;
+                }
+                let mut v = u16x8::splat(gain);
+                if child != usize::MAX {
+                    let p = child * stride + W + t - cost;
+                    v = v.saturating_add(u16x8::new(*values[p..].first_chunk::<W>()?));
+                }
+                if need > t {
+                    let mut valid = v.to_array();
+                    valid[..need - t].fill(0);
+                    v = u16x8::new(valid);
+                }
+                best = best.max(v);
+            }
+            let p = i * stride + W + t;
+            values[p..p + W].copy_from_slice(&best.to_array());
+        }
+        if values[W + limit.min(t + W - 1)] >= sim.max_progress {
+            return None;
+        }
+    }
+    Some(values[W + limit])
+}
+
+impl Table {
+    pub(super) fn build(
+        settings: SolverSettings,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Option<Self> {
+        let Graph { rows, index } = Graph::compile(settings, stop)?;
+        let sim = &settings.simulator_settings;
+        // Policy only. Include free CP and prices up to one base
+        // progress per eight CP. Any nonnegative vector is safe.
+        let base = i32::from(sim.base_progress);
+        let price = i32x4::new([0, base / 32, base / 16, base / 8]);
+        let n = rows.len();
+        let mut values = vec![i32x4::splat(0); (usize::from(HORIZON) + 1) * n];
+        for k in 1..=usize::from(HORIZON) {
+            if stop.is_set() {
+                return None;
+            }
+            for (i, row) in rows.iter().enumerate() {
+                // Permit stopping early. Real paths can finish on a
+                // durability-breaking synthesis but cannot continue.
+                let mut best = i32x4::splat(0);
+                for e in row {
+                    if e.steps > k {
+                        break;
+                    }
+                    let mut v = i32x4::splat(i32::from(e.gain)) - price * i32x4::splat(e.cp);
+                    if e.child != usize::MAX {
+                        v += values[(k - e.steps) * n + e.child];
+                    }
+                    best = best.max(v);
+                }
+                values[k * n + i] = best;
+            }
+        }
+        stats.states += n;
+        stats.values += 4 * values.len();
+        Some(Self {
+            target: sim.max_progress,
+            index,
+            values,
+            price,
+        })
+    }
+
+    fn upper(&self, s: SimulationState, k: u8) -> [i32; 4] {
+        let Some(&i) = self.index.get(&key(s)) else {
+            return [i32::MAX; 4];
+        };
+        let row = self.values[usize::from(k) * self.index.len() + i];
+        (row + self.price * i32x4::splat(i32::from(s.cp))).to_array()
+    }
+
+    pub(super) fn allows(&self, s: SimulationState, k: u8) -> bool {
+        let missing = i32::from(self.target.saturating_sub(s.progress));
+        self.upper(s, k).into_iter().all(|v| v >= missing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Action::*;
+
+    fn exact(settings: SolverSettings, state: SimulationState, k: u8, table: &Table) -> u16 {
+        if state.is_final(&settings.simulator_settings) || k == 0 {
+            return state.progress;
+        }
+        let mut best = state.progress;
+        for via in FULL_SEARCH_ACTIONS {
+            if via.steps() <= k
+                && let Ok(child) = use_action_combo(&settings, state, via)
+            {
+                best = best.max(exact(settings, child, k - via.steps(), table));
+            }
+        }
+        for upper in table.upper(state, k) {
+            assert!(
+                upper >= i32::from(best - state.progress),
+                "{state:?} {k} {best} {upper}"
+            );
+        }
+        best
+    }
+
+    #[test]
+    fn every_price_covers_exact_progress_after_any_prefix() {
+        let stop = AtomicFlag::new();
+        for actions in [
+            &[
+                BasicSynthesis,
+                CarefulSynthesis,
+                Veneration,
+                Groundwork,
+                WasteNot,
+                Manipulation,
+                MasterMend,
+            ][..],
+            &[
+                BasicTouch,
+                CarefulSynthesis,
+                PrudentSynthesis,
+                TrainedPerfection,
+                TricksOfTheTrade,
+                HeartAndSoul,
+                IntensiveSynthesis,
+                MuscleMemory,
+                QuickInnovation,
+            ][..],
+            &[
+                RapidSynthesis,
+                HastyTouch,
+                DaringTouch,
+                StellarSteadyHand,
+                Groundwork,
+                DelicateSynthesis,
+            ][..],
+        ] {
+            let mut s = super::super::tests::settings(actions);
+            if actions.contains(&StellarSteadyHand) {
+                s.simulator_settings.stellar_steady_hand_charges = 1;
+            }
+            s.simulator_settings.max_durability = 25;
+            s.simulator_settings.max_progress = 900;
+            let t = Table::build(s, &stop, &mut Statistics::default()).unwrap();
+            for cp in [0, 7, 18, 86, 164, 165] {
+                let mut state = SimulationState::new(&s.simulator_settings);
+                state.cp = cp;
+                let achieved = exact(s, state, 6, &t);
+                if achieved > 0 {
+                    let mut probe = s;
+                    probe.simulator_settings.max_cp = cp;
+                    probe.simulator_settings.max_progress = achieved;
+                    // The exact walk may have used a clipped refund. Lifting
+                    // the clip never justifies declaring it impossible.
+                    assert!(
+                        progress_upper_bound(probe, &stop, &mut Statistics::default())
+                            .is_none_or(|upper| upper >= achieved)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn progress_shortfall_requires_a_global_upper_bound() {
+        let mut s = super::super::tests::settings(&[BasicSynthesis, CarefulSynthesis, BasicTouch]);
+        s.simulator_settings.max_cp = 14;
+        s.simulator_settings.max_durability = 20;
+        s.simulator_settings.base_progress = 100;
+        let stop = AtomicFlag::new();
+        for (target, impossible) in [(240, false), (360, false), (361, true)] {
+            s.simulator_settings.max_progress = target;
+            assert_eq!(
+                progress_upper_bound(s, &stop, &mut Statistics::default())
+                    .is_some_and(|upper| upper < target),
+                impossible
+            );
+        }
+    }
+}

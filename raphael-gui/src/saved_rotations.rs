@@ -14,6 +14,14 @@ use crate::{
     solve::{RunningSolveInfo, SolveParameters},
 };
 
+// The version token is also read by older clients. Keep their stock key
+// unchanged and make adaptive results a cache miss in either direction.
+const SOLVER_VERSION: &str = if raphael_solver::MacroSolver::IS_ADAPTIVE {
+    concat!("v", env!("CARGO_PKG_VERSION"), "-adaptive")
+} else {
+    concat!("v", env!("CARGO_PKG_VERSION"))
+};
+
 fn generate_unique_rotation_id() -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
     web_time::Instant::now().hash(&mut hasher);
@@ -100,8 +108,7 @@ impl Rotation {
         let name = raphael_data::get_item_name(recipe_config.recipe().item_id, false, locale)
             .unwrap_or(t!(locale, "Unknown item").to_owned());
         let solver_params = format!(
-            "Raphael v{}{}{}",
-            env!("CARGO_PKG_VERSION"),
+            "Raphael {SOLVER_VERSION}{}{}",
             match solver_config.backload_progress {
                 true => " +backload",
                 false => "",
@@ -243,7 +250,7 @@ impl SavedRotationsData {
         let find_and_map_rotation = |rotation: &Rotation| {
             if let (Some(saved_solver_version), Some(saved_solve_info)) =
                 (rotation.solver.split(' ').nth(1), &rotation.solve_info)
-                && saved_solver_version == format!("v{}", env!("CARGO_PKG_VERSION"))
+                && saved_solver_version == SOLVER_VERSION
                 && *saved_solve_info == solve_info
             {
                 Some(rotation.actions.clone())
@@ -261,8 +268,11 @@ impl SavedRotationsData {
 }
 
 impl Rotation {
-    pub fn duration(&self) -> u8 {
-        self.actions.iter().map(|action| action.time_cost()).sum()
+    pub fn duration(&self) -> u16 {
+        self.actions
+            .iter()
+            .map(|action| u16::from(action.time_cost()))
+            .sum()
     }
 
     pub fn recipe(&self) -> Option<&Recipe> {
@@ -326,5 +336,55 @@ impl AppContext {
                 .find(|potion| potion.item_id == item_id && potion.hq == hq)
                 .copied()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_only_reuses_the_selected_solver() {
+        let stats = CrafterStats::default();
+        let recipe_config = RecipeConfiguration::default();
+        let settings =
+            raphael_data::get_game_settings(*recipe_config.recipe(), None, stats, None, None);
+        let solver_config = SolverConfig {
+            backload_progress: true,
+            ..SolverConfig::default()
+        };
+        let info = RunningSolveInfo {
+            recipe_config,
+            food: None,
+            potion: None,
+            stats,
+            solve_params: SolveParameters {
+                settings,
+                initial_quality: 0,
+                solver_config,
+            },
+            start_time: web_time::Instant::now(),
+            solver_progress: 0,
+        };
+        let actions = vec![Action::BasicSynthesis];
+        let rotation = Rotation::new(&info, actions.clone(), Locale::EN);
+        let mut data = SavedRotationsData::default();
+        data.solve_history.push_front(rotation);
+        assert_eq!(
+            data.find_solved_rotation(&settings, 0, &solver_config),
+            Some(actions)
+        );
+
+        let other = if raphael_solver::MacroSolver::IS_ADAPTIVE {
+            ""
+        } else {
+            "-adaptive"
+        };
+        data.solve_history[0].solver =
+            format!("Raphael v{}{other} +backload", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            data.find_solved_rotation(&settings, 0, &solver_config),
+            None
+        );
     }
 }

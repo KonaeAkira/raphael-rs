@@ -4,7 +4,7 @@ use raphael_data::{
     CrafterStats, CustomRecipeOverrides, MEALS, POTIONS, RECIPES, get_game_settings,
 };
 use raphael_sim::SimulationState;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverSettings};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings};
 
 #[derive(Args, Debug)]
 pub struct SolveArgs {
@@ -159,7 +159,7 @@ fn map_and_clamp_hq_ingredients(recipe: &raphael_data::Recipe, hq_ingredients: [
     modified_hq_ingredients
 }
 
-pub fn execute(args: &SolveArgs) {
+pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
     if args.recipe_id.is_none() && args.item_id.is_none() && args.custom_recipe.is_empty() {
         error!(
             "One of the arguments '--recipe-id', '--item-id', or '--custom-recipe' must be provided"
@@ -354,13 +354,16 @@ pub fn execute(args: &SolveArgs) {
         Box::new(|_| {}),
         AtomicFlag::new(),
     );
-    let actions = solver.solve().expect("Failed to solve");
+    let actions = solver.solve()?;
 
     let final_state = SimulationState::from_macro(&settings, &actions).unwrap();
     let state_quality = final_state.quality;
     let final_quality = state_quality.saturating_add(initial_quality);
     let steps = actions.len();
-    let duration: u8 = actions.iter().map(|action| action.time_cost()).sum();
+    let duration: u16 = actions
+        .iter()
+        .map(|action| u16::from(action.time_cost()))
+        .sum();
     let action_ids: Vec<u32> = actions.iter().map(|f| f.action_id()).collect();
 
     if args.output_variables.is_empty() {
@@ -416,4 +419,5 @@ pub fn execute(args: &SolveArgs) {
             output_string.trim_end_matches(&args.output_field_separator)
         );
     }
+    Ok(())
 }

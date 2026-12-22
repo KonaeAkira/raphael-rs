@@ -2,6 +2,7 @@ use crate::{
     SolverException, SolverSettings,
     actions::FULL_SEARCH_ACTIONS,
     macros::internal_error,
+    stats::QualityUbSolverStats,
     utils::{self, ParetoFrontBuilder, ParetoValue},
 };
 
@@ -14,13 +15,6 @@ use super::state::ReducedState;
 
 pub type ParetoFront = nunny::Slice<ParetoValue>;
 pub type SolvedStates<'alloc> = FxHashMap<ReducedState, &'alloc ParetoFront>;
-
-#[derive(Default, Debug, Clone, Copy)]
-pub struct QualityUbSolverStats {
-    pub states_on_main: usize,
-    pub states_on_shards: usize,
-    pub values: usize,
-}
 
 #[derive(Clone)]
 struct QualityUbSolverContext<'alloc> {

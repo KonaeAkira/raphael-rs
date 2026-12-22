@@ -16,6 +16,7 @@ It produces crafting macros that are tailored to your stats.
 - [How does it work?](#how-does-it-work)
 - [Running the native version](#running-the-native-version)
 - [Building from source](#building-from-source)
+  - [Experimental adaptive solver](#experimental-adaptive-solver)
   - [Native GUI](#native-gui)
   - [Web GUI](#web-gui)
   - [Native CLI](#native-cli)
@@ -70,6 +71,57 @@ NixOS (in `configuration.nix`)
 
 The [Rust](https://www.rust-lang.org/) toolchain is required to build the solver.
 The current minimal supported Rust version (MSRV) is 1.92.0.
+
+### Experimental adaptive solver
+
+The default build uses the existing best-first search. Enable `raphael-solver/adaptive`
+at compile time to select the adaptive implementation of `MacroSolver::solve`.
+Both the CLI and GUI use the selected implementation.
+
+```sh
+cargo run --release -p raphael-gui --features raphael-solver/adaptive
+cargo run --release -p raphael-cli --features raphael-solver/adaptive -- solve --recipe-id 1945 --level 5 --stats 39 39 194
+./raphael-gui/build-web.sh --features raphael-solver/adaptive
+```
+
+The web script requires GNU `cp` and `mv`. On macOS with Homebrew coreutils,
+add `$(brew --prefix coreutils)/libexec/gnubin` to the front of `PATH`.
+
+Omit the feature to switch back. The GUI tags adaptive results with `-adaptive`
+so automatic history lookup only reuses results from the selected solver.
+To test both configurations, run `cargo test -p raphael-solver` and
+`cargo test -p raphael-solver --features adaptive`.
+
+The [fixed-length search](raphael-solver/src/adaptive/mod.rs) tries successively
+longer macros that reach the target quality. It can also rule out a finish
+using a progress bound. Unresolved requests go to the
+[all-lengths search](raphael-solver/src/partial/mod.rs), which can optimize
+partial quality. It starts at the original crafting state with no incumbent.
+If the first search requested a quality bound, the second reuses the
+[table built for this query](raphael-solver/src/adaptive/query.rs). Failed
+lengths and search frontiers are discarded.
+
+The adaptive build contains no stock fallback. The CLI example above reaches
+96 of 120 quality in four lines. Set `RUST_LOG=info` to see the `Direct` and
+`All lengths` timers. The `Pooled bound` timer runs at most once per solve.
+
+The adaptive solver requires normal conditions, level 1–100, base progress
+and quality gains of 1–2,000, at most 2,000 CP and durability in multiples
+of five from 5 to 100. Required progress must be positive. The remaining
+quality target after initial quality must be 1–65,534. Positive Stellar
+Steady Hand charges require the action to be available. Unsupported settings
+return an error. Use the default build for those settings, including
+**Ensure 100% reliability** and an already satisfied quality target.
+
+For a native release build with checked arithmetic, debug assertions and
+panic unwinding, set the following Cargo overrides for that invocation.
+
+```sh
+CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true \
+CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true \
+CARGO_PROFILE_RELEASE_PANIC=unwind \
+cargo build --release -p raphael-cli --features raphael-solver/adaptive
+```
 
 ### Native GUI
 

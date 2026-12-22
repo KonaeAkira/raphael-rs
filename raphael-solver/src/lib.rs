@@ -1,13 +1,24 @@
 mod actions;
+#[cfg(feature = "adaptive")]
+mod adaptive;
+#[cfg(feature = "adaptive")]
+mod partial;
+mod stats;
 
+#[cfg(not(feature = "adaptive"))]
 mod finish_solver;
-use finish_solver::FinishSolver;
 
+#[cfg(not(feature = "adaptive"))]
 mod quality_upper_bound_solver;
-use quality_upper_bound_solver::*;
 
+#[cfg(not(feature = "adaptive"))]
 mod step_lower_bound_solver;
-use step_lower_bound_solver::StepLbSolver;
+
+#[cfg(not(feature = "adaptive"))]
+use {
+    finish_solver::FinishSolver, quality_upper_bound_solver::QualityUbSolver,
+    step_lower_bound_solver::StepLbSolver,
+};
 
 mod macro_solver;
 pub use macro_solver::MacroSolver;
@@ -47,6 +58,7 @@ impl std::fmt::Debug for SolverException {
     }
 }
 
+#[cfg(not(feature = "adaptive"))]
 mod macros {
     macro_rules! internal_error {
         ( $desc:expr, $( $x:expr ),* ) => {

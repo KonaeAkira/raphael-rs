@@ -1,3 +1,4 @@
+#[cfg(not(feature = "adaptive"))]
 use strum::EnumCount;
 
 use raphael_sim::*;
@@ -18,6 +19,7 @@ pub enum ActionCombo {
 }
 
 impl ActionCombo {
+    #[cfg(not(feature = "adaptive"))]
     pub const fn into_bits(self) -> u8 {
         match self {
             Self::Single(action) => action.into_bits(),
@@ -32,6 +34,7 @@ impl ActionCombo {
         }
     }
 
+    #[cfg(not(feature = "adaptive"))]
     pub const fn from_bits(bits: u8) -> Self {
         const N: u8 = Action::COUNT as u8;
         if bits < N {
@@ -114,7 +117,11 @@ impl ActionCombo {
     }
 
     pub fn duration(self) -> u8 {
-        self.actions().iter().map(|action| action.time_cost()).sum()
+        let mut seconds = 0;
+        for action in self.actions() {
+            seconds += action.time_cost();
+        }
+        seconds
     }
 }
 
@@ -170,14 +177,17 @@ pub fn use_action_combo(
     for action in action_combo.actions() {
         state = state.use_action(*action, Condition::Normal, &settings.simulator_settings)?;
     }
-    // All combos are already implemented as ActionCombo, so we reset the combo to None for cases
-    // where the full combo is not used, reducing state space.
+    Ok(finish_combo(state))
+}
+
+fn finish_combo(mut state: SimulationState) -> SimulationState {
+    // A group consumes its entire combo. Only the opener can survive.
     if state.effects.combo() != Combo::SynthesisBegin {
         state.effects.set_combo(Combo::None);
     }
-    // Expedience enables Daring Touch, but Daring Touch can only be used if Stellar Steady Hand is active.
+    // Daring Touch needs Stellar Steady Hand as well as Expedience.
     if state.effects.stellar_steady_hand() == 0 {
         state.effects.set_expedience(false);
     }
-    Ok(state)
+    state
 }
