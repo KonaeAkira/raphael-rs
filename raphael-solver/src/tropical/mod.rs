@@ -4,8 +4,10 @@ mod contour;
 mod horizon;
 mod query;
 
-use crate::SolverException;
-pub(crate) use query::{Candidate, Query, Score};
+use crate::{AtomicFlag, SolverException, SolverSettings};
+use contour::ContourSolver;
+use horizon::HorizonSolver;
+use query::{Candidate, Query, Score};
 use raphael_sim::Action;
 
 #[derive(Default)]
@@ -16,11 +18,33 @@ pub(crate) struct Statistics {
     pub bound_values: usize,
 }
 
-impl Query<'_> {
-    pub(crate) fn solve(&self, stats: &mut Statistics) -> Result<Vec<Action>, SolverException> {
-        match self.fixed_length(stats)? {
-            Some(actions) => Ok(actions),
-            None => self.all_lengths(stats),
-        }
+/// One admitted query. Both searches charge the same counters, including on error.
+pub(crate) struct TropicalSolver<'a> {
+    query: Query<'a>,
+    stats: &'a mut Statistics,
+}
+
+impl<'a> TropicalSolver<'a> {
+    pub(crate) fn new(
+        settings: SolverSettings,
+        stop: &'a AtomicFlag,
+        progress: &'a dyn Fn(usize),
+        stats: &'a mut Statistics,
+    ) -> Result<Self, SolverException> {
+        Ok(Self {
+            query: Query::new(settings, stop, progress)?,
+            stats,
+        })
+    }
+
+    pub(crate) fn solve(self) -> Result<Vec<Action>, SolverException> {
+        let winner = match HorizonSolver::solve(&self.query, self.stats)? {
+            horizon::Outcome::Solved(candidate) => candidate,
+            horizon::Outcome::Handoff => ContourSolver::solve(&self.query, self.stats)?,
+        };
+        self.query.replay(winner)
     }
 }
+
+#[cfg(test)]
+mod tests;

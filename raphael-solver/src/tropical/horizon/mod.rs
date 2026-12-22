@@ -2,13 +2,13 @@
 //!
 //! For each length the real simulator determines legality. Relaxed remaining
 //! rewards can reject a prefix, but only an exhausted layer can win.
-//! Withdrawing from a length delegates the entire query to the all-lengths proof.
+//! If a length cannot be settled, Contour starts again at the root.
 mod bound;
 mod durability;
 
 use super::{Candidate, Query, Score, Statistics, contour::PooledQualityBound};
 use crate::{
-    AtomicFlag, SolverException, SolverSettings,
+    SolverException, SolverSettings,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
@@ -175,23 +175,36 @@ fn forecast_large(older: usize, recent: usize) -> bool {
     predicted > MAX_PENDING_LABELS as u64
 }
 
-impl Query<'_> {
-    pub(super) fn fixed_length(
-        &self,
+pub(super) enum Outcome {
+    Solved(Candidate),
+    /// Only the query's cached bound and the counters survive a handoff.
+    Handoff,
+}
+
+pub(super) struct HorizonSolver<'a> {
+    query: &'a Query<'a>,
+    axis: Axis,
+    bound: Bound,
+    durability: OnceCell<Option<durability::Table>>,
+}
+
+impl<'a> HorizonSolver<'a> {
+    pub(super) fn solve(
+        query: &'a Query<'a>,
         stats: &mut Statistics,
-    ) -> Result<Option<Vec<Action>>, SolverException> {
+    ) -> Result<Outcome, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon");
-        let settings = self.settings();
-        let stop = self.stop();
+        let settings = query.settings();
+        let stop = query.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
         let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
-        let bound = Bound::build(self, axis, stats);
+        let bound = Bound::build(query, axis, stats);
         drop(timer);
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        let Some(mut bound) = bound else {
+        let Some(bound) = bound else {
             if axis == Axis::Quality {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
                 let upper = durability::progress_upper_bound(settings, stop, stats);
@@ -202,8 +215,43 @@ impl Query<'_> {
                     return Err(SolverException::NoSolution);
                 }
             }
-            return Ok(None);
+            return Ok(Outcome::Handoff);
         };
+        Self {
+            query,
+            axis,
+            bound,
+            durability: OnceCell::new(),
+        }
+        .search(stats)
+    }
+
+    // Schedule only after enough work to justify the extra projection.
+    // The two admissible bounds intersect in any order. Charging a layer
+    // per price is a performance choice.
+    fn durability_bound(
+        &self,
+        incoming: usize,
+        stats: &mut Statistics,
+    ) -> Option<&durability::Table> {
+        if self.axis != Axis::Quality
+            || stats.expanded_labels + incoming <= 4 * self.bound.layer_size()
+        {
+            return None;
+        }
+        self.durability
+            .get_or_init(|| {
+                let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
+                durability::Table::build(self.query.settings(), self.query.stop(), stats)
+            })
+            .as_ref()
+    }
+
+    fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
+        let query = self.query;
+        let settings = query.settings();
+        let stop = query.stop();
+        let sim = &settings.simulator_settings;
         let initial = Label {
             state: SimulationState::new(sim),
             duration: 0,
@@ -213,23 +261,22 @@ impl Query<'_> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let projection = OnceCell::new();
         let (mut older, mut recent) = (0, 0);
-        for horizon in bound.first_candidate_length..=MAX_HORIZON {
-            let probe = self.cached_quality_bound().is_none()
+        for horizon in self.bound.first_candidate_length..=MAX_HORIZON {
+            let probe = query.cached_quality_bound().is_none()
                 && settings.allow_non_max_quality_solutions
-                && (horizon - bound.first_candidate_length >= MISSES
-                    || stats.expanded_labels > bound.layer_size()
+                && (horizon - self.bound.first_candidate_length >= MISSES
+                    || stats.expanded_labels > self.bound.layer_size()
                     || forecast_large(older, recent));
-            if probe && !self.quality_bound(stats)?.root_may_reach_cap() {
-                return Ok(None);
+            if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
+                return Ok(Outcome::Handoff);
             }
             let before = stats.expanded_labels;
-            if bound.prepare(horizon, stop, stats).is_none() {
+            if self.bound.prepare(horizon, stop, stats).is_none() {
                 return if stop.is_set() {
                     Err(SolverException::Interrupted)
                 } else {
-                    Ok(None)
+                    Ok(Outcome::Handoff)
                 };
             }
             // Combos take one to three lines. A fourth slot lets us take
@@ -247,30 +294,15 @@ impl Query<'_> {
                 prune(&mut current, depth);
                 let offset = trace.len();
                 if stats.expanded_labels + current.len() > MAX_EXPANDED_LABELS {
-                    return Ok(None);
+                    return Ok(Outcome::Handoff);
                 }
-                // Schedule only after enough work to justify the extra
-                // projection. The two admissible bounds intersect in any order.
-                // Charging a layer per price is a performance choice.
-                let durability = if axis == Axis::Quality
-                    && stats.expanded_labels + current.len() > 4 * bound.layer_size()
-                {
-                    projection
-                        .get_or_init(|| {
-                            let _timer =
-                                ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                            durability::Table::build(settings, stop, stats)
-                        })
-                        .as_ref()
-                } else {
-                    None
-                };
+                let durability = self.durability_bound(current.len(), stats);
                 trace.extend(current.iter().map(|v| (v.parent, v.action)));
                 let remaining = horizon - depth;
                 let checks = Checks {
                     settings: &settings,
-                    bound: &bound,
-                    quality_bound: self.cached_quality_bound(),
+                    bound: &self.bound,
+                    quality_bound: query.cached_quality_bound(),
                     durability,
                 };
                 // Bound transient storage even when one layer fans out widely.
@@ -303,11 +335,11 @@ impl Query<'_> {
                     if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
                         compact_pending(&mut layers, depth, horizon);
                         if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
-                            return Ok(None);
+                            return Ok(Outcome::Handoff);
                         }
                     }
                 }
-                self.report(stats.expanded_labels);
+                query.report(stats.expanded_labels);
             }
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
@@ -321,22 +353,12 @@ impl Query<'_> {
                         duration: last.duration,
                     },
                 };
-                return self.replay(candidate).map(Some);
+                return Ok(Outcome::Solved(candidate));
             }
             (older, recent) = (recent, stats.expanded_labels - before);
         }
-        Ok(None)
+        Ok(Outcome::Handoff)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn solve(
-    settings: SolverSettings,
-    stop: &AtomicFlag,
-    progress: &dyn Fn(usize),
-    stats: &mut Statistics,
-) -> Result<Option<Vec<Action>>, SolverException> {
-    Query::new(settings, stop, progress)?.fixed_length(stats)
 }
 
 #[cfg(test)]

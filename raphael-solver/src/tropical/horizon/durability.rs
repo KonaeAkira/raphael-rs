@@ -3,6 +3,7 @@
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
 use super::*;
+use crate::AtomicFlag;
 use raphael_sim::{Effects, SpecialQualityState};
 use rustc_hash::FxHashMap;
 use wide::i32x4;
@@ -262,6 +263,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tropical::tests::settings;
     use Action::*;
 
     fn exact(settings: SolverSettings, state: SimulationState, k: u8, table: &Table) -> u16 {
@@ -318,7 +320,7 @@ mod tests {
                 DelicateSynthesis,
             ][..],
         ] {
-            let mut s = super::super::tests::settings(actions);
+            let mut s = settings(actions);
             if actions.contains(&StellarSteadyHand) {
                 s.simulator_settings.stellar_steady_hand_charges = 1;
             }
@@ -346,7 +348,7 @@ mod tests {
 
     #[test]
     fn progress_shortfall_requires_a_global_upper_bound() {
-        let mut s = super::super::tests::settings(&[BasicSynthesis, CarefulSynthesis, BasicTouch]);
+        let mut s = settings(&[BasicSynthesis, CarefulSynthesis, BasicTouch]);
         s.simulator_settings.max_cp = 14;
         s.simulator_settings.max_durability = 20;
         s.simulator_settings.base_progress = 100;

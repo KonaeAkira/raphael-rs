@@ -160,8 +160,24 @@ fn key(mut e: Effects) -> Effects {
     e
 }
 
+/// Discovery order in the complete effect graph.
 #[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
-struct Edge<D = usize> {
+#[repr(transparent)]
+struct NodeId(usize);
+
+/// Only reachable nodes get a row, in descending order of remaining budget.
+#[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
+#[repr(transparent)]
+struct RowId(u16);
+
+impl From<RowId> for usize {
+    fn from(row: RowId) -> Self {
+        Self::from(row.0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
+struct Edge<D = NodeId> {
     child: D,
     cp: i32,
     progress: i32,
@@ -297,35 +313,33 @@ impl Projector {
     }
 }
 
-struct Names {
-    ids: FxHashMap<Effects, usize>,
-    keys: Vec<Effects>,
+struct EffectIndex {
+    by_effects: FxHashMap<Effects, NodeId>,
+    by_id: Vec<Effects>,
 }
 
-impl Names {
+impl EffectIndex {
     fn new(start: Effects) -> Self {
-        let mut ids = FxHashMap::default();
-        ids.insert(start, 0);
+        let mut by_effects = FxHashMap::default();
+        by_effects.insert(start, NodeId(0));
         Self {
-            ids,
-            keys: vec![start],
+            by_effects,
+            by_id: vec![start],
         }
     }
 
-    fn intern(&mut self, effects: Effects) -> usize {
-        if let Some(&id) = self.ids.get(&effects) {
-            return id;
-        }
-        let id = self.keys.len();
-        self.ids.insert(effects, id);
-        self.keys.push(effects);
-        id
+    fn get_or_insert(&mut self, effects: Effects) -> NodeId {
+        *self.by_effects.entry(effects).or_insert_with(|| {
+            let id = NodeId(self.by_id.len());
+            self.by_id.push(effects);
+            id
+        })
     }
 
-    fn number(&mut self, raw: Vec<Edge<Effects>>) -> Vec<Edge> {
+    fn assign_child_ids(&mut self, raw: Vec<Edge<Effects>>) -> Vec<Edge> {
         let mut row = Vec::with_capacity(raw.len());
         for edge in raw {
-            let child = self.intern(edge.child);
+            let child = self.get_or_insert(edge.child);
             row.push(Edge {
                 child,
                 cp: edge.cp,
@@ -342,8 +356,7 @@ impl Names {
 
 struct Graph {
     sim: Settings,
-    index: FxHashMap<Effects, usize>,
-    keys: Vec<Effects>,
+    nodes: EffectIndex,
     edges: Vec<Vec<Edge>>,
     mm: i32,
 }
@@ -356,20 +369,19 @@ impl Graph {
         // Exchange progress columns for effect vertices. The separate
         // byte check below still applies to the actual table.
         let graph_limit = policy::GRAPH_LIMIT * scale as usize / policy::REGULAR as usize;
-        let mut names = Names::new(start);
+        let mut nodes = EffectIndex::new(start);
         let mut edges = Vec::new();
-        while edges.len() < names.keys.len() {
-            if names.keys.len() > graph_limit || stop.is_set() {
+        while edges.len() < nodes.by_id.len() {
+            if nodes.by_id.len() > graph_limit || stop.is_set() {
                 return None;
             }
-            let effects = names.keys[edges.len()];
+            let effects = nodes.by_id[edges.len()];
             let raw = projector.row(effects)?;
-            let row = names.number(raw);
+            let row = nodes.assign_child_ids(raw);
             edges.push(row);
         }
         Some(Self {
-            index: names.ids,
-            keys: names.keys,
+            nodes,
             edges,
             mm: projector.mm,
             sim: settings.simulator_settings,
@@ -377,8 +389,8 @@ impl Graph {
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
-        let mut phase = Vec::with_capacity(self.keys.len());
-        for &effects in &self.keys {
+        let mut phase = Vec::with_capacity(self.nodes.by_id.len());
+        for &effects in &self.nodes.by_id {
             phase.push(budget.phase(effects));
         }
         phase
@@ -389,8 +401,9 @@ impl Graph {
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
         for e in &self.edges[i] {
-            let lag = budget.cost(e.cp, e.dur, phase[i] - phase[e.child]);
-            best = best.max(offset[e.child] + 1 - lag);
+            let NodeId(child) = e.child;
+            let lag = budget.cost(e.cp, e.dur, phase[i] - phase[child]);
+            best = best.max(offset[child] + 1 - lag);
         }
         best
     }
@@ -423,10 +436,14 @@ impl Graph {
 struct Arc {
     start: u16,
     delay: u16,
-    child: u16,
+    child: RowId,
     gain: u16,
     quality: u16,
 }
+
+// Every budget layer scans these arcs. Keep all five fields packed.
+const _: () = assert!(size_of::<Arc>() == 5 * size_of::<u16>());
+
 // In this relaxation more budget and less remaining demand can only
 // increase the best suffix value. A larger positive gain also preserves
 // the terminal option. The real search must still try the original edges.
@@ -490,7 +507,7 @@ fn frontier(v: &mut [Arc]) -> usize {
 
 struct Row {
     #[cfg(test)]
-    original: usize,
+    original: NodeId,
     limit: usize,
     arcs: Vec<Arc>,
 }
@@ -713,7 +730,7 @@ fn fill_row(
         }
         let prev = t - a.delay as usize;
         let row = strips[prev];
-        let off = origins[prev] + a.child as usize * row.width;
+        let off = origins[prev] + usize::from(a.child) * row.width;
         let src = &past[off..off + row.width];
         relax(dst, strips[t].lo, src, row.lo, a, bias);
         i += 1;
@@ -726,7 +743,7 @@ fn fill_row(
 struct Vertex {
     phase: i32,
     offset: i32,
-    row: Option<u16>,
+    row: Option<RowId>,
 }
 
 struct Schedule {
@@ -746,7 +763,7 @@ pub(super) struct Bound {
 }
 
 struct Lookup {
-    row: usize,
+    row: RowId,
     demand: usize,
     earned: u16,
 }
@@ -765,7 +782,7 @@ fn read_cell(values: &[u16], origin: usize, strip: Strip, cell: Lookup, target: 
     if demand - lo >= width {
         return -1;
     }
-    let code = values[origin + row * width + (demand - lo)];
+    let code = values[origin + usize::from(row) * width + (demand - lo)];
     i32::from(earned) + i32::from(code) - i32::from(u16::MAX - target)
 }
 
@@ -781,7 +798,7 @@ struct BudgetSchedule {
 struct RowIndex {
     budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
-    active: Vec<usize>,
+    active: Vec<NodeId>,
     vertices: Vec<Vertex>,
 }
 
@@ -791,19 +808,20 @@ enum Packed {
 }
 
 impl RowIndex {
-    fn pack(&self, i: usize, e: &Edge) -> Option<Packed> {
+    fn pack(&self, NodeId(i): NodeId, e: &Edge) -> Option<Packed> {
+        let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
         let phase = budget_schedule.phase[i];
         let offset = budget_schedule.offset[i];
         let cost = budget_schedule
             .budget
-            .cost(e.cp, e.dur, phase - budget_schedule.phase[e.child]);
+            .cost(e.cp, e.dur, phase - budget_schedule.phase[child]);
         let start = offset + cost.max(budget_schedule.budget.cost(0, 2, phase));
         if start > self.hi[i] {
             return Some(Packed::Inactive);
         }
-        let delay = offset + cost - budget_schedule.offset[e.child];
-        if delay <= 0 || self.hi[i] - delay > self.hi[e.child] {
+        let delay = offset + cost - budget_schedule.offset[child];
+        if delay <= 0 || self.hi[i] - delay > self.hi[child] {
             return None;
         }
         // Every budget layer rereads these fields. A grid that cannot
@@ -811,16 +829,16 @@ impl RowIndex {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: u16::try_from(delay).ok()?,
-            child: self.vertices[e.child].row?,
+            child: self.vertices[child].row?,
             gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
         }))
     }
 
-    fn row(&self, i: usize, edges: &[Edge]) -> Option<Row> {
+    fn row(&self, node: NodeId, edges: &[Edge]) -> Option<Row> {
         let mut arcs = Vec::new();
         for e in edges {
-            if let Packed::Active(arc) = self.pack(i, e)? {
+            if let Packed::Active(arc) = self.pack(node, e)? {
                 arcs.push(arc);
             }
         }
@@ -831,35 +849,35 @@ impl RowIndex {
         arcs.sort_unstable_by_key(|e| e.start);
         Some(Row {
             #[cfg(test)]
-            original: i,
-            limit: self.hi[i] as usize,
+            original: node,
+            limit: self.hi[node.0] as usize,
             arcs,
         })
     }
 
     fn rows(&self, edges: &[Vec<Edge>]) -> Option<Vec<Row>> {
         let mut rows = Vec::with_capacity(self.active.len());
-        for &i in &self.active {
-            rows.push(self.row(i, &edges[i])?);
+        for &node in &self.active {
+            rows.push(self.row(node, &edges[node.0])?);
         }
         Some(rows)
     }
 }
 
 impl BudgetSchedule {
-    fn active(hi: &[i32]) -> Vec<usize> {
+    fn active(hi: &[i32]) -> Vec<NodeId> {
         let mut active = Vec::new();
         for (i, &ceiling) in hi.iter().enumerate() {
             if ceiling >= 0 {
-                active.push(i);
+                active.push(NodeId(i));
             }
         }
         // Break ties by discovery ID so equal budgets have a unique layout.
-        active.sort_unstable_by_key(|&i| (-hi[i], i));
+        active.sort_unstable_by_key(|&node| (-hi[node.0], node));
         active
     }
 
-    fn vertices(&self, active: &[usize]) -> Option<Vec<Vertex>> {
+    fn vertices(&self, active: &[NodeId]) -> Option<Vec<Vertex>> {
         let mut vertices = Vec::with_capacity(self.phase.len());
         for i in 0..self.phase.len() {
             vertices.push(Vertex {
@@ -868,8 +886,8 @@ impl BudgetSchedule {
                 row: None,
             });
         }
-        for j in 0..active.len() {
-            vertices[active[j]].row = Some(u16::try_from(j).ok()?);
+        for (j, &node) in active.iter().enumerate() {
+            vertices[node.0].row = Some(RowId(u16::try_from(j).ok()?));
         }
         Some(vertices)
     }
@@ -928,19 +946,20 @@ impl Graph {
         let mut hi = vec![-1; self.edges.len()];
         let mut heap = std::collections::BinaryHeap::new();
         hi[0] = h as i32;
-        heap.push((hi[0], 0));
+        heap.push((hi[0], NodeId(0)));
         // Largest effective budget reachable at each projected effect. Each
         // reduced cost is positive, so the first maximal pop is definitive.
-        while let Some((t, i)) = heap.pop() {
+        while let Some((t, NodeId(i))) = heap.pop() {
             if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
                 continue;
             }
             for e in &self.edges[i] {
-                let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[e.child]);
-                let next = y + offset[e.child];
-                if y >= 0 && next > hi[e.child] {
+                let NodeId(child) = e.child;
+                let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[child]);
+                let next = y + offset[child];
+                if y >= 0 && next > hi[child] {
                     debug_assert!(next < t);
-                    hi[e.child] = next;
+                    hi[child] = next;
                     heap.push((next, e.child));
                 }
             }
@@ -954,7 +973,7 @@ impl Graph {
         let active = BudgetSchedule::active(&hi);
         let vertices = budget_schedule.vertices(&active)?;
         // All delays are positive, so the root is the unique maximal row.
-        debug_assert!(matches!(vertices[0].row, Some(0)));
+        debug_assert!(matches!(vertices[0].row, Some(RowId(0))));
         Some(RowIndex {
             budget_schedule,
             hi,
@@ -1182,16 +1201,15 @@ impl Bound {
         let g = &self.graph;
         let target = self.schedule.target;
         let schedule = &self.schedule;
-        let Some(&i) = g.index.get(&key(s.effects)) else {
+        let Some(&NodeId(i)) = g.nodes.by_effects.get(&key(s.effects)) else {
             return i32::from(target);
         };
         let v = schedule.vertices[i];
         let Some(row) = v.row else {
             return i32::from(target);
         };
-        let row = usize::from(row);
         let t = (schedule.budget.state(s, v.phase) + v.offset) as usize;
-        if schedule.rows[row].limit < t {
+        if schedule.rows[usize::from(row)].limit < t {
             return i32::from(target);
         }
         let need = i32::from(g.sim.max_progress)
@@ -1227,21 +1245,21 @@ impl Bound {
             let row = schedule.strips[t];
             let j = k / row.width;
             let p = k % row.width + row.lo;
-            let i = schedule.rows[j].original;
+            let NodeId(i) = schedule.rows[j].original;
             let v = schedule.vertices[i];
             let y = t as i32 - v.offset;
             let mut best = 0;
             if y >= schedule.budget.cost(0, 2, v.phase) {
                 for e in &g.edges[i] {
-                    let cost = schedule.budget.cost(
-                        e.cp,
-                        e.dur,
-                        v.phase - schedule.vertices[e.child].phase,
-                    );
+                    let NodeId(child) = e.child;
+                    let cost =
+                        schedule
+                            .budget
+                            .cost(e.cp, e.dur, v.phase - schedule.vertices[child].phase);
                     if y < cost {
                         continue;
                     }
-                    let next = (y - cost + schedule.vertices[e.child].offset) as usize;
+                    let next = (y - cost + schedule.vertices[child].offset) as usize;
                     let r = schedule.budget.demand(e.progress);
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
@@ -1253,7 +1271,7 @@ impl Bound {
                         continue;
                     }
                     let pos = schedule.origins[next]
-                        + usize::from(schedule.vertices[e.child].row.unwrap()) * row.width
+                        + usize::from(schedule.vertices[child].row.unwrap()) * row.width
                         + idx
                         - row.lo;
                     assert!(next < t && pos < schedule.origins[next + 1]);

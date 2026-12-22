@@ -1,5 +1,5 @@
-use super::super::tests::settings;
 use super::*;
+use crate::tropical::tests::settings;
 
 fn graph(s: SolverSettings, axis: Axis) -> Graph {
     Graph::compile(s, axis, &AtomicFlag::new()).unwrap()

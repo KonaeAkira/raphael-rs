@@ -24,9 +24,12 @@ impl Cut {
     }
 }
 
-pub(super) enum Projection {
-    Exact,
-    Sampled(Breakpoints),
+#[derive(Clone, Copy)]
+pub(super) enum SearchMode<'a> {
+    /// Use exact progress but allow truncation to find an incumbent quickly.
+    Proposal,
+    /// Preserve all completions, rounding progress to equivalent breakpoints.
+    Exhaustive(&'a Breakpoints),
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +43,7 @@ impl Expansion {
     fn child(
         self,
         quality_bound: &PooledQualityBound,
-        projection: &Projection,
+        mode: SearchMode<'_>,
         source: Label,
         parent: usize,
         action: ActionCombo,
@@ -68,7 +71,7 @@ impl Expansion {
             if !self.cut.retain(upper, lines) {
                 return None;
             }
-            if let Projection::Sampled(breakpoints) = projection {
+            if let SearchMode::Exhaustive(breakpoints) = mode {
                 state.progress = breakpoints.round_down(state);
             }
             upper
@@ -85,13 +88,13 @@ impl Expansion {
     fn emit(
         self,
         quality_bound: &PooledQualityBound,
-        projection: &Projection,
+        mode: SearchMode<'_>,
         source: Label,
         parent: usize,
         out: &mut Vec<Label>,
     ) {
         for action in FULL_SEARCH_ACTIONS {
-            if let Some(child) = self.child(quality_bound, projection, source, parent, action) {
+            if let Some(child) = self.child(quality_bound, mode, source, parent, action) {
                 out.push(child);
             }
         }
@@ -102,7 +105,7 @@ impl Expansion {
     fn batch(
         self,
         quality_bound: &PooledQualityBound,
-        projection: &Projection,
+        mode: SearchMode<'_>,
         sources: &[Label],
         base: usize,
         index: usize,
@@ -114,7 +117,7 @@ impl Expansion {
             reason = "the extracted loop tracks each parent index explicitly"
         )]
         for source in sources {
-            self.emit(quality_bound, projection, *source, parent, &mut out);
+            self.emit(quality_bound, mode, *source, parent, &mut out);
             parent += 1;
         }
         out
@@ -123,7 +126,7 @@ impl Expansion {
     pub fn block(
         self,
         quality_bound: &PooledQualityBound,
-        projection: &Projection,
+        mode: SearchMode<'_>,
         sources: &[Label],
         base: usize,
     ) -> Vec<Vec<Label>> {
@@ -132,7 +135,7 @@ impl Expansion {
         sources
             .par_chunks(128)
             .enumerate()
-            .map(|(index, batch)| self.batch(quality_bound, projection, batch, base, index))
+            .map(|(index, batch)| self.batch(quality_bound, mode, batch, base, index))
             .collect()
     }
 }

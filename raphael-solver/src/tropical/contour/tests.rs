@@ -33,7 +33,7 @@ fn consecutive_targets_have_independent_tables() {
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = query.all_lengths(&mut stats).unwrap();
+        let actions = ContourSolver::solve(&query, &mut stats).unwrap().actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -52,7 +52,13 @@ fn progress_and_quality_use_different_targets() {
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), 100);
     assert!(quality_bound.may_reach_cap(root));
-    assert_eq!(query.all_lengths(&mut stats).unwrap().len(), 3);
+    assert_eq!(
+        ContourSolver::solve(&query, &mut stats)
+            .unwrap()
+            .actions
+            .len(),
+        3
+    );
 }
 
 fn synthesis_only() -> SolverSettings {
@@ -62,14 +68,9 @@ fn synthesis_only() -> SolverSettings {
     s
 }
 
-fn at_cap<'a>(query: &'a Query<'a>, span: NonZeroU16, stats: &mut Statistics) -> Pass<'a> {
-    let sweep = Sweep::new(query.settings(), span);
-    Pass {
-        engine: query.engine(stats).unwrap(),
-        sweep,
-        interval: Interval::Root(query.settings().max_quality()),
-        incumbent: None,
-    }
+fn at_cap<'a>(query: &'a Query<'a>, span: NonZeroU16, stats: &mut Statistics) -> QualitySweep<'a> {
+    let solver = ContourSolver::new(query, stats).unwrap();
+    QualitySweep::new(solver, span, query.settings().max_quality(), None)
 }
 
 #[test]
@@ -80,19 +81,13 @@ fn one_crossing_set_covers_only_the_next_interval() {
         .unwrap()
         .without_table();
     let first = at_cap(&query, NonZeroU16::new(5).unwrap(), &mut stats);
-    let next = first
-        .advance(&query, &mut stats)
-        .unwrap()
-        .continue_value()
-        .unwrap();
-    assert!(matches!(&next.interval, Interval::Resume(x) if x.floor == 95));
-    let restart = next
-        .advance(&query, &mut stats)
-        .unwrap()
-        .continue_value()
-        .unwrap();
-    assert!(matches!(&restart.interval, Interval::Root(90)));
-    let winner = restart.finish(&query, &mut stats).unwrap().unwrap();
+    let next = first.advance(&mut stats).unwrap().continue_value().unwrap();
+    assert_eq!(next.interval.floor, 95);
+    assert!(matches!(next.interval.start, Start::Resume { .. }));
+    let restart = next.advance(&mut stats).unwrap().continue_value().unwrap();
+    assert_eq!(restart.interval.floor, 90);
+    assert!(matches!(restart.interval.start, Start::Root));
+    let winner = restart.finish(&mut stats).unwrap().unwrap();
     assert_eq!(winner.actions, [Action::BasicSynthesis]);
 }
 
@@ -106,13 +101,10 @@ fn a_rejected_root_cannot_supply_crossings() {
         0
     );
     let first = at_cap(&query, NonZeroU16::new(100).unwrap(), &mut stats);
-    let restart = first
-        .advance(&query, &mut stats)
-        .unwrap()
-        .continue_value()
-        .unwrap();
-    assert!(matches!(&restart.interval, Interval::Root(0)));
-    let winner = restart.finish(&query, &mut stats).unwrap().unwrap();
+    let restart = first.advance(&mut stats).unwrap().continue_value().unwrap();
+    assert_eq!(restart.interval.floor, 0);
+    assert!(matches!(restart.interval.start, Start::Root));
+    let winner = restart.finish(&mut stats).unwrap().unwrap();
     assert_eq!(winner.actions, [Action::BasicSynthesis]);
     assert_eq!(winner.score.quality, 0);
 }
@@ -173,8 +165,53 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
     let query = Query::new(input(100), &stop, &cancel).unwrap();
-    assert_eq!(
-        query.all_lengths(&mut stats),
+    assert!(matches!(
+        ContourSolver::solve(&query, &mut stats),
         Err(SolverException::Interrupted)
-    );
+    ));
+}
+
+#[test]
+fn only_a_proposal_may_truncate_a_layer() {
+    let mut settings = synthesis_only();
+    settings.simulator_settings.max_progress = 3000;
+    settings.simulator_settings.max_durability = 5;
+    let stop = AtomicFlag::new();
+    let query = Query::new(settings, &stop, &|_| {})
+        .unwrap()
+        .without_table();
+    let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
+    let breakpoints = Breakpoints::new(settings);
+    for (mode, expected) in [
+        (SearchMode::Proposal, policy::PROPOSAL),
+        (SearchMode::Exhaustive(&breakpoints), policy::PROPOSAL + 1),
+    ] {
+        // Distinct progress prevents dominance. Every action exhausts durability,
+        // so the expansion count measures exactly this single layer.
+        let mut state =
+            QualityInterval::root(0).begin(settings, solver.quality_bound.ceiling(), None, None);
+        for progress in 1..=policy::PROPOSAL {
+            state.frontier.pending.seed(Label {
+                state: SimulationState {
+                    progress: progress.try_into().unwrap(),
+                    ..SimulationState::new(&settings.simulator_settings)
+                },
+                duration: 0,
+                parent: usize::MAX,
+                action: ActionCombo::None,
+                upper: settings.max_quality(),
+            });
+        }
+        let mut stats = Statistics::default();
+        let (_, status) = state.exhaust(
+            depth::Schedule {
+                solver: &solver,
+                mode,
+                floor: 0,
+            },
+            &mut stats,
+        );
+        assert!(matches!(status, Status::Complete));
+        assert_eq!(stats.expanded_labels, expected);
+    }
 }

@@ -2,7 +2,7 @@
 use super::{Query, SimulationState, Statistics, bound};
 use crate::utils::ScopedTimer;
 
-pub(crate) struct PooledQualityBound {
+pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     table: Option<bound::Bound>,
 }
@@ -37,12 +37,12 @@ impl Ceiling {
 }
 
 impl PooledQualityBound {
-    pub(crate) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
+    pub(in crate::tropical) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         Self::construct(query.settings(), query.stop(), stats)
     }
 
-    pub(crate) fn construct(
+    fn construct(
         settings: crate::SolverSettings,
         stop: &crate::AtomicFlag,
         stats: &mut Statistics,
@@ -61,7 +61,7 @@ impl PooledQualityBound {
     }
 
     #[cfg(test)]
-    pub(crate) fn unavailable(target: u16) -> Self {
+    pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
             ceiling: Ceiling::from_root(target, i32::from(target)),
             table: None,
@@ -89,12 +89,12 @@ impl PooledQualityBound {
         }
     }
 
-    pub(crate) fn root_may_reach_cap(&self) -> bool {
+    pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
         !self.ceiling().below_cap()
     }
 
     #[inline]
-    pub(crate) fn may_reach_cap(&self, state: SimulationState) -> bool {
+    pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
         self.upper(state) >= i32::from(self.ceiling.target)
     }
 }

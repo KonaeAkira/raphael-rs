@@ -51,11 +51,11 @@ impl Pending {
 
 // A crossing is stored at its absolute depth. A resumed pass moves
 // each depth into the active layer before filtering the combined vector.
-pub(super) struct Levels {
+pub(super) struct LabelsByDepth {
     rows: Vec<Vec<Label>>,
 }
 
-impl Levels {
+impl LabelsByDepth {
     pub fn new() -> Self {
         Self { rows: Vec::new() }
     }
@@ -94,7 +94,7 @@ pub(super) fn filter(labels: &mut Vec<Label>, lines: u16, cut: Cut) {
 }
 
 #[cfg(test)]
-impl Levels {
+impl LabelsByDepth {
     pub fn has_labels(&self) -> bool {
         self.rows.iter().any(|row| !row.is_empty())
     }

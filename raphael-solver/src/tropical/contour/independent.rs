@@ -1,6 +1,6 @@
 //! The oracle has no search combos, bounds, proposals, dominance or interval state.
 use super::*;
-use crate::tropical::horizon;
+use crate::tropical::horizon::{HorizonSolver, Outcome};
 use strum::IntoEnumIterator;
 
 fn enumerate(sim: &Settings, x: SimulationState, lines: u16, wait: u16) -> Option<Rank> {
@@ -40,9 +40,15 @@ fn compare(sim: Settings) {
         allow_non_max_quality_solutions: true,
     };
     let mut stats = Statistics::default();
-    let answer = horizon::solve(settings, &stop, &|_| {}, &mut stats);
+    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let answer = HorizonSolver::solve(&query, &mut stats);
     let fixed = match answer {
-        Ok(word) => word.map(|a| score(&sim, &a)),
+        Ok(Outcome::Solved(winner)) => {
+            let replayed = score(&sim, &winner.actions);
+            assert_eq!(replayed, winner.score.rank(sim.max_quality));
+            Some(replayed)
+        }
+        Ok(Outcome::Handoff) => None,
         Err(SolverException::NoSolution) => {
             assert_eq!(optimum, None, "incorrect progress exclusion for {sim:?}");
             None
@@ -61,11 +67,10 @@ fn compare(sim: Settings) {
             } else {
                 query.without_table()
             };
-            let best = query
-                .engine(&mut stats)
+            let best = ContourSolver::new(&query, &mut stats)
                 .unwrap()
                 .exhaustive(None)
-                .finish(&query, &mut stats)
+                .finish(&mut stats)
                 .unwrap();
             let answer = best.map(|w| {
                 let replayed = score(&sim, &w.actions);
@@ -167,9 +172,8 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        Query::new(s, &stop, &|_| {})?
-            .without_table()
-            .all_lengths(st)
+        let query = Query::new(s, &stop, &|_| {})?.without_table();
+        query.replay(ContourSolver::solve(&query, st)?)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
     s.allow_non_max_quality_solutions = false;

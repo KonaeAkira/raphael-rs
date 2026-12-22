@@ -2,7 +2,7 @@ use super::MacroSolver;
 use crate::{
     SolverException,
     stats::MacroSolverStats,
-    tropical::{Query, Statistics},
+    tropical::{Statistics, TropicalSolver},
     utils::ScopedTimer,
 };
 use raphael_sim::Action;
@@ -23,13 +23,14 @@ impl MacroSolver<'_> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = MacroSolverStats::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let query = Query::new(
+        let mut stats = Statistics::default();
+        let solver = TropicalSolver::new(
             self.settings,
             &self.interrupt_signal,
             &*self.progress_callback,
+            &mut stats,
         )?;
-        let mut stats = Statistics::default();
-        let result = query.solve(&mut stats);
+        let result = solver.solve();
         let runtime = &mut self.last_solve_runtime_stats;
         runtime.search_queue_stats.inserted_nodes = stats.generated_labels;
         runtime.search_queue_stats.processed_nodes = stats.expanded_labels;

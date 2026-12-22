@@ -5,48 +5,34 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 use super::{Statistics, contour::PooledQualityBound};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
-struct Progress<'a>(&'a dyn Fn(usize));
-
-fn notify(progress: &Progress<'_>, processed: usize) {
-    (progress.0)(processed);
-}
-
 /// One admission and one optional pooled build per solve. Rayon tasks borrow
 /// the finished table, never the cell or the caller's progress callback.
 /// Assigning settings or installing a different bound outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
-pub(crate) struct Query<'a> {
+pub(super) struct Query<'a> {
     settings: SolverSettings,
     stop: &'a AtomicFlag,
-    progress: Progress<'a>,
+    progress: &'a dyn Fn(usize),
     quality_bound: OnceCell<PooledQualityBound>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Score {
+pub(super) struct Score {
     pub quality: u16,
     pub steps: u16,
     pub duration: u16,
 }
 
-pub(crate) struct Candidate {
+pub(super) struct Candidate {
     pub score: Score,
     pub actions: Vec<Action>,
 }
 
 impl<'a> Query<'a> {
-    pub(crate) fn new(
+    pub(super) fn new(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
         progress: &'a dyn Fn(usize),
-    ) -> Result<Self, SolverException> {
-        Self::prepare(settings, stop, Progress(progress))
-    }
-
-    fn prepare(
-        settings: SolverSettings,
-        stop: &'a AtomicFlag,
-        progress: Progress<'a>,
     ) -> Result<Self, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
@@ -64,37 +50,30 @@ impl<'a> Query<'a> {
         })
     }
 
-    pub(crate) fn settings(&self) -> SolverSettings {
+    pub(super) fn settings(&self) -> SolverSettings {
         self.settings
     }
 
-    pub(crate) fn stop(&self) -> &AtomicFlag {
+    pub(super) fn stop(&self) -> &AtomicFlag {
         self.stop
     }
 
-    pub(crate) fn report(&self, processed: usize) {
-        notify(&self.progress, processed);
+    pub(super) fn report(&self, processed: usize) {
+        (self.progress)(processed);
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
         self.quality_bound.get()
     }
 
-    // Keep the mutable counters outside the cell initializer. A cache
-    // hit must not charge construction work to the second search.
-    fn load_quality_bound(&self, stats: &mut Statistics) -> &PooledQualityBound {
-        if let Some(quality_bound) = self.cached_quality_bound() {
-            return quality_bound;
-        }
-        let quality_bound = PooledQualityBound::build(self, stats);
-        self.quality_bound.get_or_init(|| quality_bound)
-    }
-
-    pub(crate) fn quality_bound(
+    // A cache hit must not charge construction work to the second search.
+    pub(super) fn quality_bound(
         &self,
         stats: &mut Statistics,
     ) -> Result<&PooledQualityBound, SolverException> {
-        let quality_bound = self.load_quality_bound(stats);
+        let quality_bound = self
+            .quality_bound
+            .get_or_init(|| PooledQualityBound::build(self, stats));
         if self.stop.is_set() {
             return Err(SolverException::Interrupted);
         }
@@ -102,7 +81,7 @@ impl<'a> Query<'a> {
     }
 
     #[cfg(test)]
-    pub(crate) fn without_table(self) -> Self {
+    pub(super) fn without_table(self) -> Self {
         assert!(
             self.quality_bound
                 .set(PooledQualityBound::unavailable(self.settings.max_quality()))
@@ -111,7 +90,7 @@ impl<'a> Query<'a> {
         self
     }
 
-    pub(crate) fn replay(&self, candidate: Candidate) -> Result<Vec<Action>, SolverException> {
+    pub(super) fn replay(&self, candidate: Candidate) -> Result<Vec<Action>, SolverException> {
         if !replay_valid(self.settings, &candidate) {
             return Err(SolverException::InternalError(
                 "Winning trace failed replay".into(),
@@ -138,14 +117,14 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
         let query = Query {
             settings,
             stop: &stop,
-            progress: Progress(&|_| {}),
+            progress: &|_| {},
             quality_bound: OnceCell::new(),
         };
         check_enumeration(&query);
     }
 }
 
-pub(crate) fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
+fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
     let actions: &[Action] = &candidate.actions;
     let score = candidate.score;
     if actions.len() != usize::from(score.steps) {
@@ -167,7 +146,7 @@ pub(crate) fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> b
         && (settings.allow_non_max_quality_solutions || score.quality >= sim.max_quality)
 }
 
-pub(crate) fn admitted(settings: SolverSettings) -> bool {
+fn admitted(settings: SolverSettings) -> bool {
     let sim = &settings.simulator_settings;
     (1..=100).contains(&sim.job_level)
         && (1..=2000).contains(&sim.base_progress)

@@ -26,7 +26,7 @@ pub struct MacroSolver<'a> {
 }
 
 impl<'a> MacroSolver<'a> {
-    /// Clients that reuse saved solutions must distinguish the two search algorithms.
+    /// Whether this build uses Tropical. Cache saved solutions by solver backend.
     pub const IS_TROPICAL: bool = cfg!(feature = "tropical");
 
     pub fn new(
