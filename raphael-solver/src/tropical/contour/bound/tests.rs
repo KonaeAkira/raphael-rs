@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn progress_price_must_cover_a_cycle_before_dropping_columns() {
+    let rows = [Row {
+        original: NodeId(0),
+        limit: 0,
+        arcs: vec![Arc {
+            child: RowId(0),
+            start: 0,
+            gain: 3,
+            delay: 8,
+            quality: 0,
+        }],
+    }];
+    let mut credit = [0];
+    // At rate 2, each trip around the loop still gains 8 * 3 - 2 * 8.
+    assert!(ProgressBound::sweep(&rows, &mut credit, 2));
+    assert_eq!(credit, [8]);
+    assert!(ProgressBound::sweep(&rows, &mut credit, 2));
+    assert_eq!(credit, [16]);
+    for rate in [3, 4] {
+        assert!(!ProgressBound::sweep(&rows, &mut credit, rate));
+        assert_eq!(credit, [16]);
+    }
+}
+
+#[test]
 fn read_cell_distinguishes_missing_lanes_from_zero() {
     let strip = Strip { lo: 3, width: 0 };
     let cell = |demand| Lookup {
@@ -117,4 +142,42 @@ fn packing_declines_the_first_row_that_would_wrap() {
     assert_eq!(vertices[last].row, Some(RowId(u16::MAX)));
     assert_eq!(vertices[last + 1].row, None);
     assert!(schedule.vertices(&nodes).is_none());
+}
+
+#[test]
+fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
+    // Include zero padding, values just below the bias and sums that saturate.
+    let bias = u16::MAX - 100;
+    let src = [0, 1, 12, 65500, 65535, 0, 3, 8, 3, 99, 8, 0, 65534, 9, 0, 5];
+    for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
+        for gain in [0, 1, 3, 8, 11, 24] {
+            for quality in [0, 1, 100] {
+                let arc = Arc {
+                    start: 0,
+                    delay: 1,
+                    child: RowId(0),
+                    gain,
+                    quality,
+                };
+                let mut dst = [7; 24];
+                let mut expected = dst;
+                for (i, cell) in expected.iter_mut().enumerate() {
+                    let demand = low + i;
+                    let remaining = demand.saturating_sub(usize::from(gain));
+                    if remaining < from {
+                        *cell = u16::MAX;
+                    } else if let Some(&suffix) = src.get(remaining - from) {
+                        let terminal = gain > 0 && remaining == 0;
+                        let value = suffix.max(if terminal { bias } else { 0 });
+                        *cell = (*cell).max(value.saturating_add(quality));
+                    }
+                }
+                relax_strip(&mut dst, low, &src, from, &arc, bias);
+                assert_eq!(
+                    dst, expected,
+                    "low={low}, from={from}, gain={gain}, quality={quality}"
+                );
+            }
+        }
+    }
 }

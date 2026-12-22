@@ -12,7 +12,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
         let p = index % g.rows;
         let mut best = if k == 0 && p == 0 { 0 } else { NEG };
         if k > 1 {
-            let v = table.values[(k - 1) * g.size() + g.tick[id] * g.rows + p];
+            let MaxPlus(v) = table.values[(k - 1) * g.size() + g.tick[id] * g.rows + p];
             if v > NEG / 2 {
                 best = v + table.price.tick;
             }
@@ -21,14 +21,53 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
             if k < e.steps || (k == e.steps && !e.synthesis) {
                 continue;
             }
-            let v = table.values
+            let MaxPlus(v) = table.values
                 [(k - e.steps) * g.size() + e.child * g.rows + p.saturating_sub(e.gain)];
             if v > NEG / 2 {
-                best = best.max(v + table.price.value(e));
+                let weight = UNIT * e.reward - table.price.cp * e.cp - table.price.dur * e.dur;
+                best = best.max(v + weight);
             }
         }
-        let v = table.values[index];
+        let MaxPlus(v) = table.values[index];
         assert_eq!(best, if v < NEG / 2 { NEG } else { v }, "{k} {id} {p}");
+    }
+}
+
+#[test]
+fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
+    // Basic Touch, a credited tick and Groundwork.
+    let path = Term::new(100, [-36, -6, 1]);
+    let alternatives = path * optional_perfection();
+    assert!(
+        alternatives
+            .into_iter()
+            .eq([path, Term::new(100, [-36, -2, 0])])
+    );
+    let mut state =
+        SimulationState::new(&settings(&[Action::TrainedPerfection]).simulator_settings);
+    state.effects.set_manipulation(3);
+    for tick in [5, 12, 20] {
+        let price = Prices {
+            cp: 1,
+            dur: 3,
+            tick,
+        };
+        let best = alternatives.eval(price.coordinates(), UNIT);
+        assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
+        assert_eq!(best, price.value(path) * price.perfection(state.effects));
+
+        // Two remaining lines allow only one more Manipulation tick.
+        let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
+        for (available, active, bonus) in [
+            (true, false, (12 - tick).max(0)),
+            (false, true, 12),
+            (false, false, 0),
+        ] {
+            let mut state = state;
+            state.effects.set_trained_perfection_available(available);
+            state.effects.set_trained_perfection_active(active);
+            assert_eq!(price.credit(state, 2).0, budget + bonus);
+        }
     }
 }
 

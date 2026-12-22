@@ -7,11 +7,11 @@
 //! below determine whether another table is worth constructing.
 use super::{MAX_HORIZON, Query, Statistics};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::tropical::algebra::{self, Binomial, MaxPlus, Monomial};
 use crate::{AtomicFlag, SolverSettings};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
-use wide::i32x4;
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
@@ -113,6 +113,30 @@ struct Edge {
     cp: i32,
     dur: i32,
     reward: i32,
+}
+
+// Powers are signed balances of CP, five-point durability units and ticks.
+type Term = Monomial<3>;
+const D: Term = Term::variable(1);
+const T: Term = Term::variable(2);
+
+impl Edge {
+    fn term(&self) -> Term {
+        Term::new(self.reward, [-self.cp, -self.dur, 0])
+    }
+}
+
+// Skip Trained Perfection or exchange one credited tick for four units.
+fn optional_perfection() -> Binomial<3> {
+    Term::ONE + D.powi(4) / T
+}
+
+fn budget(state: SimulationState, k: usize) -> Term {
+    // The last action may overdraw one unit, but Manipulation cannot
+    // restore durability on that action.
+    let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
+    let cap = i32::from(state.durability / 5) + 1 + ticks as i32;
+    Term::new(0, [i32::from(state.cp), cap, 0])
 }
 
 struct Graph {
@@ -233,23 +257,28 @@ struct Prices {
     tick: i32,
 }
 impl Prices {
-    fn value(self, e: &Edge) -> i32 {
-        UNIT * e.reward - self.cp * e.cp - self.dur * e.dur
+    fn coordinates(self) -> [i32; 3] {
+        [self.cp, self.dur, self.tick]
     }
-    fn credit(self, state: SimulationState, k: usize) -> i32 {
-        let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
-        // The final action can overdraw one unit. Manipulation cannot
-        // restore durability on that last action.
-        let cap = i32::from(state.durability / 5) + 1 + ticks as i32;
-        let tp = if state.effects.trained_perfection_active() {
-            4 * self.dur
-        } else if state.effects.trained_perfection_available() {
-            // Spending the unused ability consumes one credited tick.
-            (4 * self.dur - self.tick).max(0)
+
+    fn value(self, term: Term) -> MaxPlus<i32> {
+        term.eval(self.coordinates(), UNIT)
+    }
+
+    fn perfection(self, effects: Effects) -> MaxPlus<i32> {
+        if effects.trained_perfection_active() {
+            self.value(D.powi(4))
+        } else if effects.trained_perfection_available() {
+            optional_perfection().eval(self.coordinates(), UNIT)
         } else {
-            0
-        };
-        self.cp * i32::from(state.cp) + self.dur * cap + tp
+            MaxPlus(0)
+        }
+    }
+
+    fn credit(self, state: SimulationState, k: usize) -> MaxPlus<i32> {
+        // At the domain limits, CP contributes at most 2000 * 100_000
+        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
+        self.value(budget(state, k)) * self.perfection(state.effects)
     }
 }
 // Each witness gives an affine lower bound on the convex relaxed reward.
@@ -259,6 +288,14 @@ impl Prices {
 struct Cut {
     q: i64,
     g: [i64; 3],
+}
+impl From<Term> for Cut {
+    fn from(term: Term) -> Self {
+        Self {
+            q: i64::from(term.coefficient),
+            g: term.powers.map(i64::from),
+        }
+    }
 }
 impl Cut {
     fn minus(self, b: Self) -> Self {
@@ -373,21 +410,21 @@ impl PriceDomain {
 }
 struct PriceTable {
     price: Prices,
-    weights: Vec<Vec<i32>>,
+    weights: Vec<Vec<MaxPlus<i32>>>,
     stride: usize,
-    values: Vec<i32>,
+    values: Vec<MaxPlus<i32>>,
 }
 impl PriceTable {
     fn new(g: &Graph, horizon: usize, price: Prices, stats: &mut Statistics) -> Option<Self> {
         let weights: Vec<Vec<_>> = g
             .edges
             .iter()
-            .map(|row| row.iter().map(|e| price.value(e)).collect())
+            .map(|row| row.iter().map(|e| price.value(e.term())).collect())
             .collect();
         let radius = weights
             .iter()
             .flatten()
-            .map(|v| v.abs())
+            .map(|v| v.0.abs())
             .max()?
             .max(price.tick);
         // Every walk has at most horizon edges. Even after adding
@@ -408,9 +445,9 @@ impl PriceTable {
         values
             .try_reserve_exact(stride.checked_mul(initial)?)
             .ok()?;
-        values.resize(stride, NEG);
+        values.resize(stride, MaxPlus(NEG));
         for row in values.chunks_exact_mut(g.rows) {
-            row[0] = 0;
+            row[0] = MaxPlus(0);
         }
         stats.bound_states += g.edges.len();
         stats.bound_values += stride;
@@ -451,7 +488,7 @@ impl PriceTable {
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
-        self.values.resize(size, NEG);
+        self.values.resize(size, MaxPlus(NEG));
         for k in first..=end {
             if stop.is_set() {
                 return None;
@@ -466,10 +503,10 @@ impl PriceTable {
                         let skip = (k - 1) * stride + g.tick[id] * rows;
                         let src = &past[skip..skip + rows];
                         for (v, u) in dst.iter_mut().zip(src) {
-                            *v = *u + self.price.tick;
+                            *v = *u * MaxPlus(self.price.tick);
                         }
                     }
-                    for (e, &q) in g.edges[id].iter().zip(&self.weights[id]) {
+                    for (e, &weight) in g.edges[id].iter().zip(&self.weights[id]) {
                         // Even a zero demand requires an actual finishing synthesis.
                         if k < e.steps || (k == e.steps && !e.synthesis) {
                             continue;
@@ -477,18 +514,19 @@ impl PriceTable {
                         let start = (k - e.steps) * stride + e.child * rows;
                         let src = &past[start..start + rows];
                         let n = e.gain.min(rows);
-                        let head = src[0] + q;
+                        let head = src[0] * weight;
                         for v in &mut dst[..n] {
-                            *v = (*v).max(head);
+                            *v += head;
                         }
                         let (blocks, tail) = dst[n..].as_chunks_mut::<W>();
                         let (input, _) = src.as_chunks::<W>();
-                        let gain = i32x4::splat(q);
+                        let gain = weight.splat();
                         for (v, u) in blocks.iter_mut().zip(input) {
-                            *v = i32x4::new(*v).max(i32x4::new(*u) + gain).to_array();
+                            let best = algebra::relax(MaxPlus::pack(*v), MaxPlus::pack(*u), gain);
+                            *v = best.unpack();
                         }
                         for (v, u) in tail.iter_mut().zip(&src[blocks.len() * W..]) {
-                            *v = (*v).max(*u + q);
+                            *v = algebra::relax(*v, *u, weight);
                         }
                     }
                 });
@@ -500,23 +538,20 @@ impl PriceTable {
 
     fn upper(&self, s: SimulationState, k: usize, pos: usize) -> i32 {
         let v = self.values[k * self.stride + pos];
-        if v < NEG / 2 {
+        if v.0 < NEG / 2 {
             return NEG;
         }
-        v + self.price.credit(s, k)
+        (v * self.price.credit(s, k)).0
     }
 
     // Differentiate only along a maximizing walk. A tie supplies a valid
     // supporting plane regardless of which maximizing successor we take.
-    fn witness(&self, g: &Graph, root: SimulationState, k: usize, mut p: usize) -> Option<Cut> {
+    fn witness(&self, g: &Graph, root: SimulationState, k: usize, mut p: usize) -> Option<Term> {
         let v = self.upper(root, k, p);
         if v == NEG {
             return None;
         }
-        let mut cut = Cut {
-            q: 0,
-            g: [i64::from(root.cp), i64::from(root.durability / 5) + 1, 0],
-        };
+        let mut term = budget(root, k);
         let mut id = 0;
         let mut left = k;
         while left > 0 {
@@ -524,39 +559,36 @@ impl PriceTable {
             if left > 1
                 && val
                     == self.values[(left - 1) * self.stride + g.tick[id] * g.rows + p]
-                        + self.price.tick
+                        * MaxPlus(self.price.tick)
             {
                 id = g.tick[id];
                 left -= 1;
-                cut.g[2] += 1;
+                term *= T;
                 continue;
             }
-            let e = g.edges[id]
+            let (e, _) = g.edges[id]
                 .iter()
-                .find(|e| {
+                .zip(&self.weights[id])
+                .find(|&(e, &weight)| {
                     if e.steps > left || (e.steps == left && !e.synthesis) {
                         return false;
                     }
                     let i = e.child * g.rows + p.saturating_sub(e.gain);
-                    self.values[(left - e.steps) * self.stride + i] + self.price.value(e) == val
+                    self.values[(left - e.steps) * self.stride + i] * weight == val
                 })
                 .expect("attaining predecessor");
             id = e.child;
             p = p.saturating_sub(e.gain);
             left -= e.steps;
-            cut.g[0] -= i64::from(e.cp);
-            cut.g[1] -= i64::from(e.dur);
-            cut.q += i64::from(e.reward);
+            term *= e.term();
         }
         assert_eq!(p, 0);
-        let tp = if root.effects.trained_perfection_available() {
-            (4 * self.price.dur - self.price.tick).max(0)
-        } else {
-            0
-        };
-        let x = [self.price.cp, self.price.dur, self.price.tick].map(i64::from);
-        assert_eq!(cut.eval(x, i64::from(UNIT)) + i64::from(tp), i64::from(v));
-        Some(cut)
+        assert_eq!(
+            term.eval(self.price.coordinates().map(i64::from), i64::from(UNIT))
+                * MaxPlus(i64::from(self.price.perfection(root.effects).0)),
+            MaxPlus(i64::from(v))
+        );
+        Some(term)
     }
 }
 pub(super) struct Bound {
@@ -584,7 +616,7 @@ impl Bound {
             .rows
             .checked_mul(g.edges.len())?
             .checked_mul(horizon + 1)?;
-        let size = cells.checked_mul(size_of::<i32>())?;
+        let size = cells.checked_mul(size_of::<MaxPlus<i32>>())?;
         let limit = MAXIMUM_PRICES.min(MAXIMUM_TABLE_BYTES / size);
         let domain = PriceDomain::new(sim);
         let root = SimulationState::new(sim);
@@ -619,17 +651,20 @@ impl Bound {
             };
             // Preserve price order, including ties between supporting cuts.
             let mut cuts = vec![Cut::default()];
+            let mut insert = |term| {
+                let cut = Cut::from(term);
+                if !cuts.contains(&cut) {
+                    cuts.push(cut);
+                }
+            };
             for table in &tables {
-                if let Some(mut cut) = table.witness(&g, root, current, p) {
-                    if !cuts.contains(&cut) {
-                        cuts.push(cut);
-                    }
+                if let Some(term) = table.witness(&g, root, current, p) {
                     if root.effects.trained_perfection_available() {
-                        cut.g[1] += 4;
-                        cut.g[2] -= 1;
-                        if !cuts.contains(&cut) {
-                            cuts.push(cut);
+                        for choice in term * optional_perfection() {
+                            insert(choice);
                         }
+                    } else {
+                        insert(term);
                     }
                 }
             }

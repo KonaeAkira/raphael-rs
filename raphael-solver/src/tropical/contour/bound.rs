@@ -5,6 +5,7 @@ use super::policy;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 #[cfg(test)]
 use crate::tropical::Query;
+use crate::tropical::algebra::{self, MaxPlus, Monomial};
 use crate::{AtomicFlag, tropical::Statistics};
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -441,6 +442,13 @@ struct Arc {
     quality: u16,
 }
 
+impl Arc {
+    // X counts elapsed ticks. At X = -rate this contributes 8 * gain - rate * delay.
+    fn progress_term(&self) -> Monomial<1> {
+        Monomial::new(8 * i32::from(self.gain), [i32::from(self.delay)])
+    }
+}
+
 // Every budget layer scans these arcs. Keep all five fields packed.
 const _: () = assert!(size_of::<Arc>() == 5 * size_of::<u16>());
 
@@ -519,12 +527,14 @@ struct Strip {
     width: usize,
 }
 impl Row {
-    fn required_credit(&self, credit: &[i64], slope: i64, mut best: i64) -> i64 {
+    fn required_credit(&self, credit: &[i64], slope: i64, current: i64) -> i64 {
+        let tick_price = [-slope];
+        let mut best = MaxPlus(current);
         for e in &self.arcs {
-            let gain = 8 * i64::from(e.gain) - slope * i64::from(e.delay);
-            best = best.max(credit[usize::from(e.child)] + gain);
+            let gain = e.progress_term().eval(tick_price, 1);
+            best = algebra::relax(best, MaxPlus(credit[usize::from(e.child)]), gain);
         }
-        best
+        best.0
     }
 }
 
@@ -614,6 +624,32 @@ fn strips(rows: &[Row], h: usize, target: usize, step: i32, stop: &AtomicFlag) -
 
 use wide::u16x8 as Lanes;
 
+// Encoded upper bounds combine by max and saturating addition.
+// Zero pads the table. Adding quality can raise a zero lane, so terminal
+// credit and out-of-strip values need explicit handling.
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+struct Capped<T>(T);
+
+macro_rules! capped {
+    ($ty:ty) => {
+        impl std::ops::Add for Capped<$ty> {
+            type Output = Self;
+            fn add(self, other: Self) -> Self {
+                Self(self.0.max(other.0))
+            }
+        }
+        impl std::ops::Mul for Capped<$ty> {
+            type Output = Self;
+            fn mul(self, other: Self) -> Self {
+                Self(self.0.saturating_add(other.0))
+            }
+        }
+    };
+}
+capped!(u16);
+capped!(Lanes);
+
 // A strip reads one shifted interval. Values before it receive the
 // terminal or padding credit. Values beyond it stay untouched.
 struct Window {
@@ -644,7 +680,7 @@ fn prefix_value(src: &[u16], from: usize, head: usize, quality: u16, bias: u16) 
     if head == 0 {
         0
     } else if from == 0 {
-        std::cmp::max(src[0], bias).saturating_add(quality)
+        ((Capped(src[0]) + Capped(bias)) * Capped(quality)).0
     } else {
         u16::MAX
     }
@@ -655,18 +691,21 @@ fn combine(blocks: &mut [[u16; 8]], parts: &[[u16; 8]], skip: usize, quality: u1
     let start = std::cmp::min(skip, parts.len());
     let parts = &parts[start..parts.len()];
     let count = std::cmp::min(blocks.len(), parts.len());
-    let q = Lanes::splat(quality);
+    let q = Capped(Lanes::splat(quality));
     let mut k = 0;
     while k < count {
-        blocks[k] = Lanes::new(blocks[k])
-            .max(Lanes::new(parts[k]).saturating_add(q))
-            .to_array();
+        let value = algebra::relax(
+            Capped(Lanes::new(blocks[k])),
+            Capped(Lanes::new(parts[k])),
+            q,
+        );
+        blocks[k] = value.0.to_array();
         k += 1;
     }
 }
 
 #[inline(always)]
-fn relax(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc, bias: u16) {
+fn relax_strip(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc, bias: u16) {
     use std::cmp::max;
     let gain = arc.gain;
     let quality = arc.quality;
@@ -705,7 +744,7 @@ fn relax(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc, bias:
     combine(blocks, parts, 0, quality);
     let mut i = 0;
     while i < tail.len() {
-        tail[i] = max(tail[i], rest[i].saturating_add(quality));
+        tail[i] = algebra::relax(Capped(tail[i]), Capped(rest[i]), Capped(quality)).0;
         i += 1;
     }
 }
@@ -732,7 +771,7 @@ fn fill_row(
         let row = strips[prev];
         let off = origins[prev] + usize::from(a.child) * row.width;
         let src = &past[off..off + row.width];
-        relax(dst, strips[t].lo, src, row.lo, a, bias);
+        relax_strip(dst, strips[t].lo, src, row.lo, a, bias);
         i += 1;
     }
 }

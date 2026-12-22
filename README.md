@@ -75,7 +75,8 @@ The current minimal supported Rust version (MSRV) is 1.92.0.
 ### Experimental Tropical solver
 
 The default build uses the existing best-first search. Enable `raphael-solver/tropical`
-at compile time to select the Tropical implementation of `MacroSolver::solve`.
+at compile time to use [`TropicalSolver`](raphael-solver/src/tropical/mod.rs)
+for `MacroSolver::solve`.
 Both the CLI and GUI use the selected implementation.
 
 ```sh
@@ -102,6 +103,14 @@ crafting state with no incumbent.
 If the first search requested a quality bound, the second reuses the
 [table built for this query](raphael-solver/src/tropical/query.rs). Failed
 lengths and search frontiers are discarded.
+
+Both searches use the same [max-plus update](raphael-solver/src/tropical/algebra.rs)
+in their bounds. In `best + child * edge`, multiplication adds the edge's
+value to the child's score and addition keeps the better alternative.
+[Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
+and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/bound.rs)
+prices elapsed ticks for progress and uses saturating addition for packed
+quality scores. Each search keeps its own vectorized loop.
 
 The Tropical build runs both searches independently of the stock solver.
 The CLI example above reaches 96 of 120 quality in four lines. Set

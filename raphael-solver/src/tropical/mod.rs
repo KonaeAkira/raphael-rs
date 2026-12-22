@@ -1,5 +1,6 @@
 //! Try full quality at successive fixed lengths, then resolve any remaining
 //! query with Contour's all-length search.
+mod algebra;
 mod contour;
 mod horizon;
 mod query;
