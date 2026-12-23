@@ -5,6 +5,110 @@ fn graph(s: SolverSettings, axis: Axis) -> Graph {
     Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
 }
 
+#[test]
+fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
+    assert!(PricePlan::new(30).is_none());
+    for (layers, prices, last) in [
+        (31, 1, 30),
+        (50, 1, 49),
+        (62, 2, 60),
+        (93, 3, 45),
+        (203, 6, 39),
+    ] {
+        let plan = PricePlan::new(layers).unwrap();
+        assert_eq!(plan.price_limit(30), prices);
+        assert_eq!(plan.extended_horizon(prices), last);
+        assert!(plan.price_limit(usize::from(last)) >= (prices - 1).max(1));
+    }
+}
+
+#[test]
+fn continue_after_every_initial_length_is_excluded() {
+    use Action::*;
+    let mut s = settings(&[BasicSynthesis, BasicTouch, ImmaculateMend]);
+    let sim = &mut s.simulator_settings;
+    sim.max_cp = 1000;
+    sim.max_durability = 100;
+    sim.base_progress = 100;
+    sim.max_quality = 50;
+    let stop = AtomicFlag::new();
+    for progress in [120, 3600] {
+        s.simulator_settings.max_progress = progress;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let bound = Bound::build(&query, Axis::Progress, &mut stats).unwrap();
+        if progress == 120 {
+            assert_eq!(bound.first_candidate_length, 2);
+        } else {
+            // Thirty Basic Syntheses leave no step for quality.
+            assert!(bound.first_candidate_length > DEFAULT_HORIZON);
+            assert!(bound.first_candidate_length <= bound.last_candidate_length);
+        }
+    }
+}
+
+#[test]
+fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let stop = AtomicFlag::new();
+    let mut stats = Statistics::default();
+    let price = |cp| Prices {
+        cp,
+        ..Prices::default()
+    };
+    let mut prices = PriceTables {
+        plan: PricePlan::new(203).unwrap(),
+        tables: (0..6)
+            .map(|cp| PriceTable::new(&g, 30, 31, price(cp), &mut stats).unwrap())
+            .collect(),
+    };
+    // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
+    for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
+        prices
+            .extend_to(&g, end, &stop, &mut stats, |_| true)
+            .unwrap();
+        assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
+        for table in &prices.tables {
+            assert_eq!(table.values.len(), (end + 1) * g.size());
+        }
+    }
+}
+
+#[test]
+fn block_growth_respects_each_price_allowance() {
+    for layers in [31, 46] {
+        for end in 0..layers {
+            let reserve = PriceTable::reservation_layers(end, layers);
+            assert!((end + 1..=layers).contains(&reserve));
+        }
+        assert_eq!(PriceTable::reservation_layers(layers, layers), layers + 1);
+    }
+    // All the tables together stay within the plan at every length.
+    for layers in 31..=800 {
+        let plan = PricePlan::new(layers).unwrap();
+        for end in 0..=usize::from(plan.extended_horizon(plan.price_limit(30))) {
+            let most = plan.layers_per_price(end);
+            let reserve = PriceTable::reservation_layers(end, most);
+            assert!(plan.price_limit(end) * reserve <= layers, "{layers} {end}");
+        }
+    }
+}
+
+#[test]
+fn extending_a_price_rechecks_the_unreachable_sentinel() {
+    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress);
+    let mut stats = Statistics::default();
+    let price = Prices {
+        tick: 9_000_000,
+        ..Prices::default()
+    };
+    let mut table = PriceTable::new(&g, 30, 31, price, &mut stats).unwrap();
+    let stop = AtomicFlag::new();
+    table.extend(&g, 37, 38, &stop, &mut stats).unwrap();
+    assert!(table.extend(&g, 38, 39, &stop, &mut stats).is_none());
+    assert_eq!(table.values.len(), 38 * g.size());
+}
+
 fn scalar_check(table: &PriceTable, g: &Graph) {
     for index in 0..table.values.len() {
         let k = index / g.size();
@@ -96,11 +200,11 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = PriceTable::new(&g, 6, x, &mut stats).unwrap();
+        let mut delayed = PriceTable::new(&g, 6, 7, x, &mut stats).unwrap();
         for k in [1, 1, 4, 2, 6] {
             let used = (delayed.values.len() / g.size()).max(k + 1);
             delayed
-                .extend(&g, k, &AtomicFlag::new(), &mut stats)
+                .extend(&g, k, 7, &AtomicFlag::new(), &mut stats)
                 .unwrap();
             assert_eq!(delayed.values, table.values[..used * g.size()]);
             assert_eq!(stats.bound_values, used * g.size());

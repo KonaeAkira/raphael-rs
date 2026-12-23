@@ -5,7 +5,7 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{MAX_HORIZON, Query, Statistics};
+use super::{DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::algebra::{self, Binomial, MaxPlus, Monomial};
 use crate::{AtomicFlag, SolverSettings};
@@ -34,7 +34,7 @@ impl Axis {
     // For larger demands, take the smaller normalized axis as columns.
     pub(super) fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
-            > 9 * u32::from(MAX_HORIZON) * u32::from(sim.base_progress)
+            > 9 * u32::from(DEFAULT_HORIZON) * u32::from(sim.base_progress)
             && u32::from(sim.max_quality) * u32::from(sim.base_progress)
                 < u32::from(sim.max_progress) * u32::from(sim.base_quality)
         {
@@ -408,14 +408,119 @@ impl PriceDomain {
         best
     }
 }
+#[derive(Clone, Copy)]
+struct PricePlan {
+    layers: usize,
+}
+
+impl PricePlan {
+    fn new(layers: usize) -> Option<Self> {
+        // Every price includes the zero-length layer.
+        (layers > usize::from(DEFAULT_HORIZON)).then_some(Self { layers })
+    }
+
+    fn for_graph(g: &Graph) -> Option<Self> {
+        let bytes = g
+            .rows
+            .checked_mul(g.edges.len())?
+            .checked_mul(size_of::<MaxPlus<i32>>())?;
+        Self::new(MAXIMUM_TABLE_BYTES / bytes)
+    }
+
+    // The number of prices whose tables all fit when they reach length `end`.
+    fn price_limit(self, end: usize) -> usize {
+        MAXIMUM_PRICES.min(self.layers / (end.max(usize::from(DEFAULT_HORIZON)) + 1))
+    }
+
+    fn layers_per_price(self, end: usize) -> usize {
+        self.layers / self.price_limit(end)
+    }
+
+    // Keep every original price through the default horizon. Beyond it,
+    // trade at most one price for additional length layers.
+    fn extended_horizon(self, prices: usize) -> u8 {
+        let keep = prices.saturating_sub(1).max(1);
+        (self.layers / keep - 1).min(usize::from(MAX_HORIZON)) as u8
+    }
+}
+
+// The tables share the layers in `plan`. Tables are added, extended and
+// dropped only here, so that their reservations always fit in the plan.
+struct PriceTables {
+    plan: PricePlan,
+    tables: Vec<PriceTable>,
+}
+
+impl PriceTables {
+    fn full(&self, end: usize) -> bool {
+        self.tables.len() >= self.plan.price_limit(end)
+    }
+
+    fn add(
+        &mut self,
+        g: &Graph,
+        horizon: usize,
+        end: usize,
+        price: Prices,
+        stats: &mut Statistics,
+    ) -> Option<()> {
+        let most = self.plan.layers_per_price(end);
+        self.tables
+            .push(PriceTable::new(g, horizon, most, price, stats)?);
+        Some(())
+    }
+
+    // Extend the newest price first, for as long as `more` returns true.
+    // Drop a price only when tables of this length do not all fit, starting
+    // with the oldest. The first price is always zero, so its table ignores CP
+    // and durability and excludes the fewest states.
+    fn extend_to(
+        &mut self,
+        g: &Graph,
+        end: usize,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+        mut more: impl FnMut(&PriceTable) -> bool,
+    ) -> Option<()> {
+        let excess = self.tables.len().saturating_sub(self.plan.price_limit(end));
+        self.tables.drain(..excess);
+        let most = self.plan.layers_per_price(end);
+        for table in self.tables.iter_mut().rev() {
+            table.extend(g, end, most, stop, stats)?;
+            if !more(table) {
+                break;
+            }
+        }
+        Some(())
+    }
+}
+
 struct PriceTable {
     price: Prices,
     weights: Vec<Vec<MaxPlus<i32>>>,
     stride: usize,
+    radius: i32,
     values: Vec<MaxPlus<i32>>,
 }
 impl PriceTable {
-    fn new(g: &Graph, horizon: usize, price: Prices, stats: &mut Statistics) -> Option<Self> {
+    // Every walk has at most horizon edges. Even after adding
+    // positive rewards, an impossible cell stays below NEG / 2.
+    fn safe_length(radius: i32, horizon: usize) -> bool {
+        i64::from(radius) * (horizon as i64) < i64::from(-NEG) / 3
+    }
+
+    fn reservation_layers(end: usize, most: usize) -> usize {
+        // Round only within the planned allowance.
+        (end + 1).next_multiple_of(4).min(most).max(end + 1)
+    }
+
+    fn new(
+        g: &Graph,
+        horizon: usize,
+        most: usize,
+        price: Prices,
+        stats: &mut Statistics,
+    ) -> Option<Self> {
         let weights: Vec<Vec<_>> = g
             .edges
             .iter()
@@ -427,9 +532,7 @@ impl PriceTable {
             .map(|v| v.0.abs())
             .max()?
             .max(price.tick);
-        // Every walk has at most horizon edges. Even after adding
-        // positive rewards, an impossible cell stays below NEG / 2.
-        if i64::from(radius) * horizon as i64 >= i64::from(-NEG) / 3 {
+        if !Self::safe_length(radius, horizon) {
             return None;
         }
         // Reserve address space up front on native platforms, touching
@@ -439,7 +542,7 @@ impl PriceTable {
         let initial = if cfg!(target_family = "wasm") {
             1
         } else {
-            horizon + 1
+            most.min(horizon + 1)
         };
         let mut values = Vec::new();
         values
@@ -455,6 +558,7 @@ impl PriceTable {
             price,
             weights,
             stride,
+            radius,
             values,
         })
     }
@@ -462,8 +566,8 @@ impl PriceTable {
     #[cfg(test)]
     fn build(g: &Graph, horizon: usize, price: Prices, stop: &AtomicFlag) -> Option<Self> {
         let mut stats = Statistics::default();
-        let mut result = Self::new(g, horizon, price, &mut stats)?;
-        result.extend(g, horizon, stop, &mut stats)?;
+        let mut result = Self::new(g, horizon, horizon + 1, price, &mut stats)?;
+        result.extend(g, horizon, horizon + 1, stop, &mut stats)?;
         Some(result)
     }
 
@@ -471,6 +575,7 @@ impl PriceTable {
         &mut self,
         g: &Graph,
         end: usize,
+        most: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Option<()> {
@@ -480,11 +585,12 @@ impl PriceTable {
         if first > end {
             return Some(());
         }
+        if !Self::safe_length(self.radius, end) {
+            return None;
+        }
         let size = stride.checked_mul(end + 1)?;
         if self.values.capacity() < size {
-            let layers = (end + 1)
-                .next_multiple_of(4)
-                .min(usize::from(MAX_HORIZON) + 1);
+            let layers = Self::reservation_layers(end, most);
             let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
             self.values.try_reserve_exact(extra).ok()?;
         }
@@ -593,10 +699,11 @@ impl PriceTable {
 }
 pub(super) struct Bound {
     g: Graph,
-    tables: Vec<PriceTable>,
+    prices: PriceTables,
     progress: usize,
     quality: u16,
     pub(super) first_candidate_length: u8,
+    pub(super) last_candidate_length: u8,
 }
 
 impl Bound {
@@ -611,42 +718,47 @@ impl Bound {
         let progress = usize::from(sim.max_progress);
         let g = Graph::compile(settings, axis, stop)?;
         let (p, reward) = g.grid.project(progress, sim.max_quality);
-        let horizon = usize::from(MAX_HORIZON);
-        let cells = g
-            .rows
-            .checked_mul(g.edges.len())?
-            .checked_mul(horizon + 1)?;
-        let size = cells.checked_mul(size_of::<MaxPlus<i32>>())?;
-        let limit = MAXIMUM_PRICES.min(MAXIMUM_TABLE_BYTES / size);
+        let mut horizon = usize::from(DEFAULT_HORIZON);
+        let plan = PricePlan::for_graph(&g)?;
         let domain = PriceDomain::new(sim);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
         let target = reward * UNIT;
-        let mut tables = Vec::with_capacity(limit);
+        let mut prices = PriceTables {
+            plan,
+            tables: Vec::with_capacity(plan.price_limit(horizon)),
+        };
         let mut price = Prices::default();
         let mut current = 1;
-        for _ in 0..limit {
-            let Some(table) = PriceTable::new(&g, horizon, price, stats) else {
+        while !prices.full(current) {
+            if prices.add(&g, horizon, current, price, stats).is_none() {
                 break;
-            };
-            tables.push(table);
+            }
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
             let upper = loop {
                 let mut ceiling = i32::MAX;
-                for table in &mut tables {
-                    table.extend(&g, current, stop, stats)?;
+                // Later prices are usually tighter. Tables skipped here are
+                // extended once a length survives.
+                prices.extend_to(&g, current, stop, stats, |table| {
                     ceiling = ceiling.min(table.upper(root, current, p));
-                    if ceiling < target {
-                        break;
-                    }
-                }
+                    ceiling >= target
+                })?;
                 if ceiling >= target {
                     break ceiling;
                 }
                 current += 1;
                 if current > horizon {
-                    return None;
+                    // Search cannot extend an envelope that never admitted a
+                    // length. Keep the exclusions and continue at the next one.
+                    if horizon != usize::from(DEFAULT_HORIZON) {
+                        return None;
+                    }
+                    let limit = plan.price_limit(horizon);
+                    horizon = usize::from(plan.extended_horizon(limit));
+                    if current > horizon {
+                        return None;
+                    }
                 }
             };
             // Preserve price order, including ties between supporting cuts.
@@ -657,7 +769,7 @@ impl Bound {
                     cuts.push(cut);
                 }
             };
-            for table in &tables {
+            for table in &prices.tables {
                 if let Some(term) = table.witness(&g, root, current, p) {
                     if root.effects.trained_perfection_available() {
                         for choice in term * optional_perfection() {
@@ -678,20 +790,27 @@ impl Bound {
             let Some(next) = next else {
                 break;
             };
-            if tables.iter().any(|table| table.price == next) {
+            if prices.tables.iter().any(|table| table.price == next) {
                 break;
             }
             price = next;
         }
-        if tables.is_empty() || stop.is_set() {
+        if prices.tables.is_empty() || stop.is_set() {
             return None;
         }
+        // Spend at most one price across construction and search together.
+        let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
+            plan.extended_horizon(prices.tables.len())
+        } else {
+            horizon as u8
+        };
         Some(Self {
             g,
-            tables,
+            prices,
             progress,
             quality,
             first_candidate_length: current as u8,
+            last_candidate_length,
         })
     }
 
@@ -703,10 +822,8 @@ impl Bound {
     ) -> Option<()> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
-        for table in &mut self.tables {
-            table.extend(&self.g, usize::from(horizon - 1), stop, stats)?;
-        }
-        Some(())
+        self.prices
+            .extend_to(&self.g, usize::from(horizon - 1), stop, stats, |_| true)
     }
 
     #[inline]
@@ -731,7 +848,8 @@ impl Bound {
             .project(p, self.quality.saturating_sub(state.quality));
         let pos = id * g.rows + demand;
         let target = reward * UNIT;
-        self.tables
+        self.prices
+            .tables
             .iter()
             .rev()
             .all(|table| table.upper(state, k, pos) >= target)

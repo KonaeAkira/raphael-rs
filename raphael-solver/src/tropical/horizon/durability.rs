@@ -214,8 +214,8 @@ impl Table {
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let n = rows.len();
-        let mut values = vec![i32x4::splat(0); (usize::from(MAX_HORIZON) + 1) * n];
-        for k in 1..=usize::from(MAX_HORIZON) {
+        let mut values = vec![i32x4::splat(0); (usize::from(DEFAULT_HORIZON) + 1) * n];
+        for k in 1..=usize::from(DEFAULT_HORIZON) {
             if stop.is_set() {
                 return None;
             }
@@ -247,6 +247,9 @@ impl Table {
     }
 
     fn upper(&self, s: SimulationState, k: u8) -> [i32; 4] {
+        if k > DEFAULT_HORIZON {
+            return [i32::MAX; 4];
+        }
         let Some(&i) = self.index.get(&key(s)) else {
             return [i32::MAX; 4];
         };
