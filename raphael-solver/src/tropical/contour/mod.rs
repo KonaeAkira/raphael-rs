@@ -507,7 +507,7 @@ mod stellar {
                 let query = Query::new(settings, &stop, &|_| {}).unwrap();
                 let table = bound::Bound::build(&query, &mut stats).unwrap();
                 let value = exact(&settings, SimulationState::new(sim), &table);
-                for scale in [policy::RAPID, 2 * policy::RAPID] {
+                for &scale in &policy::WIDTHS[1..] {
                     let coarse = bound::Bound::coarse(&query, scale, &mut stats).unwrap();
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), &coarse));
                 }

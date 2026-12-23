@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn a_faster_cycle_can_still_certify_a_progress_band() {
+    let rows: Vec<_> = (0..5)
+        .map(|i| {
+            let (gain, delay) = if i == 0 { (0, 5) } else { (9, 10) };
+            Row {
+                original: NodeId(i),
+                limit: 419,
+                arcs: vec![Arc {
+                    child: RowId(((i + 1) % 5) as u32),
+                    start: delay,
+                    gain,
+                    delay,
+                    quality: 0,
+                }],
+            }
+        })
+        .collect();
+    let bound = ProgressBound::certify(&rows, 2, &AtomicFlag::new()).unwrap();
+    assert!(bound.rate * 45 >= 8 * 36);
+    // At tick zero even rate 9 appears tight. At 108 it needs all 120 lanes.
+    assert!(bound.band(419, 108, 112).width < 120);
+}
+
+#[test]
+fn cancellation_abandons_strip_construction() {
+    let stop = AtomicFlag::new();
+    stop.set();
+    assert!(strips(&[], 419, 112, 2, &stop).is_err());
+}
+
+#[test]
 fn progress_price_must_cover_a_cycle_before_dropping_columns() {
     let rows = [Row {
         original: NodeId(0),
@@ -130,7 +161,7 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     let sim = crate::tropical::tests::settings(&[]).simulator_settings;
     let grid = Grid {
         cp_step: 1,
-        progress_scale: policy::REGULAR,
+        progress_scale: policy::WIDTHS[0],
     };
     let schedule = BudgetSchedule {
         budget: Budget::new(&sim, grid),
@@ -179,6 +210,200 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
                     dst, expected,
                     "low={low}, from={from}, gain={gain}, quality={quality}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_block_stores_the_maximum_of_its_layers() {
+    let stop = AtomicFlag::new();
+    let mut settings = crate::tropical::tests::settings(&[]);
+    let sim = &mut settings.simulator_settings;
+    sim.max_cp = 120;
+    sim.max_durability = 40;
+    sim.max_progress = 5000;
+    sim.max_quality = 6000;
+    sim.base_progress = 250;
+    sim.base_quality = 250;
+    sim.job_level = 100;
+    sim.allowed_actions = ActionMask::regular();
+    let graph = Graph::compile(settings, &stop, Specialists::Exact)
+        .unwrap()
+        .unwrap();
+    let grid = Grid {
+        cp_step: 1,
+        progress_scale: policy::WIDTHS[0],
+    };
+    let (exact, layers) = graph.try_grid(grid, 1, &stop).unwrap();
+    let origins = &exact.layout.blocks.origins;
+    for size in [2, 3, 6] {
+        let (table, values) = graph.try_grid(grid, size, &stop).unwrap();
+        let blocks = &table.layout.blocks;
+        let mut expected = vec![0; values.len()];
+        for (t, strip) in exact.strips.iter().enumerate() {
+            let b = blocks.index(t);
+            let block = blocks.strips[b];
+            for (i, &value) in layers[origins[t]..origins[t + 1]].iter().enumerate() {
+                let demand = strip.lo + i % strip.width;
+                let slot = blocks.origins[b] + i / strip.width * block.width + demand - block.lo;
+                expected[slot] = value.max(expected[slot]);
+            }
+        }
+        assert!(values == expected, "{size} layers");
+        // Read every cell, and one past each end of its strip.
+        let mut outside = 0;
+        for (t, strip) in exact.strips.iter().enumerate() {
+            let block = blocks.strips[blocks.index(t)];
+            outside += usize::from(block.lo < strip.lo);
+            for row in 0..exact.layout.live[t] {
+                for demand in strip.lo.saturating_sub(1)..=strip.lo + strip.width {
+                    let cell = || Lookup {
+                        row: RowId(row as u32),
+                        demand,
+                        earned: 0,
+                    };
+                    let value = exact.read(&layers, t, cell());
+                    assert!(
+                        table.read(&values, t, cell()) >= value,
+                        "{size} {t} {row} {demand}"
+                    );
+                }
+            }
+        }
+        assert!(outside > 0);
+    }
+}
+
+mod priced_examples {
+    use super::*;
+
+    #[test]
+    fn price_specialists_only_when_the_exact_table_does_not_fit() {
+        let stop = AtomicFlag::new();
+        let mut settings = crate::tropical::tests::settings(&[]);
+        let sim = &mut settings.simulator_settings;
+        sim.max_cp = 600;
+        sim.max_quality = 20000;
+        sim.base_progress = 250;
+        sim.base_quality = 250;
+        sim.allowed_actions = ActionMask::regular().add(Action::HeartAndSoul);
+        let priced = Specialists::priced(sim).unwrap();
+        sim.stellar_steady_hand_charges = 3;
+        for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
+            settings.simulator_settings.max_progress = max_progress;
+            let bound = Bound::construct(settings, &stop, &mut Statistics::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(bound.graph.specialists, expected);
+            assert!(bound.schedule.layout.blocks.layers > 1);
+        }
+    }
+
+    fn best_quality(
+        sim: &crate::SolverSettings,
+        state: SimulationState,
+        best: &mut FxHashMap<SimulationState, Option<u16>>,
+    ) -> Option<u16> {
+        if let Some(&known) = best.get(&state) {
+            return known;
+        }
+        let settings = &sim.simulator_settings;
+        if state.is_final(settings) {
+            return (state.progress >= settings.max_progress)
+                .then_some(state.quality.min(settings.max_quality));
+        }
+        let answer = FULL_SEARCH_ACTIONS
+            .iter()
+            .filter_map(|&a| use_action_combo(sim, state, a).ok())
+            .filter_map(|child| best_quality(sim, child, best))
+            .max();
+        best.insert(state, answer);
+        answer
+    }
+
+    fn check_suffixes(settings: crate::SolverSettings) {
+        let sim = &settings.simulator_settings;
+        let mut best = FxHashMap::default();
+        assert!(best_quality(&settings, SimulationState::new(sim), &mut best).is_some());
+        let stop = AtomicFlag::new();
+        let priced = Specialists::priced(sim).unwrap();
+        for (cp_step, progress_scale) in [
+            (1, policy::WIDTHS[0]),
+            (2, policy::WIDTHS[1]),
+            (2, policy::WIDTHS[2]),
+        ] {
+            let grid = Grid {
+                cp_step,
+                progress_scale,
+            };
+            for layers in [1, 3, 6] {
+                let graph = Graph::compile(settings, &stop, priced).unwrap().unwrap();
+                let data = graph.try_grid(grid, layers, &stop).unwrap();
+                let table = graph.finish(data, &mut Statistics::default());
+                for (&s, &score) in &best {
+                    if let Some(q) = score {
+                        assert!(
+                            table.upper(s) >= i32::from(q),
+                            "{s:?} {sim:?} {progress_scale} {layers} {q}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn specialist_credit_preserves_legal_suffixes() {
+        use Action::*;
+        let mut settings = crate::tropical::tests::settings(&[
+            BasicSynthesis,
+            BasicTouch,
+            RapidSynthesis,
+            StellarSteadyHand,
+            HastyTouch,
+            DaringTouch,
+            Veneration,
+            Innovation,
+            Manipulation,
+            PrudentTouch,
+            ByregotsBlessing,
+        ]);
+        let sim = &mut settings.simulator_settings;
+        sim.base_quality = 101;
+        sim.max_quality = 2000;
+        let basic = sim.allowed_actions;
+        let with_heart = basic
+            .add(HeartAndSoul)
+            .add(IntensiveSynthesis)
+            .add(PreciseTouch)
+            .add(TricksOfTheTrade);
+
+        for backload_progress in [false, true] {
+            for allowed_actions in [
+                with_heart,
+                basic.add(QuickInnovation),
+                with_heart.add(QuickInnovation),
+            ] {
+                for (max_cp, max_durability, max_progress, base_progress) in
+                    [(18, 25, 505, 101), (32, 30, 611, 113)]
+                {
+                    for stellar_steady_hand_charges in [1, 2, 3, 4] {
+                        check_suffixes(crate::SolverSettings {
+                            simulator_settings: Settings {
+                                max_cp,
+                                max_durability,
+                                max_progress,
+                                base_progress,
+                                allowed_actions,
+                                stellar_steady_hand_charges,
+                                backload_progress,
+                                ..settings.simulator_settings
+                            },
+                            ..settings
+                        });
+                    }
+                }
             }
         }
     }

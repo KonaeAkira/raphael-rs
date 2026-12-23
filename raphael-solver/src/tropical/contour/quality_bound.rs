@@ -1,5 +1,6 @@
 //! A pooled table and the quality target used for its construction.
 use super::{Query, SimulationState, Statistics, bound};
+use crate::SolverException;
 use crate::utils::ScopedTimer;
 
 pub(in crate::tropical) struct PooledQualityBound {
@@ -37,7 +38,10 @@ impl Ceiling {
 }
 
 impl PooledQualityBound {
-    pub(in crate::tropical) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
+    pub(in crate::tropical) fn build(
+        query: &Query<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         Self::construct(query.settings(), query.stop(), stats)
     }
@@ -46,18 +50,24 @@ impl PooledQualityBound {
         settings: crate::SolverSettings,
         stop: &crate::AtomicFlag,
         stats: &mut Statistics,
-    ) -> Self {
+    ) -> Result<Self, SolverException> {
         let sim = settings.simulator_settings;
-        let table = bound::Bound::construct(settings, stop, stats);
+        let table = match bound::Bound::construct(settings, stop, stats)? {
+            Ok(bound) => Some(bound),
+            Err(reason) => {
+                log::warn!("Searching without a pooled bound: {reason:?}");
+                None
+            }
+        };
         let target = sim.max_quality;
         let root = match &table {
             Some(bound) => bound.upper(SimulationState::new(&sim)),
             None => i32::from(target),
         };
-        Self {
+        Ok(Self {
             ceiling: Ceiling::from_root(target, root),
             table,
-        }
+        })
     }
 
     #[cfg(test)]

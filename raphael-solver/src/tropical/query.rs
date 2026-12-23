@@ -67,9 +67,13 @@ impl<'a> Query<'a> {
         &self,
         stats: &mut Statistics,
     ) -> Result<&PooledQualityBound, SolverException> {
-        let quality_bound = self
-            .quality_bound
-            .get_or_init(|| PooledQualityBound::build(self, stats));
+        let quality_bound = match self.quality_bound.get() {
+            Some(quality_bound) => quality_bound,
+            None => {
+                let built = PooledQualityBound::build(self, stats)?;
+                self.quality_bound.get_or_init(|| built)
+            }
+        };
         if self.stop.is_set() {
             return Err(SolverException::Interrupted);
         }
