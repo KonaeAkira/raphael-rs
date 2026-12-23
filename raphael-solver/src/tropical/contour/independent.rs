@@ -1,0 +1,184 @@
+//! The oracle has no search combos, bounds, proposals, dominance or interval state.
+use super::*;
+use crate::tropical::horizon::{HorizonSolver, Outcome};
+use strum::IntoEnumIterator;
+
+fn enumerate(sim: &Settings, x: SimulationState, lines: u16, wait: u16) -> Option<Rank> {
+    if x.is_final(sim) {
+        return (x.progress >= sim.max_progress).then_some((
+            x.quality.min(sim.max_quality),
+            Reverse(lines),
+            Reverse(wait),
+            x.quality,
+        ));
+    }
+    Action::iter()
+        .filter_map(|a| {
+            let y = x.use_action(a, Condition::Normal, sim).ok()?;
+            enumerate(sim, y, lines + 1, wait + u16::from(a.time_cost()))
+        })
+        .max()
+}
+
+fn score(sim: &Settings, actions: &[Action]) -> Rank {
+    let x = SimulationState::from_macro(sim, actions).unwrap();
+    assert!(x.progress >= sim.max_progress);
+    (
+        x.quality.min(sim.max_quality),
+        Reverse(actions.len().try_into().unwrap()),
+        Reverse(actions.iter().map(|a| u16::from(a.time_cost())).sum()),
+        x.quality,
+    )
+}
+
+fn compare(sim: Settings) {
+    let optimum = enumerate(&sim, SimulationState::new(&sim), 0, 0);
+    let full = optimum.filter(|s| s.0 == sim.max_quality);
+    let stop = AtomicFlag::new();
+    let mut settings = SolverSettings {
+        simulator_settings: sim,
+        allow_non_max_quality_solutions: true,
+    };
+    let mut stats = Statistics::default();
+    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let answer = HorizonSolver::solve(&query, &mut stats);
+    let fixed = match answer {
+        Ok(Outcome::Solved(winner)) => {
+            let replayed = score(&sim, &winner.actions);
+            assert_eq!(replayed, winner.score.rank(sim.max_quality));
+            Some(replayed)
+        }
+        Ok(Outcome::Handoff) => None,
+        Err(SolverException::NoSolution) => {
+            assert_eq!(optimum, None, "incorrect progress exclusion for {sim:?}");
+            None
+        }
+        Err(e) => panic!("{e:?}"),
+    };
+    assert_eq!(fixed, full, "fixed length {sim:?}");
+    for allow in [false, true] {
+        settings.allow_non_max_quality_solutions = allow;
+        let expected = if allow { optimum } else { full };
+        for use_table in [false, true] {
+            let query = Query::new(settings, &stop, &|_| {}).unwrap();
+            let query = if use_table {
+                assert!(query.quality_bound(&mut stats).unwrap().has_table());
+                query
+            } else {
+                query.without_table()
+            };
+            let best = ContourSolver::new(&query, &mut stats)
+                .unwrap()
+                .exhaustive(None)
+                .finish(&mut stats)
+                .unwrap();
+            let answer = best.map(|w| {
+                let replayed = score(&sim, &w.actions);
+                assert_eq!(replayed, w.score.rank(sim.max_quality));
+                replayed
+            });
+            assert_eq!(
+                answer, expected,
+                "all lengths {settings:?}, grid={}",
+                use_table
+            );
+        }
+    }
+}
+
+#[test]
+fn both_passes_match_the_simulator_without_a_proposal() {
+    // At level 13 the only repair is Master's Mend. Even unrestricted
+    // enumeration of all legal actions is small at these CP budgets.
+    for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
+        for (p, q) in [(1, 1), (100, 100), (101, 1), (150, 250), (201, 1)] {
+            for backload in [false, true] {
+                compare(Settings {
+                    job_level: 13,
+                    max_cp: cp,
+                    max_durability: d,
+                    max_progress: p,
+                    max_quality: q,
+                    base_progress: 100,
+                    base_quality: 100,
+                    allowed_actions: ActionMask::regular(),
+                    backload_progress: backload,
+                    adversarial: false,
+                    stellar_steady_hand_charges: 0,
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn opener_and_four_charges_retain_their_raw_scores() {
+    use Action::*;
+    let mut sim = Settings {
+        job_level: 100,
+        max_cp: 250,
+        max_durability: 20,
+        max_progress: 2000,
+        max_quality: 65534,
+        base_progress: 2000,
+        base_quality: 2000,
+        allowed_actions: ActionMask::none()
+            .add(BasicSynthesis)
+            .add(TrainedEye)
+            .add(QuickInnovation)
+            .add(HeartAndSoul)
+            .add(TricksOfTheTrade),
+        backload_progress: false,
+        adversarial: false,
+        stellar_steady_hand_charges: 0,
+    };
+    for cp in [229, 230, 249, 250] {
+        sim.max_cp = cp;
+        compare(sim);
+    }
+    sim.allowed_actions = ActionMask::none()
+        .add(BasicSynthesis)
+        .add(StellarSteadyHand)
+        .add(RapidSynthesis)
+        .add(HastyTouch)
+        .add(DaringTouch);
+    sim.max_cp = 0;
+    sim.stellar_steady_hand_charges = 4;
+    sim.max_progress = 10_000;
+    sim.max_quality = 2000;
+    compare(sim);
+    sim.max_quality += 1;
+    compare(sim);
+}
+
+#[test]
+fn no_table_still_decides_the_threshold_and_allows_interruption() {
+    let mut s = SolverSettings {
+        simulator_settings: Settings {
+            max_cp: 18,
+            max_durability: 10,
+            max_progress: 100,
+            max_quality: 100,
+            base_progress: 100,
+            base_quality: 100,
+            job_level: 7,
+            allowed_actions: ActionMask::regular(),
+            adversarial: false,
+            backload_progress: false,
+            stellar_steady_hand_charges: 0,
+        },
+        allow_non_max_quality_solutions: true,
+    };
+    let stop = AtomicFlag::new();
+    let mut stats = Statistics::default();
+    let run = |s, st: &mut Statistics| {
+        let query = Query::new(s, &stop, &|_| {})?.without_table();
+        query.replay(ContourSolver::solve(&query, st)?)
+    };
+    assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
+    s.allow_non_max_quality_solutions = false;
+    assert_eq!(run(s, &mut stats), Err(SolverException::NoSolution));
+    stop.set();
+    assert_eq!(run(s, &mut stats), Err(SolverException::Interrupted));
+    assert_eq!(stats.bound_values, 0);
+}

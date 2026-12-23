@@ -9,6 +9,9 @@ use step_lower_bound_solver::StepLbSolver;
 mod macro_solver;
 pub use macro_solver::MacroSolver;
 
+mod tropical;
+pub use tropical::TropicalSolver;
+
 mod utils;
 pub use utils::AtomicFlag;
 
@@ -30,6 +33,8 @@ pub enum SolverException {
     /// On 64-bit platforms, the index is a 56-bit integer, so this error is realistically
     /// never raised on 64-bit platforms.
     SearchQueueCapacityExceeded,
+    /// The selected solver does not support these settings. The message names the setting.
+    UnsupportedSettings(String),
     InternalError(String),
 }
 
@@ -39,7 +44,9 @@ impl std::fmt::Debug for SolverException {
             Self::NoSolution => write!(f, "NoSolution"),
             Self::Interrupted => write!(f, "Interrupted"),
             Self::SearchQueueCapacityExceeded => write!(f, "SearchQueueCapacityExceeded"),
-            Self::InternalError(message) => f.write_str(message),
+            Self::UnsupportedSettings(message) | Self::InternalError(message) => {
+                f.write_str(message)
+            }
         }
     }
 }

@@ -4,7 +4,13 @@ use raphael_data::{
     CrafterStats, CustomRecipeOverrides, MEALS, POTIONS, RECIPES, get_game_settings,
 };
 use raphael_sim::SimulationState;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverSettings};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings, TropicalSolver};
+
+#[derive(Copy, Clone, clap::ValueEnum, Debug)]
+pub enum Solver {
+    Stock,
+    Tropical,
+}
 
 #[derive(Args, Debug)]
 pub struct SolveArgs {
@@ -92,6 +98,10 @@ pub struct SolveArgs {
     #[arg(long, default_value_t = false)]
     pub backload_progress: bool,
 
+    /// Search algorithm to use. Tropical is experimental and does not support adversarial mode
+    #[arg(long, value_enum, default_value_t = Solver::Stock)]
+    pub solver: Solver,
+
     /// Maximum number of threads available to the solver
     #[arg(long)]
     pub threads: Option<usize>,
@@ -159,7 +169,7 @@ fn map_and_clamp_hq_ingredients(recipe: &raphael_data::Recipe, hq_ingredients: [
     modified_hq_ingredients
 }
 
-pub fn execute(args: &SolveArgs) {
+pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
     if args.recipe_id.is_none() && args.item_id.is_none() && args.custom_recipe.is_empty() {
         error!(
             "One of the arguments '--recipe-id', '--item-id', or '--custom-recipe' must be provided"
@@ -348,19 +358,31 @@ pub fn execute(args: &SolveArgs) {
         allow_non_max_quality_solutions: true,
     };
 
-    let mut solver = MacroSolver::new(
-        solver_settings,
-        Box::new(|_| {}),
-        Box::new(|_| {}),
-        AtomicFlag::new(),
-    );
-    let actions = solver.solve().expect("Failed to solve");
+    let actions = match args.solver {
+        Solver::Stock => MacroSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        )
+        .solve()?,
+        Solver::Tropical => TropicalSolver::new(
+            solver_settings,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            AtomicFlag::new(),
+        )
+        .solve()?,
+    };
 
     let final_state = SimulationState::from_macro(&settings, &actions).unwrap();
     let state_quality = final_state.quality;
     let final_quality = state_quality.saturating_add(initial_quality);
     let steps = actions.len();
-    let duration: u8 = actions.iter().map(|action| action.time_cost()).sum();
+    let duration: u16 = actions
+        .iter()
+        .map(|action| u16::from(action.time_cost()))
+        .sum();
     let action_ids: Vec<u32> = actions.iter().map(|f| f.action_id()).collect();
 
     if args.output_variables.is_empty() {
@@ -416,4 +438,5 @@ pub fn execute(args: &SolveArgs) {
             output_string.trim_end_matches(&args.output_field_separator)
         );
     }
+    Ok(())
 }

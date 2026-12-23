@@ -10,7 +10,7 @@ use raphael_solver::SolverException;
 
 use crate::{
     config::RecipeConfiguration,
-    context::{AppContext, SolverConfig},
+    context::{AppContext, Solver, SolverConfig},
     platform,
     saved_rotations::Rotation,
     thread_pool,
@@ -213,7 +213,12 @@ pub async fn solve(mut app_context: Signal<AppContext>, mut solve_state: Signal<
     }
 
     let events = Arc::new(Mutex::new(VecDeque::new()));
-    spawn_solver(solver_settings, events.clone(), interrupt);
+    spawn_solver(
+        solver_config.solver,
+        solver_settings,
+        events.clone(),
+        interrupt,
+    );
 
     // The solver runs on the thread pool. Poll its events from the UI thread.
     loop {
@@ -278,6 +283,7 @@ pub async fn solve(mut app_context: Signal<AppContext>, mut solve_state: Signal<
 }
 
 fn spawn_solver(
+    solver: Solver,
     solver_settings: raphael_solver::SolverSettings,
     events: Arc<Mutex<VecDeque<SolverEvent>>>,
     interrupt: raphael_solver::AtomicFlag,
@@ -298,14 +304,23 @@ fn spawn_solver(
         }
     };
     rayon::spawn(move || {
-        log::debug!("Spawning solver: {solver_settings:?}");
-        let mut macro_solver = raphael_solver::MacroSolver::new(
-            solver_settings,
-            Box::new(solution_callback),
-            Box::new(progress_callback),
-            interrupt,
-        );
-        let result = macro_solver.solve();
+        log::debug!("Spawning {solver:?} solver: {solver_settings:?}");
+        let result = match solver {
+            Solver::Stock => raphael_solver::MacroSolver::new(
+                solver_settings,
+                Box::new(solution_callback),
+                Box::new(progress_callback),
+                interrupt,
+            )
+            .solve(),
+            Solver::Tropical => raphael_solver::TropicalSolver::new(
+                solver_settings,
+                Box::new(solution_callback),
+                Box::new(progress_callback),
+                interrupt,
+            )
+            .solve(),
+        };
         let mut events = events.lock().unwrap();
         match result {
             Ok(actions) => {

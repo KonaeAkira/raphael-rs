@@ -1419,3 +1419,8 @@ en = '''⚠ Stellar Steady Hand substantially increases solve time and memory us
 ko = '''⚠ 우주 안정된 솜씨는 계산시간과 메모리 사용량이 대폭 늘어납니다.'''
 version = "0.1.1"
 appearances = ["raphael-gui/src/ui/config_panel.rs:283:33"]
+
+["TNAgVgJNk0dYAs4zGqsTcA=="]
+en = '''Unsupported Settings'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:273:32"]

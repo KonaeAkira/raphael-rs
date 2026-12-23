@@ -269,6 +269,12 @@ fn SolverDialogs() -> Element {
                         }
                     },
                 ),
+                SolverException::UnsupportedSettings(message) => (
+                    t!(locale, "Unsupported Settings"),
+                    rsx! {
+                        p { "{message}" }
+                    },
+                ),
                 SolverException::InternalError(message) => (
                     t!(locale, "Internal Solver Error"),
                     rsx! {

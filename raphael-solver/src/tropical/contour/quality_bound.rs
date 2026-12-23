@@ -1,0 +1,100 @@
+//! A pooled table and the quality target used for its construction.
+use super::{Query, SimulationState, Statistics, bound};
+use crate::utils::ScopedTimer;
+
+pub(in crate::tropical) struct PooledQualityBound {
+    ceiling: Ceiling,
+    table: Option<bound::Bound>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Ceiling {
+    target: u16,
+    upper: u16,
+}
+
+impl Ceiling {
+    fn from_root(target: u16, bound: i32) -> Self {
+        let upper = if bound < 0 {
+            0
+        } else if bound >= i32::from(target) {
+            target
+        } else {
+            bound as u16
+        };
+        Self { target, upper }
+    }
+
+    pub(super) fn upper(self) -> u16 {
+        self.upper
+    }
+
+    // Only an upper bound below the cap guarantees that additional quality
+    // will survive saturation. User permission to finish below the cap cannot.
+    pub(super) fn below_cap(self) -> bool {
+        self.upper < self.target
+    }
+}
+
+impl PooledQualityBound {
+    pub(in crate::tropical) fn build(query: &Query<'_>, stats: &mut Statistics) -> Self {
+        let _timer = ScopedTimer::new("Tropical / Pooled Bound");
+        Self::construct(query.settings(), query.stop(), stats)
+    }
+
+    fn construct(
+        settings: crate::SolverSettings,
+        stop: &crate::AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Self {
+        let sim = settings.simulator_settings;
+        let table = bound::Bound::construct(settings, stop, stats);
+        let target = sim.max_quality;
+        let root = match &table {
+            Some(bound) => bound.upper(SimulationState::new(&sim)),
+            None => i32::from(target),
+        };
+        Self {
+            ceiling: Ceiling::from_root(target, root),
+            table,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::tropical) fn unavailable(target: u16) -> Self {
+        Self {
+            ceiling: Ceiling::from_root(target, i32::from(target)),
+            table: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn table(&self) -> &bound::Bound {
+        self.table.as_ref().expect("test requires a pooled table")
+    }
+
+    pub(super) fn has_table(&self) -> bool {
+        self.table.is_some()
+    }
+
+    pub(super) fn ceiling(&self) -> Ceiling {
+        self.ceiling
+    }
+
+    #[inline]
+    pub(super) fn upper(&self, state: SimulationState) -> i32 {
+        match &self.table {
+            Some(bound) => bound.upper(state),
+            None => i32::from(self.ceiling.target),
+        }
+    }
+
+    pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
+        !self.ceiling().below_cap()
+    }
+
+    #[inline]
+    pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
+        self.upper(state) >= i32::from(self.ceiling.target)
+    }
+}
