@@ -1424,3 +1424,13 @@ appearances = ["raphael-gui/src/ui/config_panel.rs:283:33"]
 en = '''Unsupported Settings'''
 version = "0.1.1"
 appearances = ["raphael-gui/src/ui/dialogs.rs:273:32"]
+
+["0ORq/wIHA1DpaIRegzbe4w=="]
+en = '''Out of Memory'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:277:32"]
+
+["ZOM6DyjbhELsAZsWzmQM0w=="]
+en = '''The search needs more memory than is available.'''
+version = "0.1.1"
+appearances = ["raphael-gui/src/ui/dialogs.rs:279:41"]

@@ -185,12 +185,9 @@ fn only_a_proposal_may_truncate_a_layer() {
     ] {
         // Distinct progress prevents dominance. Every action exhausts durability,
         // so the expansion count measures exactly this single layer.
-        let mut state = QualityInterval::root(0).begin(
-            query.settings(),
-            solver.quality_bound.ceiling(),
-            None,
-            None,
-        );
+        let mut state = QualityInterval::root(0)
+            .begin(query.settings(), solver.quality_bound.ceiling(), None, None)
+            .unwrap();
         for progress in 1..=policy::PROPOSAL {
             let start = SimulationState {
                 progress: progress.try_into().unwrap(),
@@ -198,10 +195,10 @@ fn only_a_proposal_may_truncate_a_layer() {
             };
             let upper = settings.max_quality();
             let root = Label::new(start, 0, ActionCombo::None, ROOT, upper);
-            state.frontier.pending.seed(root);
+            state.frontier.pending.seed(root).unwrap();
         }
         let mut stats = Statistics::default();
-        let (_, status) = state.exhaust(
+        let result = state.exhaust(
             depth::Schedule {
                 solver: &solver,
                 mode,
@@ -209,7 +206,7 @@ fn only_a_proposal_may_truncate_a_layer() {
             },
             &mut stats,
         );
-        assert!(matches!(status, Status::Complete));
+        assert!(result.is_ok());
         assert_eq!(stats.expanded_labels, expected);
     }
 }

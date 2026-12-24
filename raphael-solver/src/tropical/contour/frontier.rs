@@ -1,6 +1,12 @@
 //! Destination of one layer's expansion. A buffer records first crossings
 //! for each lower interval. If a band is dropped, its interval restarts at the root.
-use std::{collections::VecDeque, num::NonZeroU16};
+use std::{
+    collections::{TryReserveError, VecDeque},
+    num::NonZeroU16,
+    ops::ControlFlow::{self, Break, Continue},
+};
+
+use crate::SolverException;
 
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
@@ -51,14 +57,15 @@ impl LowerBands {
         })
     }
 
-    fn save(&mut self, lines: u16, child: Label) {
+    fn save(&mut self, lines: u16, child: Label) -> Result<(), TryReserveError> {
         debug_assert!(child.upper < self.top);
         let band = (self.top - 1 - child.upper) / self.plan.span;
         // A block can hold children of a band that was dropped after its cut was taken.
         if let Some(labels) = self.bands.get_mut(usize::from(band)) {
-            labels.save(lines, child);
+            labels.save(lines, child)?;
             self.saved += 1;
         }
+        Ok(())
     }
 
     /// Drop the lowest bands until the saved and the `live` labels fit in the limit.
@@ -77,14 +84,20 @@ impl LowerBands {
 
     /// Remove the sources that an expanded label dominates. Remember the rest if a lower
     /// band can still use them and they fit in the limit.
-    fn admit(&mut self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
+    fn admit(
+        &mut self,
+        lines: u16,
+        sources: &mut SortedLabels,
+        ceiling: Ceiling,
+    ) -> Result<(), TryReserveError> {
         self.expanded.remove_dominated(lines, sources, ceiling);
         if self.bands.is_empty() {
             // The next interval restarts at the root with a new history.
             self.expanded.free(lines);
         } else if self.expanded.count() + sources.len() <= self.plan.limit {
-            self.expanded.add(lines, sources);
+            self.expanded.add(lines, sources)?;
         }
+        Ok(())
     }
 
     /// Take the labels of the highest band. The rest covers the bands below it.
@@ -112,9 +125,15 @@ impl Frontier {
         }
     }
 
-    pub fn admit(&mut self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
-        if let Some(lower) = &mut self.lower {
-            lower.admit(lines, sources, ceiling);
+    pub fn admit(
+        &mut self,
+        lines: u16,
+        sources: &mut SortedLabels,
+        ceiling: Ceiling,
+    ) -> Result<(), TryReserveError> {
+        match &mut self.lower {
+            Some(lower) => lower.admit(lines, sources, ceiling),
+            None => Ok(()),
         }
     }
 
@@ -138,7 +157,12 @@ impl Frontier {
         Cut::new(current, best_length, floor, lowest)
     }
 
-    fn accept(&mut self, expansion: Expansion, trace: &Trace, child: Label) {
+    fn accept(
+        &mut self,
+        expansion: Expansion,
+        trace: &Trace,
+        child: Label,
+    ) -> Result<(), TryReserveError> {
         let sim = &expansion.settings.simulator_settings;
         let steps = child.action.steps();
         let lines = expansion.lines + u16::from(steps);
@@ -151,17 +175,12 @@ impl Frontier {
             trace.consider(&mut self.incumbent, sim.max_quality, score, child.entry());
         } else if expansion.cut.defers(child.upper) {
             if let Some(lower) = &mut self.lower {
-                lower.save(lines, child);
+                lower.save(lines, child)?;
             }
         } else {
-            self.pending.push(child);
+            self.pending.push(child)?;
         }
-    }
-
-    fn merge(&mut self, expansion: Expansion, trace: &Trace, batch: &[Label]) {
-        for child in batch {
-            self.accept(expansion, trace, *child);
-        }
+        Ok(())
     }
 
     pub fn collect(
@@ -170,25 +189,19 @@ impl Frontier {
         trace: &Trace,
         batches: &[Vec<Label>],
         stats: &mut Statistics,
-    ) -> usize {
+    ) -> Result<usize, TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            self.merge(expansion, trace, batch);
+            for child in batch {
+                self.accept(expansion, trace, *child)?;
+            }
         }
         let live = self.pending.count();
         if let Some(lower) = &mut self.lower {
             lower.shrink(live);
         }
-        live
+        Ok(live)
     }
-}
-
-pub(super) enum Status {
-    Complete,
-    ProposalLimit,
-    Interrupted,
-    /// `Trace` has no index left for the next layer.
-    TraceFull,
 }
 
 // Immutable for every worker in this layer. A block reads its source's
@@ -207,24 +220,24 @@ impl LayerExpansion<'_> {
         trace: &Trace,
         frontier: &mut Frontier,
         stats: &mut Statistics,
-    ) -> Status {
+    ) -> Result<ControlFlow<()>, SolverException> {
         for block in sources.chunks(32_768) {
             if self.stop.is_set() {
-                return Status::Interrupted;
+                return Err(SolverException::Interrupted);
             }
             let batches = self.expansion.block(self.quality_bound, self.mode, &block);
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            let live = frontier.collect(self.expansion, trace, &batches, stats);
+            let live = frontier.collect(self.expansion, trace, &batches, stats)?;
             if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {
-                return Status::ProposalLimit;
+                return Ok(Break(()));
             }
             if frontier.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                frontier.pending.prune(self.quality_bound.ceiling());
+                frontier.pending.prune(self.quality_bound.ceiling())?;
             }
         }
-        Status::Complete
+        Ok(Continue(()))
     }
 }
 
@@ -244,13 +257,13 @@ fn shrink_drops_the_lowest_bands() {
     };
     let mut lower = LowerBands::new(80, plan);
     for upper in [79, 50, 49, 20, 19, 0] {
-        lower.save(1, label(upper));
+        lower.save(1, label(upper)).unwrap();
     }
     lower.shrink(3);
     assert_eq!((lower.floor(), lower.saved), (0, 6));
     lower.shrink(4);
     assert_eq!((lower.floor(), lower.saved), (20, 4));
-    lower.save(1, label(19));
+    lower.save(1, label(19)).unwrap();
     assert_eq!(lower.saved, 4);
     let (labels, rest) = lower.next_band().unwrap();
     assert!(labels.has_labels());

@@ -12,6 +12,7 @@ mod quality_bound;
 
 #[cfg(test)]
 use std::cmp::Reverse;
+use std::collections::TryReserveError;
 use std::num::NonZeroU16;
 use std::ops::ControlFlow::{self, Break, Continue};
 
@@ -28,14 +29,14 @@ use crate::{
     actions::ActionCombo,
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
-        label_list::LabelList,
+        label_list::{LabelList, append},
         layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
         trace::{Entry, ROOT, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
-use frontier::{BandPlan, Frontier, LowerBands, Status};
+use frontier::{BandPlan, Frontier, LowerBands};
 use layers::LabelsByDepth;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
@@ -270,7 +271,7 @@ impl<'a> ContourSolver<'a> {
         incumbent: Option<Candidate>,
         mode: SearchMode<'_>,
         stats: &mut Statistics,
-    ) -> (depth::SearchState, Status) {
+    ) -> Result<depth::SearchState, SolverException> {
         let schedule = depth::Schedule {
             solver: self,
             mode,
@@ -281,23 +282,19 @@ impl<'a> ContourSolver<'a> {
             self.quality_bound.ceiling(),
             incumbent,
             plan,
-        );
+        )?;
         state.exhaust(schedule, stats)
     }
 
     fn propose(&self, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-        let (state, status) = self.search_interval(
+        let state = self.search_interval(
             QualityInterval::root(0),
             None,
             None,
             SearchMode::Proposal,
             stats,
-        );
-        match status {
-            Status::Interrupted => Err(SolverException::Interrupted),
-            Status::TraceFull => Err(SolverException::SearchQueueCapacityExceeded),
-            Status::ProposalLimit | Status::Complete => Ok(state.frontier.incumbent),
-        }
+        )?;
+        Ok(state.frontier.incumbent)
     }
 
     /// A strict request exhausts just the cap. Without a pooled bound,
@@ -357,7 +354,7 @@ impl QualityInterval {
         ceiling: Ceiling,
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
-    ) -> depth::SearchState {
+    ) -> Result<depth::SearchState, TryReserveError> {
         let mut pending = Pending::new();
         let (trace, saved, lower) = if ceiling.upper() < self.floor {
             // A rejected root supplies no coverage for the next interval.
@@ -376,7 +373,7 @@ impl QualityInterval {
                         ActionCombo::None,
                         ROOT,
                         ceiling.upper(),
-                    ));
+                    ))?;
                     (
                         Trace::new(),
                         LabelsByDepth::new(),
@@ -385,7 +382,7 @@ impl QualityInterval {
                 }
             }
         };
-        depth::SearchState {
+        Ok(depth::SearchState {
             frontier: Frontier {
                 pending,
                 incumbent,
@@ -393,7 +390,7 @@ impl QualityInterval {
             },
             saved,
             trace,
-        }
+        })
     }
 }
 
@@ -443,22 +440,15 @@ impl<'a> QualitySweep<'a> {
         let settings = self.solver.query.settings();
         let lower = (floor > 0 && settings.allow_non_max_quality_solutions)
             .then(|| floor.saturating_sub(self.plan.span.get()));
-        let (state, status) = self.solver.search_interval(
+        let depth::SearchState {
+            frontier, trace, ..
+        } = self.solver.search_interval(
             self.interval,
             lower.is_some().then_some(self.plan),
             self.incumbent,
             SearchMode::Exhaustive(&self.breakpoints),
             stats,
-        );
-        match status {
-            Status::Interrupted => return Err(SolverException::Interrupted),
-            Status::TraceFull => return Err(SolverException::SearchQueueCapacityExceeded),
-            Status::ProposalLimit => unreachable!("only proposals can truncate an interval"),
-            Status::Complete => {}
-        }
-        let depth::SearchState {
-            frontier, trace, ..
-        } = state;
+        )?;
         let incumbent = frontier.incumbent;
         let Some(lower) = lower else {
             return Ok(Break(incumbent));

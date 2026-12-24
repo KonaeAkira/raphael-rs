@@ -273,6 +273,12 @@ fn SolverDialogs() -> Element {
                         }
                     },
                 ),
+                SolverException::OutOfMemory => (
+                    t!(locale, "Out of Memory"),
+                    rsx! {
+                        p { {t!(locale, "The search needs more memory than is available.")} }
+                    },
+                ),
                 SolverException::UnsupportedSettings(message) => (
                     t!(locale, "Unsupported Settings"),
                     rsx! {

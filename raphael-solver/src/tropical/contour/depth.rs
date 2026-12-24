@@ -3,9 +3,11 @@
 use super::{
     ContourSolver, Label, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
-    frontier::{Frontier, LayerExpansion, Status},
+    frontier::{Frontier, LayerExpansion},
     layers, policy,
 };
+use crate::SolverException;
+use std::ops::ControlFlow::{self, Break};
 
 #[derive(Clone, Copy)]
 pub(super) struct Schedule<'a> {
@@ -26,7 +28,12 @@ impl SearchState {
         self.saved.pending(pending.next_depth()) || pending.waiting()
     }
 
-    fn step(mut self, schedule: Schedule<'_>, stats: &mut Statistics) -> (Self, Status) {
+    /// Expand the next layer. `Break` ends a proposal that reached its work limit.
+    fn step(
+        &mut self,
+        schedule: Schedule<'_>,
+        stats: &mut Statistics,
+    ) -> Result<ControlFlow<()>, SolverException> {
         let solver = schedule.solver;
         let settings = solver.query.settings();
         let cut = self
@@ -37,22 +44,20 @@ impl SearchState {
         let lines = queued.depth();
         for chunk in self.saved.take(lines).chunks {
             for label in chunk {
-                queued.push(label);
+                queued.push(label)?;
             }
         }
-        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling());
+        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling())?;
         self.frontier
-            .admit(lines, &mut sources, solver.quality_bound.ceiling());
+            .admit(lines, &mut sources, solver.quality_bound.ceiling())?;
         let mut sources = sources.into_vec();
         if matches!(schedule.mode, SearchMode::Proposal) {
             policy::propose(&mut sources);
             if self.trace.len().saturating_add(sources.len()) > policy::PROPOSAL_LABELS {
-                return (self, Status::ProposalLimit);
+                return Ok(Break(()));
             }
         }
-        let Some(sources) = self.trace.record(&sources, Label::entry) else {
-            return (self, Status::TraceFull);
-        };
+        let sources = self.trace.record(&sources, Label::entry)?;
         let layer = LayerExpansion {
             expansion: Expansion {
                 settings,
@@ -63,23 +68,23 @@ impl SearchState {
             quality_bound: solver.quality_bound,
             stop: solver.query.stop(),
         };
-        let status = layer.run(&sources, &self.trace, &mut self.frontier, stats);
-        (self, status)
+        layer.run(&sources, &self.trace, &mut self.frontier, stats)
     }
 
-    pub fn exhaust(mut self, schedule: Schedule<'_>, stats: &mut Statistics) -> (Self, Status) {
+    pub fn exhaust(
+        mut self,
+        schedule: Schedule<'_>,
+        stats: &mut Statistics,
+    ) -> Result<Self, SolverException> {
         while self.waiting() {
             if schedule.solver.query.stop().is_set() {
-                return (self, Status::Interrupted);
+                return Err(SolverException::Interrupted);
             }
-            let (next, status) = self.step(schedule, stats);
-            self = next;
-            match status {
-                Status::Complete => {}
-                status => return (self, status),
+            if self.step(schedule, stats)?.is_break() {
+                break;
             }
             schedule.solver.query.report(stats.expanded_labels);
         }
-        (self, Status::Complete)
+        Ok(self)
     }
 }

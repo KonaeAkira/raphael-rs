@@ -116,7 +116,10 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
     let mut table = PriceTable::new(&g, 30, 31, price, &mut stats).unwrap();
     let stop = AtomicFlag::new();
     table.extend(&g, 37, 38, &stop, &mut stats).unwrap();
-    assert!(table.extend(&g, 38, 39, &stop, &mut stats).is_none());
+    assert_eq!(
+        table.extend(&g, 38, 39, &stop, &mut stats),
+        Err(BoundError::Unavailable)
+    );
     assert_eq!(table.values.len(), 38 * g.size());
 }
 

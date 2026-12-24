@@ -2,7 +2,7 @@
 //! outcome of a touch and the second case of a state.
 use super::{CheckedSettings, best_quality};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::{AtomicFlag, SolverSettings};
+use crate::{AtomicFlag, SolverException, SolverSettings};
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState};
 use rustc_hash::FxHashMap;
 
@@ -224,6 +224,35 @@ pub(super) enum GraphError {
     TooLarge,
     /// The progress of an action does not fit.
     Unrepresentable,
+}
+
+/// Why a search has no bound of some kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoundError {
+    Interrupted,
+    /// The settings do not support the bound, or its table is too large or does not fit its
+    /// types. A search can continue without it.
+    Unavailable,
+}
+
+impl BoundError {
+    /// Replace an unavailable bound with `None`.
+    pub(super) fn optional<T>(result: Result<T, Self>) -> Result<Option<T>, SolverException> {
+        match result {
+            Ok(bound) => Ok(Some(bound)),
+            Err(Self::Unavailable) => Ok(None),
+            Err(Self::Interrupted) => Err(SolverException::Interrupted),
+        }
+    }
+}
+
+impl From<GraphError> for BoundError {
+    fn from(error: GraphError) -> Self {
+        match error {
+            GraphError::Interrupted => Self::Interrupted,
+            GraphError::TooLarge | GraphError::Unrepresentable => Self::Unavailable,
+        }
+    }
 }
 
 pub(super) struct Graph<R: Relaxation> {

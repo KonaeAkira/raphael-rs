@@ -75,6 +75,7 @@ impl<'a> TropicalSolver<'a> {
     /// - [SolverException::Interrupted] for cancellation.
     /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
     ///   than a `u32` can index.
+    /// - [SolverException::OutOfMemory] if there is no memory left for the search.
     /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();

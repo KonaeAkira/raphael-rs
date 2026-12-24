@@ -35,9 +35,17 @@ pub enum SolverException {
     /// On 64-bit platforms, the index is a 56-bit integer, so this error is realistically
     /// never raised on 64-bit platforms.
     SearchQueueCapacityExceeded,
+    /// There is no memory left for the search.
+    OutOfMemory,
     /// The selected solver does not support these settings. The message names the setting.
     UnsupportedSettings(String),
     InternalError(String),
+}
+
+impl From<std::collections::TryReserveError> for SolverException {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        Self::OutOfMemory
+    }
 }
 
 impl std::fmt::Debug for SolverException {
@@ -46,6 +54,7 @@ impl std::fmt::Debug for SolverException {
             Self::NoSolution => write!(f, "NoSolution"),
             Self::Interrupted => write!(f, "Interrupted"),
             Self::SearchQueueCapacityExceeded => write!(f, "SearchQueueCapacityExceeded"),
+            Self::OutOfMemory => write!(f, "OutOfMemory"),
             Self::UnsupportedSettings(message) | Self::InternalError(message) => {
                 f.write_str(message)
             }

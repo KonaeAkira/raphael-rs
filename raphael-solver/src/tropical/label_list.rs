@@ -1,3 +1,5 @@
+use std::collections::TryReserveError;
+
 /// A list that grows without moving its labels. A growing `Vec` holds its old and its new
 /// buffer while it copies, and then up to half of the new one is unused.
 pub(super) struct LabelList<L> {
@@ -26,28 +28,39 @@ impl<L> LabelList<L> {
         self.chunks.iter().map(Vec::len).sum()
     }
 
-    pub fn push(&mut self, label: L) {
+    pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
         match self.chunks.last_mut() {
             Some(chunk) if chunk.len() < chunk.capacity() => chunk.push(label),
             _ => {
                 let size = self.count().clamp(Self::FIRST_CHUNK, Self::LARGEST_CHUNK);
-                let mut chunk = Vec::with_capacity(size);
+                let mut chunk = Vec::new();
+                chunk.try_reserve_exact(size)?;
                 chunk.push(label);
+                self.chunks.try_reserve(1)?;
                 self.chunks.push(chunk);
             }
         }
+        Ok(())
     }
 
-    pub fn into_vec(mut self) -> Vec<L> {
+    pub fn into_vec(mut self) -> Result<Vec<L>, TryReserveError> {
         if let [labels] = &mut self.chunks[..] {
-            return std::mem::take(labels);
+            return Ok(std::mem::take(labels));
         }
-        let mut labels = Vec::with_capacity(self.count());
+        let mut labels = Vec::new();
+        labels.try_reserve_exact(self.count())?;
         for chunk in self.chunks {
             labels.extend(chunk);
         }
-        labels
+        Ok(labels)
     }
+}
+
+/// Append `labels` to `list`. Unlike `Vec::extend`, this returns an error if there is no memory.
+pub(super) fn append<L: Copy>(list: &mut Vec<L>, labels: &[L]) -> Result<(), TryReserveError> {
+    list.try_reserve_exact(labels.len())?;
+    list.extend_from_slice(labels);
+    Ok(())
 }
 
 #[test]
@@ -55,12 +68,12 @@ fn a_list_keeps_its_order_and_wastes_little() {
     // The list fills several chunks of the largest size.
     let total = 3 * LabelList::<u32>::LARGEST_CHUNK as u32 + 5;
     let mut list = LabelList::default();
-    (0..total).for_each(|label| list.push(label));
+    (0..total).for_each(|label| list.push(label).unwrap());
     assert_eq!(list.count(), total as usize);
     let sizes = || list.chunks.iter().map(Vec::capacity);
     assert!(sizes().all(|size| size <= LabelList::<u32>::LARGEST_CHUNK));
     assert!(sizes().sum::<usize>() <= 2 * list.count());
-    let labels = list.into_vec();
+    let labels = list.into_vec().unwrap();
     assert_eq!(labels.capacity(), labels.len());
     assert!(labels.into_iter().eq(0..total));
 }

@@ -38,11 +38,11 @@ struct Graph {
     rows: Vec<Vec<Edge>>,
 }
 impl Graph {
-    fn compile(settings: CheckedSettings, stop: &AtomicFlag) -> Option<Self> {
+    fn compile(settings: CheckedSettings, stop: &AtomicFlag) -> Result<Self, BoundError> {
         const CP: u16 = 2000;
         let sim = &settings.simulator_settings;
         if sim.is_action_allowed::<raphael_sim::TrainedEye>() {
-            return None;
+            return Err(BoundError::Unavailable);
         }
         let mut todo = vec![key(SimulationState::new(sim))];
         let mut index = FxHashMap::default();
@@ -52,8 +52,11 @@ impl Graph {
         settings.simulator_settings.max_progress = u16::MAX;
         settings.simulator_settings.max_cp = CP + 20;
         while rows.len() < todo.len() {
-            if stop.is_set() || todo.len() > 24_000 {
-                return None;
+            if stop.is_set() {
+                return Err(BoundError::Interrupted);
+            }
+            if todo.len() > 24_000 {
+                return Err(BoundError::Unavailable);
             }
             let (durability, effects) = todo[rows.len()];
             // Remove only guards on dropped fields. Both free touches
@@ -94,7 +97,7 @@ impl Graph {
             edges.dedup();
             rows.push(edges);
         }
-        Some(Self { index, rows })
+        Ok(Self { index, rows })
     }
 }
 
@@ -105,7 +108,7 @@ pub(super) fn progress_upper_bound(
     settings: CheckedSettings,
     stop: &AtomicFlag,
     stats: &mut Statistics,
-) -> Option<u16> {
+) -> Result<u16, BoundError> {
     use wide::u16x8;
     const W: usize = 8;
     let sim = &settings.simulator_settings;
@@ -134,7 +137,7 @@ pub(super) fn progress_upper_bound(
                 e.cp + credit[i] - credit[e.child]
             };
             if cost < 0 {
-                return None;
+                return Err(BoundError::Unavailable);
             }
             if need.max(cost) <= limit {
                 arcs.push((need.max(cost) as usize, cost as usize, e.child, e.gain));
@@ -154,7 +157,7 @@ pub(super) fn progress_upper_bound(
     // projection if the remaining dependencies cannot be ordered.
     let mut order: Vec<_> = (0..n).filter(|&i| degree[i] == 0).collect();
     for t in 0..n {
-        let child = *order.get(t)?;
+        let child = *order.get(t).ok_or(BoundError::Unavailable)?;
         for &i in &parents[child] {
             degree[i] -= 1;
             if degree[i] == 0 {
@@ -164,15 +167,17 @@ pub(super) fn progress_upper_bound(
     }
     let limit = limit as usize;
     let stride = (limit + 1).next_multiple_of(W) + W;
-    let len = n.checked_mul(stride)?;
+    let len = n.checked_mul(stride).ok_or(BoundError::Unavailable)?;
     let mut values = Vec::new();
-    values.try_reserve_exact(len).ok()?;
+    values
+        .try_reserve_exact(len)
+        .map_err(|_| BoundError::Unavailable)?;
     values.resize(len, 0u16);
     stats.bound_states += n;
     stats.bound_values += len;
     for t in (0..=limit).step_by(W) {
         if stop.is_set() {
-            return None;
+            return Err(BoundError::Interrupted);
         }
         for &i in &order {
             let mut best = u16x8::splat(0);
@@ -183,7 +188,9 @@ pub(super) fn progress_upper_bound(
                 let mut v = u16x8::splat(gain);
                 if child != usize::MAX {
                     let p = child * stride + W + t - cost;
-                    v = v.saturating_add(u16x8::new(*values[p..].first_chunk::<W>()?));
+                    let gains = values[p..].first_chunk::<W>();
+                    v = v
+                        .saturating_add(u16x8::new(*gains.expect("a row ends with a spare block")));
                 }
                 if need > t {
                     let mut valid = v.to_array();
@@ -196,10 +203,11 @@ pub(super) fn progress_upper_bound(
             values[p..p + W].copy_from_slice(&best.to_array());
         }
         if values[W + limit.min(t + W - 1)] >= sim.max_progress {
-            return None;
+            // The exact bound cannot exclude the target, so the trivial bound is enough.
+            return Ok(u16::MAX);
         }
     }
-    Some(values[W + limit])
+    Ok(values[W + limit])
 }
 
 impl Table {
@@ -207,7 +215,7 @@ impl Table {
         settings: CheckedSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Option<Self> {
+    ) -> Result<Self, BoundError> {
         let Graph { rows, index } = Graph::compile(settings, stop)?;
         let sim = &settings.simulator_settings;
         // Policy only. Include free CP and prices up to one base
@@ -218,7 +226,7 @@ impl Table {
         let mut values = vec![i32x4::splat(0); (usize::from(DEFAULT_HORIZON) + 1) * n];
         for k in 1..=usize::from(DEFAULT_HORIZON) {
             if stop.is_set() {
-                return None;
+                return Err(BoundError::Interrupted);
             }
             for (i, row) in rows.iter().enumerate() {
                 // Permit stopping early. Real paths can finish on a
@@ -239,7 +247,7 @@ impl Table {
         }
         stats.bound_states += n;
         stats.bound_values += 4 * values.len();
-        Some(Self {
+        Ok(Self {
             target: sim.max_progress,
             index,
             values,
@@ -353,7 +361,7 @@ mod tests {
                             &stop,
                             &mut Statistics::default()
                         )
-                        .is_none_or(|upper| upper >= achieved)
+                        .is_ok_and(|upper| upper >= achieved)
                     );
                 }
             }
@@ -375,7 +383,8 @@ mod tests {
                     &stop,
                     &mut Statistics::default()
                 )
-                .is_some_and(|upper| upper < target),
+                .unwrap()
+                    < target,
                 impossible
             );
         }

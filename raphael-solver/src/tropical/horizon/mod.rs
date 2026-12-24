@@ -9,8 +9,9 @@ mod durability;
 use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
     contour::PooledQualityBound,
-    graph::NodeId,
-    layer::{LARGE_PENDING_LABELS, Layer, Pending, PendingLabel},
+    graph::{BoundError, NodeId},
+    label_list::append,
+    layer::{Layer, Pending, PendingLabel},
     shared_action::SharedAction,
     state_block::StateBlock,
     trace::{Entry, ROOT, Recorded, Trace},
@@ -25,10 +26,13 @@ use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
+use std::collections::TryReserveError;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const CHUNK: usize = 96;
+/// Build the pooled bound before a length that is expected to expand more labels than this.
+const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 
 const PART: usize = CHUNK * 512;
 
@@ -123,15 +127,21 @@ fn prune(labels: &mut Vec<Label>, depth: u16) {
 
 /// Prune the labels and split them into parts of at most `PART`. A part can hold several
 /// small groups, so that a small layer is still expanded in one step.
-fn into_parts(layer: Layer<Label>) -> Vec<Vec<Label>> {
+fn into_parts(layer: Layer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
     let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.prune(()).into_groups() {
+    for labels in layer.prune(())?.into_groups() {
         match parts.last_mut() {
-            Some(part) if part.len() + labels.len() <= PART => part.extend(labels),
-            _ => parts.extend(labels.chunks(PART).map(<[Label]>::to_vec)),
+            Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
+            _ => {
+                for chunk in labels.chunks(PART) {
+                    let mut part = Vec::new();
+                    append(&mut part, chunk)?;
+                    parts.push(part);
+                }
+            }
         }
     }
-    parts
+    Ok(parts)
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -207,7 +217,7 @@ fn forecast_large(older: usize, recent: usize) -> bool {
     }
     let n = recent as u64;
     let predicted = (n * n / older as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > LARGE_PENDING_LABELS as u64
+    predicted > LARGE_LENGTH
 }
 
 pub(super) enum Outcome {
@@ -233,11 +243,8 @@ impl<'a> HorizonSolver<'a> {
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
         let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
-        let bound = Bound::build(query, axis, stats);
+        let bound = BoundError::optional(Bound::build(query, axis, stats))?;
         drop(timer);
-        if stop.is_set() {
-            return Err(SolverException::Interrupted);
-        }
         // If no length up to the default horizon can finish, the required
         // progress may be out of reach at every length.
         let long = bound
@@ -245,10 +252,8 @@ impl<'a> HorizonSolver<'a> {
             .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
         if long && axis == Axis::Quality {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
-            let upper = durability::progress_upper_bound(settings, stop, stats);
-            if stop.is_set() {
-                return Err(SolverException::Interrupted);
-            }
+            let upper =
+                BoundError::optional(durability::progress_upper_bound(settings, stop, stats))?;
             if upper.is_some_and(|p| p < sim.max_progress) {
                 return Err(SolverException::NoSolution);
             }
@@ -256,12 +261,18 @@ impl<'a> HorizonSolver<'a> {
         let Some(bound) = bound else {
             return Ok(Outcome::Handoff);
         };
-        Self {
+        let mut solver = Self {
             query,
             bound,
             durability: OnceCell::new(),
+        };
+        match solver.search(stats) {
+            // Contour can still solve the query once this search has freed its memory.
+            Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
+                Ok(Outcome::Handoff)
+            }
+            result => result,
         }
-        .search(stats)
     }
 
     // Schedule only after enough work to justify the extra
@@ -273,18 +284,22 @@ impl<'a> HorizonSolver<'a> {
         durability: &'b OnceCell<Option<durability::Table>>,
         incoming: usize,
         stats: &mut Statistics,
-    ) -> Option<&'b durability::Table> {
+    ) -> Result<Option<&'b durability::Table>, SolverException> {
         if bound.axis() != Axis::Quality
             || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
-            return None;
+            return Ok(None);
         }
-        durability
-            .get_or_init(|| {
+        let table = match durability.get() {
+            Some(table) => table,
+            None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                durability::Table::build(query.settings(), query.stop(), stats)
-            })
-            .as_ref()
+                let built = durability::Table::build(query.settings(), query.stop(), stats);
+                let built = BoundError::optional(built)?;
+                durability.get_or_init(|| built)
+            }
+        };
+        Ok(table.as_ref())
     }
 
     // The number of bounds in use that were not built at the start.
@@ -334,26 +349,23 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             (oldest_bounds, older_bounds, recent_bounds) =
                 (older_bounds, recent_bounds, self.optional_bounds());
-            let Some(bound) = self.bound.prepare(horizon, stop, stats) else {
-                return if stop.is_set() {
-                    Err(SolverException::Interrupted)
-                } else {
-                    Ok(Outcome::Handoff)
-                };
+            let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
+            let Some(bound) = prepared else {
+                return Ok(Outcome::Handoff);
             };
             let mut pending = Pending::new();
             let mut trace = Trace::new();
-            pending.seed(initial);
+            pending.seed(initial)?;
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
             for remaining in (1..=horizon).rev() {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let current = into_parts(pending.advance());
+                let current = into_parts(pending.advance())?;
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 let durability =
-                    Self::durability_bound(query, bound, &self.durability, count, stats);
+                    Self::durability_bound(query, bound, &self.durability, count, stats)?;
                 // Bound transient storage even when one layer fans out widely.
                 for input in current {
                     if stop.is_set() {
@@ -365,9 +377,7 @@ impl<'a> HorizonSolver<'a> {
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    let Some(input) = trace.record(&input, Label::entry) else {
-                        return Ok(Outcome::Handoff);
-                    };
+                    let input = trace.record(&input, Label::entry)?;
                     let siblings = input
                         .par_chunks(CHUNK)
                         .map(|chunk| checks.expand(&chunk, remaining))
@@ -382,7 +392,7 @@ impl<'a> HorizonSolver<'a> {
                                     best = Some(v);
                                 }
                             } else {
-                                pending.push(v);
+                                pending.push(v)?;
                             }
                         }
                     }
@@ -395,7 +405,7 @@ impl<'a> HorizonSolver<'a> {
                             pending.retain(|v| quality_bound.may_reach_cap(v.state));
                         }
                         // A later batch cannot revive a dominated label.
-                        pending.prune(());
+                        pending.prune(())?;
                     }
                 }
                 query.report(stats.expanded_labels);

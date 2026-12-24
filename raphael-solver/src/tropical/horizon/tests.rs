@@ -65,13 +65,13 @@ fn early_compaction_preserves_each_pending_frontier() {
             action,
         };
         *late = vec![make(9, 4, 0), make(10, 4, 0), make(8, 7, d), make(10, 4, 0)];
-        late.iter().for_each(|label| pending.push(*label));
+        late.iter().for_each(|label| pending.push(*label).unwrap());
     }
-    pending.prune(());
+    pending.prune(()).unwrap();
     for (d, mut late) in (4u16..).zip(late) {
         let early = pending.advance();
         assert_eq!((early.depth(), early.count()), (d, 2));
-        let mut early = early.prune(()).into_groups().concat();
+        let mut early = early.prune(()).unwrap().into_groups().concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
@@ -207,12 +207,12 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
                 parent: i,
                 action: ActionCombo::None,
             };
-            layer.push(label);
+            layer.push(label).unwrap();
             whole.push(label);
         }
         assert_eq!(layer.count(), whole.len());
         prune(&mut whole, 10);
-        let parts = into_parts(layer);
+        let parts = into_parts(layer).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

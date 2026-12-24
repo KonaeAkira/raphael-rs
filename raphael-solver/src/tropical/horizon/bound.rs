@@ -10,7 +10,7 @@ use super::{CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
-    graph::{self, Moves, Node, NodeId, Relaxation, Step, WorstCase},
+    graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     shared_action::SharedAction,
     state_block::{StateBlock, durability_units},
 };
@@ -186,9 +186,9 @@ impl Graph {
         axis: Axis,
         exact_heart: bool,
         stop: &AtomicFlag,
-    ) -> Option<Self> {
+    ) -> Result<Self, GraphError> {
         let grid = Grid::new(&settings.simulator_settings, axis, exact_heart);
-        let mut graph = Self::build(grid, settings, stop).ok()?;
+        let mut graph = Self::build(grid, settings, stop)?;
         let key = |e: &Edge| {
             (
                 e.child,
@@ -208,7 +208,7 @@ impl Graph {
                 .sort_unstable_by_key(|pair| pair.each_ref().map(key));
             row.either.dedup();
         }
-        Some(graph)
+        Ok(graph)
     }
     fn size(&self) -> usize {
         self.relaxation.rows * self.edges.len()
@@ -476,7 +476,7 @@ impl PriceTables {
         stop: &AtomicFlag,
         stats: &mut Statistics,
         mut more: impl FnMut(&PriceTable) -> bool,
-    ) -> Option<()> {
+    ) -> Result<(), BoundError> {
         let excess = self.tables.len().saturating_sub(self.plan.price_limit(end));
         self.tables.drain(..excess);
         let most = self.plan.layers_per_price(end);
@@ -486,7 +486,7 @@ impl PriceTables {
                 break;
             }
         }
-        Some(())
+        Ok(())
     }
 }
 
@@ -609,11 +609,17 @@ impl PriceTable {
     }
 
     #[cfg(test)]
-    fn build(g: &Graph, horizon: usize, price: Prices, stop: &AtomicFlag) -> Option<Self> {
+    fn build(
+        g: &Graph,
+        horizon: usize,
+        price: Prices,
+        stop: &AtomicFlag,
+    ) -> Result<Self, BoundError> {
         let mut stats = Statistics::default();
-        let mut result = Self::new(g, horizon, horizon + 1, price, &mut stats)?;
+        let mut result =
+            Self::new(g, horizon, horizon + 1, price, &mut stats).ok_or(BoundError::Unavailable)?;
         result.extend(g, horizon, horizon + 1, stop, &mut stats)?;
-        Some(result)
+        Ok(result)
     }
 
     fn extend(
@@ -623,26 +629,27 @@ impl PriceTable {
         most: usize,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Option<()> {
+    ) -> Result<(), BoundError> {
         let rows = g.relaxation.rows;
         let stride = self.stride;
         let first = self.values.len() / stride;
         if first > end {
-            return Some(());
+            return Ok(());
         }
         if !Self::safe_length(self.radius, end) {
-            return None;
+            return Err(BoundError::Unavailable);
         }
-        let size = stride.checked_mul(end + 1)?;
+        let size = stride * (end + 1);
         if self.values.capacity() < size {
             let layers = Self::reservation_layers(end, most);
-            let extra = stride.checked_mul(layers)?.checked_sub(self.values.len())?;
-            self.values.try_reserve_exact(extra).ok()?;
+            self.values
+                .try_reserve_exact(stride * layers - self.values.len())
+                .map_err(|_| BoundError::Unavailable)?;
         }
         self.values.resize(size, MaxPlus(NEG));
         for k in first..=end {
             if stop.is_set() {
-                return None;
+                return Err(BoundError::Interrupted);
             }
             let (past, rest) = self.values.split_at_mut(k * stride);
             let layer = &mut rest[..stride];
@@ -674,7 +681,7 @@ impl PriceTable {
             stats.bound_states += g.edges.len();
             stats.bound_values += layer.len();
         }
-        Some(())
+        Ok(())
     }
 
     fn upper(&self, s: SimulationState, k: usize, pos: usize) -> i32 {
@@ -758,7 +765,11 @@ impl Bound {
         self.prices.g.relaxation.axis
     }
 
-    pub(super) fn build(query: &Query<'_>, axis: Axis, stats: &mut Statistics) -> Option<Self> {
+    pub(super) fn build(
+        query: &Query<'_>,
+        axis: Axis,
+        stats: &mut Statistics,
+    ) -> Result<Self, BoundError> {
         let settings = query.settings();
         let stop = query.stop();
         let sim = &settings.simulator_settings;
@@ -766,15 +777,18 @@ impl Bound {
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
-        let exact = Graph::compile(settings, axis, true, stop).and_then(|g| {
-            let plan = PricePlan::for_graph(&g)?;
-            (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
-        });
+        let exact = match Graph::compile(settings, axis, true, stop) {
+            Err(GraphError::Interrupted) => return Err(BoundError::Interrupted),
+            graph => graph.ok().and_then(|g| {
+                let plan = PricePlan::for_graph(&g)?;
+                (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
+            }),
+        };
         let (g, plan) = match exact {
             Some(exact) => exact,
             None => {
                 let g = Graph::compile(settings, axis, false, stop)?;
-                let plan = PricePlan::for_graph(&g)?;
+                let plan = PricePlan::for_graph(&g).ok_or(BoundError::Unavailable)?;
                 (g, plan)
             }
         };
@@ -816,12 +830,12 @@ impl Bound {
                     // Search cannot extend an envelope that never admitted a
                     // length. Keep the exclusions and continue at the next one.
                     if horizon != usize::from(DEFAULT_HORIZON) {
-                        return None;
+                        return Err(BoundError::Unavailable);
                     }
                     let limit = plan.price_limit(horizon);
                     horizon = usize::from(plan.extended_horizon(limit));
                     if current > horizon {
-                        return None;
+                        return Err(BoundError::Unavailable);
                     }
                 }
             };
@@ -861,8 +875,8 @@ impl Bound {
             }
             price = next;
         }
-        if prices.tables.is_empty() || stop.is_set() {
-            return None;
+        if prices.tables.is_empty() {
+            return Err(BoundError::Unavailable);
         }
         // Spend at most one price across construction and search together.
         let last_candidate_length = if horizon == usize::from(DEFAULT_HORIZON) {
@@ -870,7 +884,7 @@ impl Bound {
         } else {
             horizon as u8
         };
-        Some(Self {
+        Ok(Self {
             prices,
             progress,
             quality,
@@ -883,12 +897,12 @@ impl Bound {
         horizon: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Option<Prepared<'_>> {
+    ) -> Result<Prepared<'_>, BoundError> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
         self.prices
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
-        Some(Prepared(self))
+        Ok(Prepared(self))
     }
 }
 
