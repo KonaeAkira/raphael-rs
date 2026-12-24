@@ -22,8 +22,7 @@ use std::cmp::Reverse;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
-// No layer can hold more labels than this, so a trace index always fits in u32.
-const MAX_PENDING_LABELS: usize = 4_000_000;
+const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
 const ROOT: u32 = u32::MAX;
 
@@ -97,12 +96,13 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
     labels.truncate(used);
 }
 
-fn compact_pending(layers: &mut [Vec<Label>; 4], depth: u8, horizon: u8) {
+fn compact_pending(layers: &mut [Vec<Label>; 4], depth: u8, horizon: u8) -> usize {
     // A later batch cannot revive a dominated label. Each occupied slot
     // contains a single future depth, even across wraparound.
     for next in depth + 1..=(depth + 3).min(horizon - 1) {
         prune(&mut layers[usize::from(next) % 4], next);
     }
+    layers.iter().map(Vec::len).sum()
 }
 
 fn reconstruct(trace: &[(u32, ActionCombo)], last: Label) -> Vec<Action> {
@@ -181,7 +181,7 @@ fn forecast_large(older: usize, recent: usize) -> bool {
     }
     let n = recent as u64;
     let predicted = (n * n / older as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-    predicted > MAX_PENDING_LABELS as u64
+    predicted > LARGE_PENDING_LABELS as u64
 }
 
 pub(super) enum Outcome {
@@ -317,6 +317,7 @@ impl<'a> HorizonSolver<'a> {
             // the input layer before generating its three possible outputs.
             let mut layers: [Vec<Label>; 4] = Default::default();
             let mut trace = Vec::new();
+            let mut compact_above = LARGE_PENDING_LABELS;
             layers[0].push(initial);
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
@@ -327,21 +328,23 @@ impl<'a> HorizonSolver<'a> {
                 let mut current = std::mem::take(&mut layers[usize::from(depth) % 4]);
                 prune(&mut current, depth);
                 let offset = trace.len();
+                if u32::try_from(offset + current.len()).is_err() {
+                    return Ok(Outcome::Handoff);
+                }
                 let durability = self.durability_bound(current.len(), stats);
                 trace.extend(current.iter().map(|v| (v.parent, v.action)));
                 let remaining = horizon - depth;
-                let checks = Checks {
-                    settings: &settings,
-                    bound: &self.bound,
-                    quality_bound: query.cached_quality_bound(),
-                    durability,
-                };
                 // Bound transient storage even when one layer fans out widely.
-                // A budget exit must discard any provisional winner.
                 for (part, input) in current.chunks(CHUNK * 512).enumerate() {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
+                    let checks = Checks {
+                        settings: &settings,
+                        bound: &self.bound,
+                        quality_bound: query.cached_quality_bound(),
+                        durability,
+                    };
                     let start = offset + part * CHUNK * 512;
                     let siblings = input
                         .par_chunks(CHUNK)
@@ -363,11 +366,18 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
-                        compact_pending(&mut layers, depth, horizon);
-                        if layers.iter().map(Vec::len).sum::<usize>() > MAX_PENDING_LABELS {
+                    if layers.iter().map(Vec::len).sum::<usize>() > compact_above {
+                        let quality_bound = query.quality_bound(stats)?;
+                        if !quality_bound.root_may_reach_cap() {
                             return Ok(Outcome::Handoff);
                         }
+                        if checks.quality_bound.is_none() {
+                            for layer in &mut layers {
+                                layer.retain(|v| quality_bound.may_reach_cap(v.state));
+                            }
+                        }
+                        let pending = compact_pending(&mut layers, depth, horizon);
+                        compact_above = LARGE_PENDING_LABELS.max(2 * pending);
                     }
                 }
                 query.report(stats.expanded_labels);

@@ -88,8 +88,11 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
 fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
     for backload in [false, true] {
         for target in [1, 100, 120, 220, 300] {
-            for adversarial in [false, true] {
+            for (adversarial, strict) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
                 let mut s = enumeration_settings();
+                s.allow_non_max_quality_solutions = !strict;
                 s.simulator_settings.backload_progress = backload;
                 s.simulator_settings.adversarial = adversarial;
                 s.simulator_settings.max_quality = target;
