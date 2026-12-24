@@ -187,6 +187,8 @@ pub(super) enum Status {
     Complete,
     ProposalLimit,
     Interrupted,
+    /// `Trace` has no index left for the next layer.
+    TraceFull,
 }
 
 // Immutable for every worker in this layer. A block reads its source's
@@ -203,7 +205,7 @@ impl LayerExpansion<'_> {
         self,
         sources: &[Label],
         trace: &Trace,
-        base: usize,
+        base: u32,
         frontier: &mut Frontier,
         stats: &mut Statistics,
     ) -> Status {
@@ -219,9 +221,9 @@ impl LayerExpansion<'_> {
                 sources.len()
             };
             let block = &sources[start..end];
-            let batches = self
-                .expansion
-                .block(self.quality_bound, self.mode, block, base + start);
+            let batches =
+                self.expansion
+                    .block(self.quality_bound, self.mode, block, base + start as u32);
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.len());
             let live = frontier.collect(self.expansion, trace, &batches, stats);
             if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {

@@ -146,11 +146,11 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &[Label], start: usize, remaining: u8) -> Vec<Label> {
+    fn expand(&self, labels: &[Label], start: u32, remaining: u8) -> Vec<Label> {
         let mut out = Vec::new();
         let mut actions = Vec::new();
         let mut blocks = Vec::new();
-        let mut parent = start as u32;
+        let mut parent = start;
         for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
             let effects = run[0].state.effects;
             actions.clear();
@@ -297,7 +297,7 @@ impl<'a> HorizonSolver<'a> {
     // The number of bounds in use that were not built at the start.
     fn optional_bounds(&self) -> usize {
         usize::from(self.query.cached_quality_bound().is_some())
-            + usize::from(self.durability.get().is_some())
+            + usize::from(self.durability.get().is_some_and(Option::is_some))
     }
 
     fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
@@ -363,9 +363,6 @@ impl<'a> HorizonSolver<'a> {
                 let layer = std::mem::take(&mut layers[usize::from(depth) % 4]);
                 let current = into_parts(layer, depth);
                 let count = current.iter().map(Vec::len).sum::<usize>();
-                if u32::try_from(trace.len() + count).is_err() {
-                    return Ok(Outcome::Handoff);
-                }
                 let durability = self.durability_bound(count, stats);
                 let remaining = horizon - depth;
                 // Bound transient storage even when one layer fans out widely.
@@ -379,11 +376,15 @@ impl<'a> HorizonSolver<'a> {
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    let start = trace.record(input.iter().map(Label::entry));
+                    let Some(start) = trace.record(input.iter().map(Label::entry)) else {
+                        return Ok(Outcome::Handoff);
+                    };
                     let siblings = input
                         .par_chunks(CHUNK)
                         .enumerate()
-                        .map(|(i, chunk)| checks.expand(chunk, start + i * CHUNK, remaining))
+                        .map(|(i, chunk)| {
+                            checks.expand(chunk, start + (i * CHUNK) as u32, remaining)
+                        })
                         .collect::<Vec<_>>();
                     stats.expanded_labels += input.len();
                     for out in siblings {

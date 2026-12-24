@@ -4,6 +4,9 @@
 use super::{CheckedSettings, Label, PooledQualityBound, bound::Place, progress::Breakpoints};
 use crate::tropical::shared_action::SharedAction;
 
+/// Labels that one task expands.
+const BATCH: usize = 128;
+
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
     threshold: u16,
@@ -102,12 +105,12 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         sources: &[Label],
-        base: usize,
+        base: u32,
         index: usize,
     ) -> Vec<Label> {
         let mut out = Vec::new();
         // `Trace::record` checked that every index fits.
-        let mut parent = (base + index * 128) as u32;
+        let mut parent = base + (index * BATCH) as u32;
         let mut actions = Vec::new();
         for run in sources.chunk_by(|a, b| a.effects == b.effects) {
             actions.clear();
@@ -134,12 +137,12 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         sources: &[Label],
-        base: usize,
+        base: u32,
     ) -> Vec<Vec<Label>> {
         use rayon::prelude::*;
 
         sources
-            .par_chunks(128)
+            .par_chunks(BATCH)
             .enumerate()
             .map(|(index, batch)| self.batch(quality_bound, mode, batch, base, index))
             .collect()

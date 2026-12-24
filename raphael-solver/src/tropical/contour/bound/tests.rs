@@ -477,3 +477,20 @@ mod priced_examples {
         }
     }
 }
+
+#[test]
+fn a_layout_whose_size_overflows_does_not_fit() {
+    let layout = |slot| Layout {
+        states: 0,
+        live: Vec::new(),
+        window: vec![slot; 2],
+        blocks: Blocks {
+            layers: 2,
+            strips: Vec::new(),
+            origins: vec![0],
+        },
+    };
+    assert!(layout(1).fits());
+    // Two slots of this size add up to 0 if the sum wraps.
+    assert!(!layout(1 << (usize::BITS - 1)).fits());
+}

@@ -65,9 +65,16 @@ impl<'a> TropicalSolver<'a> {
     /// positive progress, quality up to 65534, CP up to 2000 and durability from
     /// 1 to 100. Charges require Stellar Steady Hand.
     ///
-    /// Returns [SolverException::UnsupportedSettings] for unsupported settings and
-    /// [SolverException::Interrupted] for cancellation. The solution callback
-    /// receives only the final macro after replay.
+    /// The solution callback receives only the final macro after replay.
+    ///
+    /// # Errors
+    ///
+    /// - [SolverException::UnsupportedSettings] for unsupported settings.
+    /// - [SolverException::NoSolution] if no macro meets the settings.
+    /// - [SolverException::Interrupted] for cancellation.
+    /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
+    ///   than a `u32` can index.
+    /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");

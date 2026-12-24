@@ -994,8 +994,11 @@ impl Layout {
     fn fits(&self) -> bool {
         let mut cells = self.stored();
         if self.blocks.layers > 1 {
-            cells = cells
-                .saturating_add(self.window.iter().sum())
+            cells = self
+                .window
+                .iter()
+                .copied()
+                .fold(cells, usize::saturating_add)
                 .saturating_add(self.widest());
         }
         cells <= policy::TABLE_CELLS

@@ -54,7 +54,9 @@ impl SearchState {
                 return (self, Status::ProposalLimit);
             }
         }
-        let base = self.trace.record(sources.iter().map(Label::entry));
+        let Some(base) = self.trace.record(sources.iter().map(Label::entry)) else {
+            return (self, Status::TraceFull);
+        };
         let layer = LayerExpansion {
             expansion: Expansion {
                 settings,
@@ -79,8 +81,7 @@ impl SearchState {
             self = next;
             match status {
                 Status::Complete => {}
-                Status::ProposalLimit => return (self, Status::ProposalLimit),
-                Status::Interrupted => return (self, Status::Interrupted),
+                status => return (self, status),
             }
             schedule.solver.query.report(stats.expanded_labels);
             lines += 1;

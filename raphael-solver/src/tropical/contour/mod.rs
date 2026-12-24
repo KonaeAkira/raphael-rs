@@ -285,6 +285,7 @@ impl<'a> ContourSolver<'a> {
         );
         match status {
             Status::Interrupted => Err(SolverException::Interrupted),
+            Status::TraceFull => Err(SolverException::SearchQueueCapacityExceeded),
             Status::ProposalLimit | Status::Complete => Ok(state.frontier.incumbent),
         }
     }
@@ -441,6 +442,7 @@ impl<'a> QualitySweep<'a> {
         );
         match status {
             Status::Interrupted => return Err(SolverException::Interrupted),
+            Status::TraceFull => return Err(SolverException::SearchQueueCapacityExceeded),
             Status::ProposalLimit => unreachable!("only proposals can truncate an interval"),
             Status::Complete => {}
         }

@@ -10,7 +10,12 @@ use wide::i32x4;
 
 type Key = (u16, Effects);
 fn key(s: SimulationState) -> Key {
-    (s.durability, s.effects.strip_quality_effects())
+    // `Graph::compile` allows quality in every state, so `Forbidden` would only duplicate rows.
+    let effects = s
+        .effects
+        .strip_quality_effects()
+        .with_special_quality_state(SpecialQualityState::Normal);
+    (s.durability, effects)
 }
 
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
@@ -61,7 +66,6 @@ impl Graph {
                 unreliable_quality: 0,
                 effects: effects
                     .with_inner_quiet(10)
-                    .with_special_quality_state(SpecialQualityState::Normal)
                     .with_quick_innovation_available(true),
             };
             let mut edges = vec![];

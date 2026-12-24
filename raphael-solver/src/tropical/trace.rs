@@ -34,18 +34,19 @@ impl Trace {
             .map_or(0, |layer| layer.first + layer.entries.len())
     }
 
-    /// Add a layer and return the index of its first entry.
-    pub fn record(&mut self, entries: impl ExactSizeIterator<Item = Entry>) -> usize {
+    /// Add a layer and return the index of its first entry. Return `None` without adding it
+    /// if an index would reach `ROOT`.
+    pub fn record(&mut self, entries: impl ExactSizeIterator<Item = Entry>) -> Option<u32> {
         let first = self.len();
+        let end = first.checked_add(entries.len())?;
+        if end > ROOT as usize {
+            return None;
+        }
         self.layers.push(TraceLayer {
             first,
             entries: entries.collect(),
         });
-        assert!(
-            self.len() <= ROOT as usize,
-            "a parent index must fit in u32"
-        );
-        first
+        Some(first as u32)
     }
 
     fn entry(&self, index: usize) -> Entry {
@@ -117,10 +118,25 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
         let layer = (count..count + size).map(|i| (10 * i as u32, action));
-        assert_eq!(trace.record(layer.collect::<Vec<_>>().into_iter()), count);
+        let first = trace.record(layer.collect::<Vec<_>>().into_iter());
+        assert_eq!(first, Some(count as u32));
         count += size;
     }
     assert_eq!(trace.len(), count);
     let parents: Vec<u32> = (0..count).map(|i| trace.entry(i).0).collect();
     assert_eq!(parents, [0, 10, 20, 30, 40, 50]);
+}
+
+#[test]
+fn a_layer_that_would_reach_the_root_index_is_refused() {
+    let entry = (ROOT, ActionCombo::Single(Action::BasicTouch));
+    let mut trace = Trace {
+        layers: vec![TraceLayer {
+            first: ROOT as usize - 2,
+            entries: Box::new([]),
+        }],
+    };
+    assert_eq!(trace.record([entry; 3].into_iter()), None);
+    assert_eq!(trace.len(), ROOT as usize - 2);
+    assert_eq!(trace.record([entry; 2].into_iter()), Some(ROOT - 2));
 }
