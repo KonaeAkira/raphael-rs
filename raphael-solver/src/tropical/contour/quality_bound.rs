@@ -15,14 +15,8 @@ pub(super) struct Ceiling {
 }
 
 impl Ceiling {
-    pub(super) fn from_root(target: u16, bound: i32) -> Self {
-        let upper = if bound < 0 {
-            0
-        } else if bound >= i32::from(target) {
-            target
-        } else {
-            bound as u16
-        };
+    pub(super) fn from_root(target: u16, bound: Option<u32>) -> Self {
+        let upper = bound.map_or(0, |bound| bound.min(u32::from(target)) as u16);
         Self { target, upper }
     }
 
@@ -62,7 +56,7 @@ impl PooledQualityBound {
         let target = sim.max_quality;
         let root = match &table {
             Some(bound) => bound.upper(SimulationState::new(&sim)),
-            None => i32::from(target),
+            None => Some(u32::from(target)),
         };
         Ok(Self {
             ceiling: Ceiling::from_root(target, root),
@@ -73,7 +67,7 @@ impl PooledQualityBound {
     #[cfg(test)]
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
-            ceiling: Ceiling::from_root(target, i32::from(target)),
+            ceiling: Ceiling::from_root(target, Some(u32::from(target))),
             table: None,
         }
     }
@@ -91,11 +85,12 @@ impl PooledQualityBound {
         self.ceiling
     }
 
+    /// Return `None` if the state cannot finish.
     #[inline]
-    pub(super) fn upper(&self, state: SimulationState) -> i32 {
+    pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.table {
             Some(bound) => bound.upper(state),
-            None => i32::from(self.ceiling.target),
+            None => Some(u32::from(self.ceiling.target)),
         }
     }
 
@@ -105,6 +100,6 @@ impl PooledQualityBound {
 
     #[inline]
     pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
-        self.upper(state) >= i32::from(self.ceiling.target)
+        self.upper(state) >= Some(u32::from(self.ceiling.target))
     }
 }

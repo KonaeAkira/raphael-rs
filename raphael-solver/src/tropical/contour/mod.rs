@@ -24,7 +24,7 @@ use crate::{AtomicFlag, SolverSettings, actions::FULL_SEARCH_ACTIONS};
 use crate::{
     SolverException,
     actions::{ActionCombo, use_action_combo},
-    tropical::{Candidate, CheckedSettings, Query, Score, Statistics},
+    tropical::{Candidate, CheckedSettings, Query, Score, Statistics, best_quality},
     utils::ScopedTimer,
 };
 use expand::SearchMode;
@@ -49,20 +49,27 @@ const _: () = assert!(size_of::<Label>() >= 24);
 const _: () = assert!(size_of::<(usize, ActionCombo)>() >= 1);
 
 impl Label {
+    // The final quality of any suffix is min(quality + b, best_quality + a), where
+    // a and b depend only on the suffix. Compare both, and require both to be
+    // greater before a longer duration is allowed.
     fn dominates(self, r: Self, ceiling: Ceiling) -> bool {
         let a = self.state;
         let b = r.state;
         a.cp >= b.cp
             && a.durability >= b.durability
             && a.quality >= b.quality
-            && (self.duration <= r.duration || ceiling.below_cap() && a.quality > b.quality)
+            && best_quality(a) >= best_quality(b)
+            && (self.duration <= r.duration
+                || ceiling.below_cap()
+                    && a.quality > b.quality
+                    && best_quality(a) > best_quality(b))
     }
     fn key(&self) -> (u64, u16) {
         (self.state.effects.into_bits(), self.state.progress)
     }
 }
 
-// Exact at fixed depth under normal conditions. Higher durability may
+// Exact at fixed depth. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
 fn reduce(v: &mut [Label], ceiling: Ceiling) -> usize {
     use std::ops::Range;
@@ -439,11 +446,6 @@ mod feasibility {
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
         settings.simulator_settings.max_progress += 1;
         assert_eq!(run(settings), Err(SolverException::NoSolution));
-        settings.simulator_settings.adversarial = true;
-        assert!(matches!(
-            run(settings),
-            Err(SolverException::UnsupportedSettings(_))
-        ));
     }
 }
 
@@ -476,7 +478,7 @@ mod stellar {
             }
         }
         if let Some((q, ..)) = best {
-            assert!(bound.upper(s) >= i32::from(q), "{s:?}");
+            assert!(bound.upper(s) >= Some(u32::from(q)), "{s:?}");
         }
         best
     }
@@ -582,7 +584,7 @@ mod stellar {
                     continue;
                 };
                 // A real first floor never exceeds the root ceiling.
-                if bound.upper(SimulationState::new(sim)) <= i32::from(best.0) {
+                if bound.upper(SimulationState::new(sim)) <= Some(u32::from(best.0)) {
                     continue;
                 }
                 let solver = ContourSolver::new(&query, &mut stats).unwrap();
@@ -620,7 +622,7 @@ mod stellar {
                 );
                 // Several bands must fail before the optimum is reached.
                 for gap in [2, 5, 40] {
-                    if bound.upper(SimulationState::new(sim)) < i32::from(best.0 + gap) {
+                    if bound.upper(SimulationState::new(sim)) < Some(u32::from(best.0 + gap)) {
                         continue;
                     }
                     let span = NonZeroU16::new(gap.div_ceil(4)).unwrap();

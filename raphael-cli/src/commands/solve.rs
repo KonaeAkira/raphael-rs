@@ -98,7 +98,7 @@ pub struct SolveArgs {
     #[arg(long, default_value_t = false)]
     pub backload_progress: bool,
 
-    /// Search algorithm to use. Tropical is experimental and does not support adversarial mode
+    /// Search algorithm to use. Tropical is experimental
     #[arg(long, value_enum, default_value_t = Solver::Stock)]
     pub solver: Solver,
 

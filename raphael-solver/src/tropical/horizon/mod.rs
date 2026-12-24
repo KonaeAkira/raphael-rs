@@ -6,7 +6,9 @@
 mod bound;
 mod durability;
 
-use super::{Candidate, CheckedSettings, Query, Score, Statistics, contour::PooledQualityBound};
+use super::{
+    Candidate, CheckedSettings, Query, Score, Statistics, best_quality, contour::PooledQualityBound,
+};
 use crate::{
     SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
@@ -35,18 +37,17 @@ struct Label {
 
 impl Label {
     // A larger progress value can force premature completion. Keep it exact.
-    fn key(&self) -> (u64, u16, u16, u16) {
+    fn key(&self) -> (u64, u16, u16) {
         (
             self.state.effects.into_bits(),
             self.state.progress,
             self.state.durability,
-            self.state.unreliable_quality,
         )
     }
-    #[cfg(test)]
     fn covers(&self, other: &Self) -> bool {
         self.state.cp >= other.state.cp
             && self.state.quality >= other.state.quality
+            && best_quality(self.state) >= best_quality(other.state)
             && self.duration <= other.duration
     }
 }
@@ -61,20 +62,27 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
             Reverse(x.state.cp),
             x.duration,
             Reverse(x.state.quality),
+            Reverse(x.state.unreliable_quality),
         )
     });
     // Every action waits two or three seconds. best[t] includes all
     // waits through 2 * depth + t. Zero means no earlier label.
     let mut best = [0u32; MAX_HORIZON as usize + 1];
     let mut used = 0;
+    let mut group = 0;
     for i in 0..labels.len() {
         let x = labels[i];
         if used == 0 || labels[used - 1].key() != x.key() {
+            group = used;
             best[..=usize::from(depth)].fill(0);
         }
         let t = usize::from(x.duration - 2 * u16::from(depth));
         let q = 1 + u32::from(x.state.quality);
-        if best[t] >= q {
+        // `best` holds only `quality`, which is enough to cover a label without
+        // `unreliable_quality`. For the others, look for one label that covers both.
+        if best[t] >= q
+            && (x.state.unreliable_quality == 0 || labels[group..used].iter().any(|y| y.covers(&x)))
+        {
             continue;
         }
         for y in &mut best[t..=usize::from(depth)] {

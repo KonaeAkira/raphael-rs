@@ -50,7 +50,7 @@ fn progress_and_quality_use_different_targets() {
     let query = Query::new(settings, &stop, &|_| {}).unwrap();
     let quality_bound = query.quality_bound(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
-    assert_eq!(quality_bound.upper(root), 100);
+    assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_cap(root));
     assert_eq!(
         ContourSolver::solve(&query, &mut stats)

@@ -172,7 +172,13 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let mut dropped = 0;
-    for ceiling in [Ceiling::from_root(10, 10), Ceiling::from_root(10, 5)] {
+    for (ceiling, losses) in [
+        Ceiling::from_root(10, Some(10)),
+        Ceiling::from_root(10, Some(5)),
+    ]
+    .into_iter()
+    .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
+    {
         let mut expanded = Expanded::new();
         let mut before: Vec<Label> = Vec::new();
         for _ in 0..4 {
@@ -183,6 +189,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                     state.cp = rng.random_range(0..6);
                     state.durability = rng.random_range(0..6);
                     state.quality = rng.random_range(0..6);
+                    state.unreliable_quality = rng.random_range(0..losses);
                     Label {
                         state,
                         duration: rng.random_range(0..6),

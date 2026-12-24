@@ -88,11 +88,14 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
 fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
     for backload in [false, true] {
         for target in [1, 100, 120, 220, 300] {
-            let mut s = enumeration_settings();
-            s.simulator_settings.backload_progress = backload;
-            s.simulator_settings.max_quality = target;
-            let stop = AtomicFlag::new();
-            check_enumeration(&Query::new(s, &stop, &|_| {}).unwrap());
+            for adversarial in [false, true] {
+                let mut s = enumeration_settings();
+                s.simulator_settings.backload_progress = backload;
+                s.simulator_settings.adversarial = adversarial;
+                s.simulator_settings.max_quality = target;
+                let stop = AtomicFlag::new();
+                check_enumeration(&Query::new(s, &stop, &|_| {}).unwrap());
+            }
         }
     }
 }
@@ -136,7 +139,10 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
 #[test]
 fn cp_sweep_matches_pairwise_dominance() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
-    for depth in [0, 1, 8, MAX_HORIZON] {
+    for (depth, losses) in [0, 1, 8, MAX_HORIZON]
+        .into_iter()
+        .flat_map(|depth| [1, 13].map(|losses| (depth, losses)))
+    {
         let mut labels: Vec<_> = (0..341usize)
             .map(|i| {
                 let mut state = SimulationState::new(&sim);
@@ -147,6 +153,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 } else {
                     ((i * 37) % 79) as u16
                 };
+                state.unreliable_quality = ((i * 5) % losses).saturating_sub(6) as u16;
                 Label {
                     state,
                     duration: u16::from(depth) * 2 + (i % (usize::from(depth) + 1)) as u16,

@@ -8,13 +8,16 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
             Row {
                 original: NodeId(i),
                 limit: 419,
-                arcs: vec![Arc {
-                    child: RowId(((i + 1) % 5) as u32),
-                    start: delay,
-                    gain,
-                    delay,
-                    quality: 0,
-                }],
+                arcs: Moves {
+                    single: vec![Arc {
+                        child: RowId(((i + 1) % 5) as u32),
+                        start: delay,
+                        gain,
+                        delay,
+                        quality: 0,
+                    }],
+                    either: Vec::new(),
+                },
             }
         })
         .collect();
@@ -36,13 +39,16 @@ fn progress_price_must_cover_a_cycle_before_dropping_columns() {
     let rows = [Row {
         original: NodeId(0),
         limit: 0,
-        arcs: vec![Arc {
-            child: RowId(0),
-            start: 0,
-            gain: 3,
-            delay: 8,
-            quality: 0,
-        }],
+        arcs: Moves {
+            single: vec![Arc {
+                child: RowId(0),
+                start: 0,
+                gain: 3,
+                delay: 8,
+                quality: 0,
+            }],
+            either: Vec::new(),
+        },
     }];
     let mut credit = [0];
     // At rate 2, each trip around the loop still gains 8 * 3 - 2 * 8.
@@ -64,22 +70,25 @@ fn read_cell_distinguishes_missing_lanes_from_zero() {
         demand,
         earned: 0,
     };
-    assert_eq!(read_cell(&[], 0, strip, cell(2), 13), 13);
-    assert_eq!(read_cell(&[], 0, strip, cell(3), 13), -1);
+    assert_eq!(read_cell(&[], 0, strip, cell(2), 13), Some(13));
+    assert_eq!(read_cell(&[], 0, strip, cell(3), 13), None);
     let one = Strip::unaligned(3, 1);
-    assert_eq!(read_cell(&[65522], 0, one, cell(3), 13), 0);
+    assert_eq!(read_cell(&[65522], 0, one, cell(3), 13), Some(0));
 }
 
 #[test]
-fn read_cell_retains_signed_deficit_and_raw_quality() {
+fn read_cell_reports_a_deficit_and_keeps_raw_quality() {
     let strip = Strip::unaligned(0, 1);
     let cell = |earned| Lookup {
         row: RowId(0),
         demand: 0,
         earned,
     };
-    assert_eq!(read_cell(&[0], 0, strip, cell(0), 0), -65535);
-    assert_eq!(read_cell(&[65535], 0, strip, cell(65535), 65535), 131070);
+    assert_eq!(read_cell(&[0], 0, strip, cell(0), 0), None);
+    assert_eq!(
+        read_cell(&[65535], 0, strip, cell(65535), 65535),
+        Some(131070)
+    );
 }
 
 #[test]
@@ -92,8 +101,8 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
         demand,
         earned: 4,
     };
-    assert_eq!(read_cell(&values, 1, strip, cell(lo), 5), 8);
-    assert_eq!(read_cell(&values, 1, strip, cell(usize::MAX), 5), 9);
+    assert_eq!(read_cell(&values, 1, strip, cell(lo), 5), Some(8));
+    assert_eq!(read_cell(&values, 1, strip, cell(usize::MAX), 5), Some(9));
 }
 
 #[test]
@@ -132,27 +141,6 @@ fn shifted_budget_covers_refunds_and_zero_balance() {
 fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
     let active = BudgetSchedule::active(&[10, -1, 5, 9, 5]);
     assert_eq!(active, [NodeId(0), NodeId(3), NodeId(2), NodeId(4)]);
-}
-
-#[test]
-fn assigning_children_preserves_first_discovery_and_duplicate_edges() {
-    let root = Effects::initial(&crate::tropical::tests::settings(&[]).simulator_settings);
-    let mut other = root;
-    other.set_great_strides(3);
-    let mut nodes = EffectIndex::new(root);
-    let raw = [other, root, other].map(|child| Edge {
-        child,
-        progress: 0,
-        cp: 0,
-        dur: 0,
-        quality: 0,
-    });
-    let row = nodes.assign_child_ids(raw.to_vec());
-    assert_eq!(nodes.by_id, [root, other]);
-    assert_eq!(
-        row.iter().map(|edge| edge.child).collect::<Vec<_>>(),
-        [NodeId(1), NodeId(0), NodeId(1)]
-    );
 }
 
 #[test]
@@ -218,8 +206,7 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
     }
 }
 
-#[test]
-fn a_block_stores_the_maximum_of_its_layers() {
+fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
     let stop = AtomicFlag::new();
     let mut settings = crate::tropical::tests::settings(&[]);
     let sim = &mut settings.simulator_settings;
@@ -230,7 +217,8 @@ fn a_block_stores_the_maximum_of_its_layers() {
     sim.base_progress = 250;
     sim.base_quality = 250;
     sim.job_level = 100;
-    sim.allowed_actions = ActionMask::regular();
+    sim.allowed_actions = allowed_actions;
+    sim.adversarial = adversarial;
     let graph = Graph::compile(
         CheckedSettings::new(settings).unwrap(),
         &stop,
@@ -280,8 +268,31 @@ fn a_block_stores_the_maximum_of_its_layers() {
     }
 }
 
+#[test]
+fn a_block_stores_the_maximum_of_its_layers() {
+    check_blocks(ActionMask::regular(), false);
+}
+
+// The longest delay here belongs to Preparatory Touch when Poor can hit it. The combo
+// of Basic Touch and Standard Touch replaces it everywhere else.
+#[test]
+fn blocks_keep_the_layers_that_only_a_pair_reads() {
+    use Action::*;
+    let actions = [
+        BasicSynthesis,
+        BasicTouch,
+        StandardTouch,
+        PreparatoryTouch,
+        WasteNot,
+    ];
+    let mask = actions.iter().fold(ActionMask::none(), |m, &a| m.add(a));
+    check_blocks(mask, true);
+}
+
 mod priced_examples {
     use super::*;
+    use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
+    use rustc_hash::FxHashMap;
 
     #[test]
     fn price_specialists_only_when_the_exact_table_does_not_fit() {
@@ -304,7 +315,7 @@ mod priced_examples {
             )
             .unwrap()
             .unwrap();
-            assert_eq!(bound.graph.specialists, expected);
+            assert_eq!(bound.graph.relaxation, expected);
             assert!(bound.table.schedule.layout.blocks.layers > 1);
         }
     }
@@ -355,7 +366,7 @@ mod priced_examples {
                 for (&s, &score) in &best {
                     if let Some(q) = score {
                         assert!(
-                            table.upper(s) >= i32::from(q),
+                            table.upper(s) >= Some(u32::from(q)),
                             "{s:?} {sim:?} {progress_scale} {layers} {q}"
                         );
                     }
@@ -416,6 +427,53 @@ mod priced_examples {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn adversarial_bounds_cover_every_reachable_state() {
+        use Action::*;
+        for (max_cp, max_durability, max_progress, actions) in [
+            (
+                64,
+                40,
+                205,
+                &[
+                    BasicSynthesis,
+                    BasicTouch,
+                    StandardTouch,
+                    AdvancedTouch,
+                    Observe,
+                    QuickInnovation,
+                ][..],
+            ),
+            (
+                90,
+                30,
+                505,
+                &[
+                    BasicSynthesis,
+                    Groundwork,
+                    PreparatoryTouch,
+                    PreciseTouch,
+                    TricksOfTheTrade,
+                    HeartAndSoul,
+                    GreatStrides,
+                    ByregotsBlessing,
+                    WasteNot,
+                ],
+            ),
+        ] {
+            let mut settings = crate::tropical::tests::settings(actions);
+            let sim = &mut settings.simulator_settings;
+            sim.adversarial = true;
+            sim.max_cp = max_cp;
+            sim.max_durability = max_durability;
+            sim.max_progress = max_progress;
+            sim.base_progress = 101;
+            sim.base_quality = 101;
+            sim.max_quality = 4000;
+            check_suffixes(settings);
         }
     }
 }

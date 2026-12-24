@@ -4,19 +4,17 @@
 mod strip;
 
 use super::policy;
-use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
+use crate::tropical::graph::{self, GraphError, Moves, NodeId, Relaxation, Step, WorstCase};
 use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use strip::Strip;
 
-const CP: u16 = 2000;
-const DUR: u16 = 100;
 const W: usize = 8;
 
 /// Why a table was not built. Cancellation is a `SolverException` instead,
@@ -152,6 +150,7 @@ impl Budget {
     fn demand(self, p: i32) -> usize {
         (p.max(0) as usize * 1000).div_ceil((self.base * self.grid.progress_scale) as usize)
     }
+    #[inline(always)]
     fn state(self, s: SimulationState, phase: i32) -> i32 {
         let d = i32::from(s.durability / 5)
             + 1
@@ -219,6 +218,11 @@ impl Specialists {
             })
             .sum()
     }
+}
+
+impl Relaxation for Specialists {
+    type Edge = Edge;
+    const NODE_LIMIT: usize = policy::GRAPH_LIMIT;
 
     fn key(self, mut e: Effects) -> Effects {
         if let Self::Priced {
@@ -236,17 +240,19 @@ impl Specialists {
         if e.great_strides() > 0 {
             e.set_great_strides(3);
         }
-        if e.adversarial_guard_active() {
-            e.set_special_quality_state(SpecialQualityState::Normal);
-        }
         e
     }
-}
 
-/// Discovery order in the complete effect graph.
-#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
-#[repr(transparent)]
-struct NodeId(usize);
+    fn edge(self, step: Step, child: NodeId, quality: u16) -> Edge {
+        Edge {
+            child,
+            cp: step.cp + self.charge(step.action),
+            progress: step.progress,
+            dur: step.dur,
+            quality: i32::from(quality),
+        }
+    }
+}
 
 /// Only reachable nodes get a row, in descending order of remaining budget.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
@@ -260,198 +266,15 @@ impl From<RowId> for usize {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
-struct Edge<D = NodeId> {
-    child: D,
+struct Edge {
+    child: NodeId,
     cp: i32,
     progress: i32,
     dur: i32,
     quality: i32,
 }
 
-// A transition is first expressed in effect keys. The graph builder
-// gives these keys dense indices as it encounters them.
-struct Projector {
-    specialists: Specialists,
-    settings: crate::SolverSettings,
-    mm: i32,
-}
-
-enum Projection {
-    Skip,
-    Single(Edge<Effects>),
-    Groundwork(Edge<Effects>, Edge<Effects>),
-}
-
-impl Projector {
-    fn new(settings: CheckedSettings, specialists: Specialists) -> Self {
-        let mut settings = *settings;
-        let sim = &mut settings.simulator_settings;
-        let mm = i32::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1;
-        sim.max_cp = CP + 20;
-        sim.max_progress = u16::MAX;
-        Self {
-            settings,
-            mm,
-            specialists,
-        }
-    }
-
-    fn tick(&self, effects: Effects) -> Option<Edge<Effects>> {
-        let child = self
-            .specialists
-            .key(effects.tick_down().with_combo(Combo::None));
-        if child.into_bits() == effects.into_bits() {
-            return None;
-        }
-        Some(Edge {
-            child,
-            cp: 0,
-            progress: 0,
-            dur: 0,
-            quality: 0,
-        })
-    }
-
-    fn covered_by_tick(action: ActionCombo) -> bool {
-        // A free tick covers these actions. The budget pays for repairs
-        // and Trained Perfection separately.
-        matches!(
-            action,
-            ActionCombo::Single(
-                Action::MasterMend
-                    | Action::ImmaculateMend
-                    | Action::Manipulation
-                    | Action::TrainedPerfection
-                    | Action::Observe
-            )
-        )
-    }
-
-    fn short_groundwork(action: ActionCombo, effects: Effects) -> bool {
-        matches!(action, ActionCombo::Single(Action::Groundwork)) && effects.waste_not() == 0
-    }
-
-    fn project(&self, effects: Effects, action: ActionCombo) -> Option<Projection> {
-        if Self::covered_by_tick(action) {
-            return Some(Projection::Skip);
-        }
-        // Trained Eye reads accumulated quality. Its opener guard can
-        // survive only Heart and Soul and Quick Innovation, both worth zero.
-        let state = SimulationState {
-            effects,
-            cp: CP,
-            durability: DUR,
-            progress: 0,
-            quality: 0,
-            unreliable_quality: 0,
-        };
-        let Ok(after) = use_action_combo(&self.settings, state, action) else {
-            return Some(Projection::Skip);
-        };
-        self.reward(effects, action, after)
-    }
-
-    fn reward(
-        &self,
-        effects: Effects,
-        action: ActionCombo,
-        after: SimulationState,
-    ) -> Option<Projection> {
-        if after.progress == u16::MAX {
-            return None;
-        }
-        let progress = i32::from(after.progress)
-            + if after.effects.muscle_memory() != 0 {
-                self.mm
-            } else {
-                0
-            };
-        let edge = Edge {
-            child: self.specialists.key(after.effects),
-            cp: i32::from(CP) - i32::from(after.cp) + self.specialists.charge(action),
-            progress,
-            dur: (i32::from(DUR) - i32::from(after.durability)) / 5,
-            quality: i32::from(after.quality),
-        };
-        if Self::short_groundwork(action, effects) {
-            let short = Edge {
-                dur: 2,
-                progress: progress / 2,
-                ..edge
-            };
-            Some(Projection::Groundwork(edge, short))
-        } else {
-            Some(Projection::Single(edge))
-        }
-    }
-
-    fn row(&self, effects: Effects) -> Option<Vec<Edge<Effects>>> {
-        let mut row = Vec::with_capacity(FULL_SEARCH_ACTIONS.len() + 1);
-        if let Some(tick) = self.tick(effects) {
-            row.push(tick);
-        }
-        for action in FULL_SEARCH_ACTIONS {
-            match self.project(effects, action)? {
-                Projection::Skip => {}
-                Projection::Single(edge) => row.push(edge),
-                Projection::Groundwork(full, short) => {
-                    row.push(full);
-                    row.push(short);
-                }
-            }
-        }
-        Some(row)
-    }
-}
-
-struct EffectIndex {
-    by_effects: FxHashMap<Effects, NodeId>,
-    by_id: Vec<Effects>,
-}
-
-impl EffectIndex {
-    fn new(start: Effects) -> Self {
-        let mut by_effects = FxHashMap::default();
-        by_effects.insert(start, NodeId(0));
-        Self {
-            by_effects,
-            by_id: vec![start],
-        }
-    }
-
-    fn get_or_insert(&mut self, effects: Effects) -> NodeId {
-        *self.by_effects.entry(effects).or_insert_with(|| {
-            let id = NodeId(self.by_id.len());
-            self.by_id.push(effects);
-            id
-        })
-    }
-
-    fn assign_child_ids(&mut self, raw: Vec<Edge<Effects>>) -> Vec<Edge> {
-        let mut row = Vec::with_capacity(raw.len());
-        for edge in raw {
-            let child = self.get_or_insert(edge.child);
-            row.push(Edge {
-                child,
-                cp: edge.cp,
-                progress: edge.progress,
-                dur: edge.dur,
-                quality: edge.quality,
-            });
-        }
-        // Keep discovery order. The scheduled frontier groups the packed
-        // arcs and removes dominated ones, including exact duplicates.
-        row
-    }
-}
-
-struct Graph {
-    specialists: Specialists,
-    sim: Settings,
-    nodes: EffectIndex,
-    edges: Vec<Vec<Edge>>,
-    mm: i32,
-}
+type Graph = graph::Graph<Specialists>;
 
 impl Graph {
     fn compile(
@@ -459,38 +282,29 @@ impl Graph {
         stop: &AtomicFlag,
         specialists: Specialists,
     ) -> Result<Result<Self, Refusal>, SolverException> {
-        let sim = &settings.simulator_settings;
-        let start = specialists.key(Effects::initial(sim));
-        let projector = Projector::new(settings, specialists);
-        let mut nodes = EffectIndex::new(start);
-        let mut edges = Vec::new();
-        while edges.len() < nodes.by_id.len() {
-            if stop.is_set() {
-                return Err(SolverException::Interrupted);
+        let mut graph = match Self::build(specialists, settings, stop) {
+            Ok(graph) => graph,
+            Err(GraphError::Interrupted) => return Err(SolverException::Interrupted),
+            Err(GraphError::TooLarge) => return Ok(Err(Refusal::GraphTooLarge)),
+            Err(GraphError::Unrepresentable) => return Ok(Err(Refusal::Unrepresentable)),
+        };
+        // A tick is a free edge here.
+        let ticks = std::mem::take(&mut graph.tick);
+        for (i, (row, child)) in graph.edges.iter_mut().zip(ticks).enumerate() {
+            if child != NodeId(i) {
+                row.single.push(Edge {
+                    child,
+                    ..Edge::default()
+                });
             }
-            if nodes.by_id.len() > policy::GRAPH_LIMIT {
-                return Ok(Err(Refusal::GraphTooLarge));
-            }
-            let effects = nodes.by_id[edges.len()];
-            let Some(raw) = projector.row(effects) else {
-                return Ok(Err(Refusal::Unrepresentable));
-            };
-            let row = nodes.assign_child_ids(raw);
-            edges.push(row);
         }
-        Ok(Ok(Self {
-            specialists,
-            nodes,
-            edges,
-            mm: projector.mm,
-            sim: settings.simulator_settings,
-        }))
+        Ok(Ok(graph))
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
-        let mut phase = Vec::with_capacity(self.nodes.by_id.len());
-        for &effects in &self.nodes.by_id {
-            phase.push(budget.phase(effects));
+        let mut phase = Vec::with_capacity(self.nodes().len());
+        for node in self.nodes() {
+            phase.push(budget.phase(node.effects));
         }
         phase
     }
@@ -499,7 +313,7 @@ impl Graph {
         // Compute one maximum against a fixed row input. A self-edge
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
-        for e in &self.edges[i] {
+        for e in self.edges[i].iter() {
             let NodeId(child) = e.child;
             let lag = budget.cost(e.cp, e.dur, phase[i] - phase[child]);
             best = best.max(offset[child] + 1 - lag);
@@ -541,6 +355,13 @@ struct Arc {
 }
 
 impl Arc {
+    fn covers(self, b: Self) -> bool {
+        self.delay <= b.delay
+            && self.start <= b.start
+            && self.gain >= b.gain
+            && self.quality >= b.quality
+    }
+
     // X counts elapsed ticks. At X = -rate this contributes 8 * gain - rate * delay.
     fn progress_term(&self) -> Monomial<1> {
         Monomial::new(8 * i32::from(self.gain), [i32::from(self.delay)])
@@ -558,14 +379,10 @@ fn frontier(v: &mut [Arc]) -> usize {
     // including exact ties only once.
     use std::ops::Range;
 
-    fn covers(a: Arc, b: Arc) -> bool {
-        a.delay <= b.delay && a.start <= b.start && a.gain >= b.gain && a.quality >= b.quality
-    }
-
     fn covered(v: &[Arc], a: Arc) -> bool {
         let mut k = 0;
         while k < v.len() {
-            if covers(v[k], a) {
+            if v[k].covers(a) {
                 return true;
             }
             k += 1;
@@ -577,7 +394,7 @@ fn frontier(v: &mut [Arc]) -> usize {
         let mut j = run.start;
         let mut used = run.end;
         while j < used {
-            if covers(a, v[j]) {
+            if a.covers(v[j]) {
                 used -= 1;
                 v[j] = v[used];
             } else {
@@ -615,7 +432,7 @@ struct Row {
     #[cfg(test)]
     original: NodeId,
     limit: usize,
-    arcs: Vec<Arc>,
+    arcs: Moves<Arc>,
 }
 // Nonnegative potentials give a progress bound on EVERY walk, including
 // a prefix stopped before a finish.
@@ -623,7 +440,7 @@ impl Row {
     fn required_credit(&self, credit: &[i64], slope: i64, current: i64) -> i64 {
         let tick_price = [-slope];
         let mut best = MaxPlus(current);
-        for e in &self.arcs {
+        for e in self.arcs.iter() {
             let gain = e.progress_term().eval(tick_price, 1);
             best = algebra::relax(best, MaxPlus(credit[usize::from(e.child)]), gain);
         }
@@ -850,7 +667,7 @@ impl<'a> Past<'a> {
 
 // Read only the completed layers. The caller has handed this task
 // exclusive access to one initially zero destination row.
-#[inline]
+#[inline(always)]
 fn fill_row(dst: &mut [u16], past: Past<'_>, arcs: &[Arc], t: usize, bias: u16) {
     let to = past.strips[t];
     let mut i = 0;
@@ -862,6 +679,26 @@ fn fill_row(dst: &mut [u16], past: Past<'_>, arcs: &[Arc], t: usize, bias: u16) 
         let prev = t - a.delay as usize;
         relax_strip(dst, to, past.row(prev, a.child), past.strips[prev], a, bias);
         i += 1;
+    }
+}
+
+// Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
+#[cold]
+#[inline(never)]
+fn fill_either(dst: &mut [u16], past: Past<'_>, touches: &[[Arc; 2]], t: usize, bias: u16) {
+    let mut normal = vec![0; dst.len()];
+    let mut poor = vec![0; dst.len()];
+    for [a, b] in touches {
+        if usize::from(a.start) > t {
+            return;
+        }
+        normal.fill(0);
+        poor.fill(0);
+        fill_row(&mut normal, past, std::slice::from_ref(a), t, bias);
+        fill_row(&mut poor, past, std::slice::from_ref(b), t, bias);
+        for ((v, &a), &b) in dst.iter_mut().zip(&normal).zip(&poor) {
+            *v = (*v).max(a.min(b));
+        }
     }
 }
 
@@ -891,11 +728,18 @@ pub(super) struct Bound {
 struct Lookup {
     row: RowId,
     demand: usize,
-    earned: u16,
+    earned: u32,
 }
 
+// Return `None` if the cell cannot finish.
 #[inline]
-fn read_cell(values: &[u16], origin: usize, strip: Strip, cell: Lookup, target: u16) -> i32 {
+fn read_cell(
+    values: &[u16],
+    origin: usize,
+    strip: Strip,
+    cell: Lookup,
+    target: u16,
+) -> Option<u32> {
     let (lo, width) = (strip.lo(), strip.width());
     let Lookup {
         row,
@@ -903,13 +747,13 @@ fn read_cell(values: &[u16], origin: usize, strip: Strip, cell: Lookup, target: 
         earned,
     } = cell;
     if demand < lo {
-        return i32::from(target);
+        return Some(u32::from(target));
     }
     if demand - lo >= width {
-        return -1;
+        return None;
     }
     let code = values[origin + usize::from(row) * width + (demand - lo)];
-    i32::from(earned) + i32::from(code) - i32::from(u16::MAX - target)
+    (earned + u32::from(code)).checked_sub(u32::from(u16::MAX - target))
 }
 
 struct BudgetSchedule {
@@ -961,9 +805,9 @@ impl RowIndex {
         }))
     }
 
-    fn row(&self, node: NodeId, edges: &[Edge]) -> Option<Row> {
+    fn row(&self, node: NodeId, edges: &Moves<Edge>) -> Option<Row> {
         let mut arcs = Vec::new();
-        for e in edges {
+        for e in &edges.single {
             if let Packed::Active(arc) = self.pack(node, e)? {
                 arcs.push(arc);
             }
@@ -973,15 +817,36 @@ impl RowIndex {
         let kept = frontier(&mut arcs);
         arcs.truncate(kept);
         arcs.sort_unstable_by_key(|e| e.start);
+        let mut either: Vec<[Arc; 2]> = Vec::new();
+        for [normal, poor] in &edges.either {
+            if let (Packed::Active(normal), Packed::Active(poor)) =
+                (self.pack(node, normal)?, self.pack(node, poor)?)
+            {
+                // The outcomes have the same cost, and `Budget::phase` reads only effects.
+                debug_assert_eq!(normal.start, poor.start);
+                let covers = |a: &[Arc; 2], b: &[Arc; 2]| {
+                    (0..2).all(|i| a[i].child == b[i].child && a[i].covers(b[i]))
+                };
+                let new = [normal, poor];
+                if !either.iter().any(|old| covers(old, &new)) {
+                    either.retain(|old| !covers(&new, old));
+                    either.push(new);
+                }
+            }
+        }
+        either.sort_unstable_by_key(|[normal, _]| normal.start);
         Some(Row {
             #[cfg(test)]
             original: node,
             limit: self.hi[node.0] as usize,
-            arcs,
+            arcs: Moves {
+                single: arcs,
+                either,
+            },
         })
     }
 
-    fn rows(&self, edges: &[Vec<Edge>]) -> Option<Vec<Row>> {
+    fn rows(&self, edges: &[Moves<Edge>]) -> Option<Vec<Row>> {
         self.active
             .par_iter()
             .map(|&node| self.row(node, &edges[node.0]))
@@ -1055,7 +920,10 @@ impl Layout {
     }
 
     fn plan(rows: &[Row], strips: &[Strip], layers: usize) -> Option<Self> {
-        let delays = rows.iter().flat_map(|row| &row.arcs).map(|arc| arc.delay);
+        let delays = rows
+            .iter()
+            .flat_map(|row| row.arcs.iter())
+            .map(|arc| arc.delay);
         let slots = usize::from(delays.max().unwrap_or(1));
         let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
@@ -1119,8 +987,8 @@ impl Layout {
 
 impl Graph {
     fn budget_schedule(&self, grid: Grid) -> Option<BudgetSchedule> {
-        let sim = &self.sim;
-        let budget = Budget::new(sim, grid, self.specialists);
+        let sim = &self.settings.simulator_settings;
+        let budget = Budget::new(sim, grid, self.relaxation);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let offset = self.offsets(budget, &phase)?;
@@ -1148,7 +1016,7 @@ impl Graph {
             if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
                 continue;
             }
-            for e in &self.edges[i] {
+            for e in self.edges[i].iter() {
                 let NodeId(child) = e.child;
                 let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[child]);
                 let next = y + offset[child];
@@ -1184,7 +1052,7 @@ impl Graph {
         grid: Grid,
         stop: &AtomicFlag,
     ) -> Result<Result<Schedule, Refusal>, SolverException> {
-        let sim = &self.sim;
+        let sim = &self.settings.simulator_settings;
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
@@ -1288,7 +1156,7 @@ impl Graph {
         // Lookups do not follow transitions. Free them before the search.
         bound.graph.edges = Vec::new();
         for row in &mut bound.table.schedule.rows {
-            row.arcs = Vec::new();
+            row.arcs = Moves::new();
         }
         bound
     }
@@ -1318,7 +1186,11 @@ struct Layer<'a> {
 
 impl ChunkUpdate<Row> for Layer<'_> {
     fn apply(&self, dst: &mut [u16], row: &Row) {
-        fill_row(dst, self.past, &row.arcs, self.t, self.bias);
+        fill_row(dst, self.past, &row.arcs.single, self.t, self.bias);
+        // This is empty in normal mode.
+        if !row.arcs.either.is_empty() {
+            fill_either(dst, self.past, &row.arcs.either, self.t, self.bias);
+        }
     }
 }
 
@@ -1457,7 +1329,7 @@ impl Table {
     }
 
     #[inline]
-    fn read(&self, t: usize, cell: Lookup) -> i32 {
+    fn read(&self, t: usize, cell: Lookup) -> Option<u32> {
         let schedule = &self.schedule;
         let blocks = &schedule.layout.blocks;
         let b = blocks.index(t);
@@ -1544,33 +1416,39 @@ impl Bound {
         Some(graph.finish(table, stats))
     }
 
-    pub(super) fn upper(&self, s: SimulationState) -> i32 {
+    /// Return `None` if the state cannot finish.
+    pub(super) fn upper(&self, s: SimulationState) -> Option<u32> {
+        let (normal, poor) = WorstCase::split(s);
+        let bound = self.upper_in(s, normal)?;
+        match poor {
+            Some(poor) => Some(bound.min(self.upper_in(s, poor)?)),
+            None => Some(bound),
+        }
+    }
+
+    // `case` must be one of the cases of `s`.
+    fn upper_in(&self, s: SimulationState, case: WorstCase) -> Option<u32> {
         let g = &self.graph;
         let schedule = &self.table.schedule;
         let target = schedule.target;
-        let effects = g.specialists.key(s.effects);
-        let Some(&NodeId(i)) = g.nodes.by_effects.get(&effects) else {
-            return i32::from(target);
+        let Some(NodeId(i)) = g.find(case, s.effects) else {
+            return Some(u32::from(target));
         };
         let v = schedule.vertices[i];
         let Some(row) = v.row else {
-            return i32::from(target);
+            return Some(u32::from(target));
         };
         let t = (schedule.budget.state(s, v.phase) + v.offset) as usize;
         if schedule.rows[usize::from(row)].limit < t {
-            return i32::from(target);
+            return Some(u32::from(target));
         }
-        let need = i32::from(g.sim.max_progress)
+        let need = i32::from(g.settings.max_progress())
             - i32::from(s.progress)
-            - if s.effects.muscle_memory() > 0 {
-                g.mm
-            } else {
-                0
-            };
+            - i32::from(g.muscle_memory(s.effects));
         let cell = Lookup {
             row,
             demand: schedule.budget.demand(need),
-            earned: s.quality,
+            earned: case.earned(),
         };
         self.table.read(t, cell)
     }
@@ -1585,7 +1463,7 @@ impl Bound {
         if *layers != 1 {
             return;
         }
-        let bias = u16::MAX - self.graph.sim.max_quality;
+        let bias = u16::MAX - self.graph.settings.max_quality();
         let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;
         for slot in (0..values.len()).step_by(stride) {
@@ -1599,25 +1477,24 @@ impl Bound {
             let y = t as i32 - v.offset;
             let mut best = 0;
             if y >= schedule.budget.cost(0, 2, v.phase) {
-                for e in &g.edges[i] {
+                let value = |e: &Edge| {
                     let NodeId(child) = e.child;
                     let cost =
                         schedule
                             .budget
                             .cost(e.cp, e.dur, v.phase - schedule.vertices[child].phase);
                     if y < cost {
-                        continue;
+                        return 0;
                     }
                     let next = (y - cost + schedule.vertices[child].offset) as usize;
                     let r = schedule.budget.demand(e.progress);
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
                     if idx < row.lo() {
-                        best = u16::MAX;
-                        continue;
+                        return u16::MAX;
                     }
                     if idx - row.lo() >= row.width() {
-                        continue;
+                        return 0;
                     }
                     let pos = origins[next]
                         + usize::from(schedule.vertices[child].row.unwrap()) * row.width()
@@ -1625,7 +1502,13 @@ impl Bound {
                         - row.lo();
                     assert!(next < t && pos < origins[next + 1]);
                     let v = values[pos].max(if p <= r && e.progress > 0 { bias } else { 0 });
-                    best = best.max(v.saturating_add(e.quality as u16));
+                    v.saturating_add(e.quality as u16)
+                };
+                for e in &g.edges[i].single {
+                    best = best.max(value(e));
+                }
+                for [normal, poor] in &g.edges[i].either {
+                    best = best.max(value(normal).min(value(poor)));
                 }
             }
             assert_eq!(values[slot], best, "{t} {i} {y} {p}");

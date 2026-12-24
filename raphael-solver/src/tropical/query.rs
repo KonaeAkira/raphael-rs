@@ -166,9 +166,7 @@ pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> 
 
 fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
     let sim = &settings.simulator_settings;
-    let requirement = if sim.adversarial {
-        "adversarial mode (\"Ensure 100% reliability\") to be off"
-    } else if sim.max_quality == 0 {
+    let requirement = if sim.max_quality == 0 {
         "a target quality above the initial quality"
     } else if sim.max_quality == u16::MAX {
         "a target quality of at most 65534 above the initial quality"

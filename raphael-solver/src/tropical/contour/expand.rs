@@ -84,11 +84,8 @@ impl Expansion {
             }
             upper
         } else {
-            let possible = quality_bound.upper(state);
-            if possible < 0 {
-                return None;
-            }
-            let upper = possible.min(i32::from(source.upper)) as u16;
+            let possible = quality_bound.upper(state)?;
+            let upper = possible.min(u32::from(source.upper)) as u16;
             let lines = self.lines + u16::from(action.steps());
             if !self.cut.retain(upper, lines) {
                 return None;

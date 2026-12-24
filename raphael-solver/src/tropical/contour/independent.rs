@@ -1,23 +1,36 @@
 //! The oracle has no search combos, bounds, proposals, dominance or interval state.
 use super::*;
 use crate::tropical::horizon::{HorizonSolver, Outcome};
+use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
-fn enumerate(sim: &Settings, x: SimulationState, lines: u16, wait: u16) -> Option<Rank> {
+// Best finish from `x`, counting only the lines and the wait after `x`.
+fn enumerate(
+    sim: &Settings,
+    x: SimulationState,
+    seen: &mut FxHashMap<SimulationState, Option<Rank>>,
+) -> Option<Rank> {
     if x.is_final(sim) {
         return (x.progress >= sim.max_progress).then_some((
             x.quality.min(sim.max_quality),
-            Reverse(lines),
-            Reverse(wait),
+            Reverse(0),
+            Reverse(0),
             x.quality,
         ));
     }
-    Action::iter()
+    if let Some(&known) = seen.get(&x) {
+        return known;
+    }
+    let best = Action::iter()
         .filter_map(|a| {
             let y = x.use_action(a, Condition::Normal, sim).ok()?;
-            enumerate(sim, y, lines + 1, wait + u16::from(a.time_cost()))
+            let (capped, Reverse(lines), Reverse(wait), quality) = enumerate(sim, y, seen)?;
+            let wait = wait + u16::from(a.time_cost());
+            Some((capped, Reverse(lines + 1), Reverse(wait), quality))
         })
-        .max()
+        .max();
+    seen.insert(x, best);
+    best
 }
 
 fn score(sim: &Settings, actions: &[Action]) -> Rank {
@@ -32,7 +45,7 @@ fn score(sim: &Settings, actions: &[Action]) -> Rank {
 }
 
 fn compare(sim: Settings) {
-    let optimum = enumerate(&sim, SimulationState::new(&sim), 0, 0);
+    let optimum = enumerate(&sim, SimulationState::new(&sim), &mut FxHashMap::default());
     let full = optimum.filter(|s| s.0 == sim.max_quality);
     let stop = AtomicFlag::new();
     let mut settings = SolverSettings {
@@ -92,7 +105,9 @@ fn both_passes_match_the_simulator_without_a_proposal() {
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
         for (p, q) in [(1, 1), (100, 100), (101, 1), (150, 250), (201, 1)] {
-            for backload in [false, true] {
+            for (backload_progress, adversarial) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
                 compare(Settings {
                     job_level: 13,
                     max_cp: cp,
@@ -102,9 +117,44 @@ fn both_passes_match_the_simulator_without_a_proposal() {
                     base_progress: 100,
                     base_quality: 100,
                     allowed_actions: ActionMask::regular(),
-                    backload_progress: backload,
-                    adversarial: false,
+                    backload_progress,
+                    adversarial,
                     stellar_steady_hand_charges: 0,
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn adversarial_search_matches_the_simulator() {
+    use Action::*;
+    let actions = [
+        BasicSynthesis,
+        BasicTouch,
+        HastyTouch,
+        PreparatoryTouch,
+        Observe,
+        GreatStrides,
+        Innovation,
+        ByregotsBlessing,
+        StellarSteadyHand,
+    ];
+    for (max_cp, max_durability) in [(60, 30), (75, 40), (96, 40)] {
+        for max_quality in [450, 700, 1000, 5000] {
+            for base_quality in [100, 137] {
+                compare(Settings {
+                    job_level: 100,
+                    max_cp,
+                    max_durability,
+                    max_progress: 200,
+                    max_quality,
+                    base_progress: 100,
+                    base_quality,
+                    allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                    backload_progress: false,
+                    adversarial: true,
+                    stellar_steady_hand_charges: 1,
                 });
             }
         }

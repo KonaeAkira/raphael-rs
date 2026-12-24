@@ -2,6 +2,7 @@
 //! query with Contour's all-length search.
 mod algebra;
 mod contour;
+mod graph;
 mod horizon;
 mod query;
 
@@ -9,7 +10,7 @@ use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
 use query::{Candidate, CheckedSettings, Query, Score};
-use raphael_sim::Action;
+use raphael_sim::{Action, SimulationState};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Statistics {
@@ -17,6 +18,12 @@ pub struct Statistics {
     pub expanded_labels: usize,
     pub bound_states: usize,
     pub bound_values: usize,
+}
+
+// Quality if the last touch that Poor could hit was Normal. In adversarial mode
+// `state.quality` assumes the worst case. In normal mode both are equal.
+fn best_quality(state: SimulationState) -> u32 {
+    u32::from(state.quality) + u32::from(state.unreliable_quality)
 }
 
 type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
@@ -50,7 +57,7 @@ impl<'a> TropicalSolver<'a> {
     /// length can settle the optimum, and an independent progress bound can
     /// exclude every finish. Resolve all other requests over all lengths.
     ///
-    /// Requires non-adversarial settings, job level 1..=100, base gains 1..=2000,
+    /// Requires job level 1..=100, base gains 1..=2000,
     /// positive progress, quality 1..=65534, CP up to 2000 and durability in
     /// multiples of five from 5 to 100. Charges require Stellar Steady Hand.
     ///

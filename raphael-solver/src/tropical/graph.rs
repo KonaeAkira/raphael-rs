@@ -1,0 +1,380 @@
+//! The graph of effects behind both bounds. Only adversarial mode uses the second
+//! outcome of a touch and the second case of a state.
+use super::{CheckedSettings, best_quality};
+use crate::AtomicFlag;
+use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
+use raphael_sim::{Action, Combo, Effects, Settings, SimulationState};
+use rustc_hash::FxHashMap;
+
+const CP: u16 = 2000;
+const DUR: u16 = 100;
+
+/// The `unreliable_quality` of a node after Poor. It covers any loss from Poor, and is
+/// kept until a touch uses it or it expires.
+const ANY_LOSS: u16 = u16::MAX;
+
+/// Effects of a node in the graph of a bound. `after_poor` means that the last touch that
+/// Poor could hit was Poor, so that the next one cannot be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Node {
+    pub(super) effects: Effects,
+    pub(super) after_poor: bool,
+}
+
+/// What an action leads to from a node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Outcome {
+    pub(super) child: Node,
+    pub(super) quality: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Outcomes<T> {
+    Single(T),
+    /// The Normal and the Poor outcome of a touch that Poor can hit. The value of the
+    /// touch is the smaller of the two.
+    Either([T; 2]),
+}
+
+impl<T> Outcomes<T> {
+    pub(super) fn map<U>(self, mut f: impl FnMut(T) -> U) -> Outcomes<U> {
+        match self {
+            Self::Single(outcome) => Outcomes::Single(f(outcome)),
+            Self::Either(outcomes) => Outcomes::Either(outcomes.map(f)),
+        }
+    }
+}
+
+impl Node {
+    pub(super) fn initial(sim: &Settings) -> Self {
+        Self {
+            effects: Effects::initial(sim),
+            after_poor: false,
+        }
+    }
+
+    pub(super) fn state(self, cp: u16, durability: u16) -> SimulationState {
+        SimulationState {
+            effects: self.effects,
+            cp,
+            durability,
+            progress: 0,
+            quality: 0,
+            unreliable_quality: if self.after_poor { ANY_LOSS } else { 0 },
+        }
+    }
+
+    pub(super) fn tick_down(self) -> Self {
+        Self {
+            effects: self.effects.tick_down().with_combo(Combo::None),
+            after_poor: self.after_poor && self.effects.adversarial_guard_active(),
+        }
+    }
+
+    /// The outcomes of an action that led from `Node::state` to `after`.
+    pub(super) fn outcomes(after: SimulationState) -> Outcomes<Outcome> {
+        let outcome = |after_poor, quality| Outcome {
+            child: Self {
+                effects: after.effects,
+                after_poor,
+            },
+            quality,
+        };
+        match after.unreliable_quality {
+            0 => Outcomes::Single(outcome(false, after.quality)),
+            ANY_LOSS => Outcomes::Single(outcome(true, after.quality)),
+            loss => Outcomes::Either([
+                outcome(false, after.quality + loss),
+                outcome(true, after.quality),
+            ]),
+        }
+    }
+}
+
+/// The moves out of one node, or one value for each of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Moves<E> {
+    pub(super) single: Vec<E>,
+    /// See `Outcomes::Either`.
+    pub(super) either: Vec<[E; 2]>,
+}
+
+impl<E> Moves<E> {
+    pub(super) fn new() -> Self {
+        Self {
+            single: Vec::new(),
+            either: Vec::new(),
+        }
+    }
+
+    pub(super) fn push(&mut self, outcomes: Outcomes<E>) {
+        match outcomes {
+            Outcomes::Single(e) => self.single.push(e),
+            Outcomes::Either(pair) => self.either.push(pair),
+        }
+    }
+
+    /// Every move, including both outcomes of each pair.
+    pub(super) fn iter(&self) -> impl Iterator<Item = &E> {
+        self.single.iter().chain(self.either.iter().flatten())
+    }
+
+    pub(super) fn map<U>(&self, mut f: impl FnMut(&E) -> U) -> Moves<U> {
+        Moves {
+            single: self.single.iter().map(&mut f).collect(),
+            either: self
+                .either
+                .iter()
+                .map(|pair| pair.each_ref().map(&mut f))
+                .collect(),
+        }
+    }
+}
+
+/// The quality of a state if the last touch that Poor could hit was Normal, or if it was
+/// Poor. The value of a state is the smaller of its cases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct WorstCase {
+    after_poor: bool,
+    earned: u32,
+}
+
+impl WorstCase {
+    /// The Normal case, and the Poor case if Poor would cost quality.
+    #[inline]
+    pub(super) fn split(state: SimulationState) -> (Self, Option<Self>) {
+        let normal = Self {
+            after_poor: false,
+            earned: best_quality(state),
+        };
+        let poor = (state.unreliable_quality != 0).then_some(Self {
+            after_poor: true,
+            earned: u32::from(state.quality),
+        });
+        (normal, poor)
+    }
+
+    #[inline]
+    pub(super) fn node(self, effects: Effects) -> Node {
+        Node {
+            effects,
+            after_poor: self.after_poor,
+        }
+    }
+
+    #[inline]
+    pub(super) fn earned(self) -> u32 {
+        self.earned
+    }
+}
+
+/// Discovery order in the complete effect graph.
+#[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
+#[repr(transparent)]
+pub(super) struct NodeId(pub(super) usize);
+
+struct NodeIndex {
+    /// One map for each value of `after_poor`.
+    by_effects: [FxHashMap<Effects, NodeId>; 2],
+    by_id: Vec<Node>,
+}
+
+impl NodeIndex {
+    fn new() -> Self {
+        Self {
+            by_effects: Default::default(),
+            by_id: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, node: Node) -> Option<NodeId> {
+        self.by_effects[usize::from(node.after_poor)]
+            .get(&node.effects)
+            .copied()
+    }
+
+    fn get_or_insert(&mut self, node: Node) -> NodeId {
+        let by_effects = &mut self.by_effects[usize::from(node.after_poor)];
+        *by_effects.entry(node.effects).or_insert_with(|| {
+            let id = NodeId(self.by_id.len());
+            self.by_id.push(node);
+            id
+        })
+    }
+}
+
+/// What an action costs and the progress it adds. `progress` includes the credit for
+/// Muscle Memory, and `synthesis` tells whether there is any without that credit.
+#[derive(Clone, Copy)]
+pub(super) struct Step {
+    pub(super) action: ActionCombo,
+    pub(super) cp: i32,
+    pub(super) dur: i32,
+    pub(super) progress: i32,
+    pub(super) synthesis: bool,
+}
+
+/// The differences between the graphs of the two bounds.
+pub(super) trait Relaxation: Copy {
+    type Edge;
+    const NODE_LIMIT: usize;
+
+    /// Merge effects that the bound does not distinguish.
+    fn key(self, effects: Effects) -> Effects;
+
+    fn edge(self, step: Step, child: NodeId, quality: u16) -> Self::Edge;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GraphError {
+    Interrupted,
+    /// More than `Relaxation::NODE_LIMIT` nodes.
+    TooLarge,
+    /// The progress of an action does not fit.
+    Unrepresentable,
+}
+
+pub(super) struct Graph<R: Relaxation> {
+    pub(super) relaxation: R,
+    pub(super) settings: CheckedSettings,
+    nodes: NodeIndex,
+    pub(super) edges: Vec<Moves<R::Edge>>,
+    /// The child of each node when one step passes without an action.
+    pub(super) tick: Vec<NodeId>,
+    /// The most progress that Muscle Memory can add.
+    mm: u16,
+}
+
+impl<R: Relaxation> Graph<R> {
+    pub(super) fn build(
+        relaxation: R,
+        settings: CheckedSettings,
+        stop: &AtomicFlag,
+    ) -> Result<Self, GraphError> {
+        let mut sim = *settings;
+        let mm = crate::utils::maximum_muscle_memory_utilization(&sim.simulator_settings) + 1;
+        let start = Node::initial(&sim.simulator_settings);
+        sim.simulator_settings.max_cp = CP + 20;
+        sim.simulator_settings.max_progress = u16::MAX;
+        let mut graph = Self {
+            relaxation,
+            settings,
+            nodes: NodeIndex::new(),
+            edges: Vec::new(),
+            tick: Vec::new(),
+            mm,
+        };
+        graph.insert(start);
+        while let Some(&node) = graph.nodes().get(graph.edges.len()) {
+            if stop.is_set() {
+                return Err(GraphError::Interrupted);
+            }
+            if graph.nodes().len() > R::NODE_LIMIT {
+                return Err(GraphError::TooLarge);
+            }
+            let tick = graph.insert(node.tick_down());
+            graph.tick.push(tick);
+            let mut row = Moves::new();
+            for action in FULL_SEARCH_ACTIONS {
+                if covered_by_tick(action) {
+                    continue;
+                }
+                // Trained Eye reads accumulated quality. Its opener guard can
+                // survive only Heart and Soul and Quick Innovation, both worth zero.
+                let Ok(after) = use_action_combo(&sim, node.state(CP, DUR), action) else {
+                    continue;
+                };
+                if after.progress == u16::MAX {
+                    return Err(GraphError::Unrepresentable);
+                }
+                let step = Step {
+                    action,
+                    cp: i32::from(CP) - i32::from(after.cp),
+                    dur: i32::from((DUR - after.durability) / 5),
+                    progress: i32::from(after.progress)
+                        + i32::from(graph.muscle_memory(after.effects)),
+                    synthesis: after.progress > 0,
+                };
+                let mut push = |step| {
+                    row.push(Node::outcomes(after).map(|outcome| {
+                        let child = graph.insert(outcome.child);
+                        relaxation.edge(step, child, outcome.quality)
+                    }));
+                };
+                push(step);
+                // A final action may consume five durability beyond the
+                // remaining budget. Underfunded Groundwork loses half its gain.
+                if action == ActionCombo::Single(Action::Groundwork)
+                    && node.effects.waste_not() == 0
+                {
+                    push(Step {
+                        dur: 2,
+                        progress: step.progress / 2,
+                        ..step
+                    });
+                }
+            }
+            graph.edges.push(row);
+        }
+        Ok(graph)
+    }
+
+    fn insert(&mut self, node: Node) -> NodeId {
+        self.nodes.get_or_insert(Node {
+            effects: self.relaxation.key(node.effects),
+            ..node
+        })
+    }
+
+    #[inline]
+    pub(super) fn find(&self, case: WorstCase, effects: Effects) -> Option<NodeId> {
+        self.nodes.get(case.node(self.relaxation.key(effects)))
+    }
+
+    pub(super) fn nodes(&self) -> &[Node] {
+        &self.nodes.by_id
+    }
+
+    /// Credit for the progress that an active Muscle Memory can still add.
+    #[inline]
+    pub(super) fn muscle_memory(&self, effects: Effects) -> u16 {
+        if effects.muscle_memory() > 0 {
+            self.mm
+        } else {
+            0
+        }
+    }
+}
+
+// A free tick covers these actions. Each bound pays for repairs and Trained
+// Perfection separately.
+fn covered_by_tick(action: ActionCombo) -> bool {
+    matches!(
+        action,
+        ActionCombo::Single(
+            Action::MasterMend
+                | Action::ImmaculateMend
+                | Action::Manipulation
+                | Action::TrainedPerfection
+                | Action::Observe
+        )
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_are_numbered_by_first_discovery() {
+        let settings = crate::tropical::tests::settings(&[]);
+        let root = Node::initial(&settings.simulator_settings);
+        let mut other = root;
+        other.effects.set_great_strides(3);
+        let mut nodes = NodeIndex::new();
+        let ids = [root, other, root, other].map(|node| nodes.get_or_insert(node));
+        assert_eq!(ids, [0, 1, 0, 1].map(NodeId));
+        assert_eq!(nodes.by_id, [root, other]);
+    }
+}
