@@ -1,10 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{
-    horizon::{Label, ROOT},
-    tests::settings,
-};
+use crate::tropical::{horizon::Label, tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
@@ -169,8 +166,9 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             .into_iter()
             .eq([path, Term::new(100, [-36, -2, 0, 0])])
     );
-    let mut state =
-        SimulationState::new(&settings(&[Action::TrainedPerfection]).simulator_settings);
+    let settings = settings(&[Action::BasicSynthesis, Action::TrainedPerfection]);
+    let g = graph(settings, Axis::Progress, false);
+    let mut state = SimulationState::new(&settings.simulator_settings);
     state.effects.set_manipulation(3);
     for tick in [5, 12, 20] {
         let price = Prices {
@@ -183,7 +181,8 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
-        // Two remaining lines allow only one more Manipulation tick.
+        let table = PriceTable::new(&g, 2, 3, price, &mut Statistics::default()).unwrap();
+        // Two remaining steps allow only one more Manipulation tick.
         let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
             (true, false, (12 - tick).max(0)),
@@ -193,7 +192,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
             let mut state = state;
             state.effects.set_trained_perfection_available(available);
             state.effects.set_trained_perfection_active(active);
-            assert_eq!(price.credit(state, 2).0, budget + bonus);
+            assert_eq!(table.credit(state, 2).0, budget + bonus);
         }
     }
 }
@@ -255,12 +254,12 @@ fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
     let domain = PriceDomain::new(&s.simulator_settings, false);
     let (lo, den, next) = domain.lower(&[
-        Cut::default(),
-        Cut {
+        PriceCut::default(),
+        PriceCut {
             q: 100,
             g: [-2, 0, 0, 0],
         },
-        Cut {
+        PriceCut {
             q: 80,
             g: [1, 0, 0, 0],
         },
@@ -275,11 +274,11 @@ fn kink_between_reuse_and_the_unused_credit() {
     let domain = PriceDomain::new(&s.simulator_settings, false);
     // One walk uses Heart and Soul three times, and one never does.
     let (lo, den, next) = domain.lower(&[
-        Cut {
+        PriceCut {
             q: 100,
             g: [0, 0, 0, -2],
         },
-        Cut {
+        PriceCut {
             q: 40,
             g: [0, 0, 0, 1],
         },
@@ -328,11 +327,11 @@ impl Check<'_> {
         }
         let mut best = None;
         for a in FULL_SEARCH_ACTIONS {
-            let lines = usize::from(a.steps());
-            if lines <= k
+            let steps = usize::from(a.steps());
+            if steps <= k
                 && let Ok(child) = use_action_combo(&self.settings, state, a)
             {
-                best = best.max(self.best(child, k - lines));
+                best = best.max(self.best(child, k - steps));
             }
         }
         if let Some(quality) = best
@@ -560,9 +559,10 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
             quality: sim.max_quality,
             candidate_lengths: 1..=9,
         };
-        let bound = bound
-            .prepare(9, &AtomicFlag::new(), &mut Statistics::default())
-            .unwrap();
+        let layers = bound
+            .prepare(12, &AtomicFlag::new(), &mut Statistics::default())
+            .unwrap()
+            .collect::<Vec<_>>();
         let (mut live, mut total) = (0, 0);
         for _ in 0..200 {
             let mut state = SimulationState::new(&sim);
@@ -583,27 +583,28 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                     ..state
                 },
                 duration: 0,
-                parent: ROOT,
-                action: ActionCombo::None,
+                parent: 0,
+                action: None,
             });
-            let after = rng.random_range(1..=8);
+            let layer = *layers[..12 - 3].choose(&mut rng).unwrap();
             let actions: Vec<_> =
-                SharedAction::all(&checked, state.effects, run.len(), |e| bound.locate(e))
+                SharedAction::all(&checked, state.effects, run.len(), |e| layer.locate(e))
                     .collect();
             for shared in &actions {
-                if shared.place.is_none() || shared.change.is_none() {
+                if shared.place().is_none() {
                     continue;
                 }
+                let after = layer.after(shared.steps()).unwrap();
                 let mut blocks = Vec::new();
                 StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
-                bound.reject(&mut blocks, shared, after + shared.steps);
+                layer.reject(&mut blocks, shared);
                 for (label, kept) in run.iter().zip(blocks[0].kept) {
-                    if let Ok(child) = use_action_combo(&s, label.state, shared.action)
+                    if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                         && !child.is_final(&sim)
                     {
-                        let expected = bound.may_finish_at_cap(None, child, after);
-                        let kept = kept >> shared.index & 1 == 1;
-                        assert_eq!(kept, expected, "{axis:?} {after} {:?}", shared.action);
+                        let expected = after.may_finish_at_cap(child.into());
+                        let kept = kept >> shared.index() & 1 == 1;
+                        assert_eq!(kept, expected, "{axis:?} {:?}", shared.action());
                         live += usize::from(expected);
                         total += 1;
                     }

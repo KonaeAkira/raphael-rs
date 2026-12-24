@@ -35,8 +35,8 @@ pub(super) fn into_sources(
     cut: Cut,
     ceiling: Ceiling,
 ) -> Result<SortedLabels, TryReserveError> {
-    let lines = queued.depth();
-    queued.retain(|label| cut.eligible(label.upper, lines));
+    let depth = queued.depth();
+    queued.retain(|label| cut.eligible(label.upper, depth));
     SortedLabels::join(queued.prune(ceiling)?)
 }
 
@@ -51,25 +51,26 @@ impl LabelsByDepth {
         Self { rows: Vec::new() }
     }
 
-    pub fn pending(&self, lines: u16) -> bool {
-        usize::from(lines) < self.rows.len()
+    /// Whether there can be labels at `depth` or deeper.
+    pub fn reaches(&self, depth: u16) -> bool {
+        usize::from(depth) < self.rows.len()
     }
 
     pub fn count(&self) -> usize {
         self.rows.iter().map(LabelList::count).sum()
     }
 
-    pub fn save(&mut self, lines: u16, label: Label) -> Result<(), TryReserveError> {
-        let depth = usize::from(lines);
-        while self.rows.len() <= depth {
+    pub fn save(&mut self, depth: u16, label: Label) -> Result<(), TryReserveError> {
+        let row = usize::from(depth);
+        while self.rows.len() <= row {
             self.rows.push(LabelList::default());
         }
-        self.rows[depth].push(label)
+        self.rows[row].push(label)
     }
 
-    pub fn take(&mut self, lines: u16) -> LabelList<Label> {
+    pub fn take(&mut self, depth: u16) -> LabelList<Label> {
         self.rows
-            .get_mut(usize::from(lines))
+            .get_mut(usize::from(depth))
             .map(std::mem::take)
             .unwrap_or_default()
     }
@@ -115,8 +116,8 @@ impl Expanded {
         Ok(SortedLabels(merged))
     }
 
-    pub fn remove_dominated(&self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
-        let Some(SortedLabels(old)) = self.rows.get(usize::from(lines)) else {
+    pub fn remove_dominated(&self, depth: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
+        let Some(SortedLabels(old)) = self.rows.get(usize::from(depth)) else {
             return;
         };
         let mut run = 0..0;
@@ -133,19 +134,20 @@ impl Expanded {
         });
     }
 
-    /// Free the rows up to depth `lines`. The rest of the pass reads only deeper rows.
-    pub fn free(&mut self, lines: u16) {
-        for row in self.rows.iter_mut().take(usize::from(lines) + 1) {
+    /// Free the rows up to `depth`. The rest of the pass reads only deeper rows.
+    pub fn free(&mut self, depth: u16) {
+        for row in self.rows.iter_mut().take(usize::from(depth) + 1) {
             self.count -= std::mem::take(row).len();
         }
     }
 
-    pub fn add(&mut self, lines: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
-        let depth = usize::from(lines);
-        if self.rows.len() <= depth {
-            self.rows.resize_with(depth + 1, SortedLabels::default);
+    pub fn add(&mut self, depth: u16, sources: &SortedLabels) -> Result<(), TryReserveError> {
+        let row = usize::from(depth);
+        // This loop makes formal verification easier than `resize_with` does.
+        while self.rows.len() <= row {
+            self.rows.push(SortedLabels::default());
         }
-        self.rows[depth] = Self::merge(&self.rows[depth], sources)?;
+        self.rows[row] = Self::merge(&self.rows[row], sources)?;
         self.count += sources.len();
         Ok(())
     }
@@ -160,6 +162,7 @@ impl LabelsByDepth {
 
 #[test]
 fn a_queued_label_waits_for_its_depth() {
+    use super::LabelFields;
     use super::{ActionCombo, Pending};
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
@@ -171,7 +174,14 @@ fn a_queued_label_waits_for_its_depth() {
         (3, ActionCombo::AdvancedTouch),
     ] {
         let mut pending = Pending::new();
-        pending.push(Label::new(state, 3, action, 0, 0)).unwrap();
+        let label = Label::from(LabelFields {
+            state,
+            duration: 3,
+            upper: 0,
+            parent: 0,
+            action: Some(action),
+        });
+        pending.push(label).unwrap();
         for step in 1..=steps {
             assert!(pending.waiting());
             let layer = pending.advance();
@@ -184,6 +194,7 @@ fn a_queued_label_waits_for_its_depth() {
 
 #[test]
 fn groups_give_the_same_sources_as_one_sort() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
@@ -206,17 +217,28 @@ fn groups_give_the_same_sources_as_one_sort() {
             state.progress = (i * 7 % 5) as u16;
             state.quality = (i * 7919 % 997) as u16;
             state.cp = (i.wrapping_mul(104_729) % 101) as u16;
-            let label = Label::new(state, 3, action, i, (i % 7) as u16);
+            let label = Label::from(LabelFields {
+                state,
+                duration: 3,
+                upper: (i % 7) as u16,
+                parent: i,
+                action: Some(action),
+            });
             queued.push(label).unwrap();
             if label.upper >= 4 {
                 expected.push(label);
             }
         }
-        let cut = Cut::new(0, 2, 4, 4);
+        let cut = Cut::new(super::expand::Limits {
+            incumbent: 0,
+            best_steps: 2,
+            floor: 4,
+            lowest: 4,
+        });
         let sources = into_sources(queued, cut, ceiling).unwrap().into_vec();
         assert!(sources.is_sorted_by_key(Label::key));
         let eligible = expected.len();
-        super::compact(&mut expected, ceiling);
+        super::prune(&mut expected, ceiling);
         assert!(sources.len() < eligible / 2);
         assert_eq!(parents(&sources), parents(&expected));
     }
@@ -224,6 +246,7 @@ fn groups_give_the_same_sources_as_one_sort() {
 
 #[test]
 fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
@@ -249,8 +272,13 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                     state.durability = rng.random_range(0..6);
                     state.quality = rng.random_range(0..6);
                     state.unreliable_quality = rng.random_range(0..losses);
-                    let duration = rng.random_range(0..6);
-                    Label::new(state, duration, super::ActionCombo::None, 0, 0)
+                    Label::from(LabelFields {
+                        state,
+                        duration: rng.random_range(0..6),
+                        upper: 0,
+                        parent: 0,
+                        action: None,
+                    })
                 })
                 .collect();
             sources.sort_by_key(Label::key);

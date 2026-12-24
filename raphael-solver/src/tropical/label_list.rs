@@ -24,8 +24,10 @@ impl<L> LabelList<L> {
     const FIRST_CHUNK: usize = 16;
     const LARGEST_CHUNK: usize = 1 << 15;
 
+    // The closure makes formal verification easier than a method path does.
+    #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+        self.chunks.iter().map(|chunk| chunk.len()).sum()
     }
 
     pub fn push(&mut self, label: L) -> Result<(), TryReserveError> {
@@ -44,8 +46,9 @@ impl<L> LabelList<L> {
     }
 
     pub fn into_vec(mut self) -> Result<Vec<L>, TryReserveError> {
-        if let [labels] = &mut self.chunks[..] {
-            return Ok(std::mem::take(labels));
+        // The index makes formal verification easier than a slice pattern does.
+        if self.chunks.len() == 1 {
+            return Ok(std::mem::take(&mut self.chunks[0]));
         }
         let mut labels = Vec::new();
         labels.try_reserve_exact(self.count())?;

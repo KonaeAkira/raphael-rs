@@ -14,14 +14,14 @@ use super::{
     layer::{Layer, Pending, PendingLabel},
     shared_action::SharedAction,
     state_block::StateBlock,
-    trace::{Entry, ROOT, Recorded, Trace},
+    trace::{Entry, Recorded, Trace},
 };
 use crate::{
     SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, Prepared};
+use bound::{Axis, Bound, LayerBound};
 use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
@@ -41,7 +41,8 @@ struct Label {
     state: SimulationState,
     duration: u16,
     parent: u32,
-    action: ActionCombo,
+    /// `None` for the initial state, which has no parent.
+    action: Option<ActionCombo>,
 }
 
 impl PendingLabel for Label {
@@ -49,7 +50,7 @@ impl PendingLabel for Label {
         self.state.effects
     }
 
-    fn action(&self) -> ActionCombo {
+    fn action(&self) -> Option<ActionCombo> {
         self.action
     }
 
@@ -70,7 +71,7 @@ impl Label {
         )
     }
     fn entry(&self) -> Entry {
-        (self.parent, self.action)
+        self.action.map(|action| (self.parent, action))
     }
     fn covers(&self, other: &Self) -> bool {
         self.state.cp >= other.state.cp
@@ -147,13 +148,13 @@ fn into_parts(layer: Layer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
 // Worker threads borrow the prepared bounds, never the Query or its callback.
 struct Checks<'a> {
     settings: &'a CheckedSettings,
-    bound: Prepared<'a>,
+    bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &Recorded<'_, Label>, remaining: u8) -> Vec<Label> {
+    fn expand(&self, labels: &Recorded<'_, Label>) -> Vec<Label> {
         let mut out = Vec::new();
         let mut actions = Vec::new();
         let mut blocks = Vec::new();
@@ -169,10 +170,10 @@ impl Checks<'_> {
             }));
             StateBlock::fill(&mut blocks, run, |v| v.state, &actions);
             for shared in &actions {
-                self.bound.reject(&mut blocks, shared, remaining);
+                self.bound.reject(&mut blocks, shared);
             }
             for (v, kept) in run.iter().zip(StateBlock::kept_actions(&blocks)) {
-                out.extend(kept.filter_map(|i| self.child(v, parent, &actions[i], remaining)));
+                out.extend(kept.filter_map(|i| self.child(v, parent, &actions[i])));
                 parent += 1;
             }
         }
@@ -180,29 +181,26 @@ impl Checks<'_> {
     }
 
     #[inline]
-    fn child(
-        &self,
-        v: &Label,
-        parent: u32,
-        shared: &SharedAction<NodeId>,
-        remaining: u8,
-    ) -> Option<Label> {
+    fn child(&self, v: &Label, parent: u32, shared: &SharedAction<NodeId>) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let after = remaining.checked_sub(shared.steps)?;
-        let state = shared.apply(self.settings, v.state)?;
+        let bound = self.bound.after(shared.steps())?;
+        let child = shared.apply(self.settings, v.state)?;
+        let state = child.state();
         let keep = if state.is_final(sim) {
-            after == 0 && state.progress >= sim.max_progress && state.quality >= sim.max_quality
+            bound.is_end() && state.progress >= sim.max_progress && state.quality >= sim.max_quality
         } else {
-            after != 0
-                && self.bound.may_finish_at_cap(shared.place, state, after)
-                && self.durability.is_none_or(|b| b.allows(state, after))
+            !bound.is_end()
+                && bound.may_finish_at_cap(child)
+                && self
+                    .durability
+                    .is_none_or(|b| b.allows(state, bound.steps_left()))
                 && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
         };
         keep.then(|| Label {
             state,
-            duration: v.duration + shared.duration,
+            duration: v.duration + shared.duration(),
             parent,
-            action: shared.action,
+            action: Some(shared.action()),
         })
     }
 }
@@ -211,16 +209,37 @@ impl Checks<'_> {
 // expansions, continuing the growth rate predicts b*b/a next.
 // The alphabet cap limits an unstable forecast when a was tiny.
 // Neither the extrapolation nor its cap is a bound on live labels.
-fn forecast_large(older: usize, recent: usize) -> bool {
-    if older == 0 {
+fn forecast_large(attempts: &[Attempt]) -> bool {
+    let [.., older, recent] = attempts else {
         return false;
-    }
-    let n = recent as u64;
-    let predicted = (n * n / older as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
+    };
+    let n = recent.expanded as u64;
+    let predicted = (n * n / older.expanded as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
     predicted > LARGE_LENGTH
 }
 
-pub(super) enum Outcome {
+/// A length that has no solution.
+#[derive(Clone, Copy)]
+struct Attempt {
+    /// The number of labels that the search expanded. It is not zero, because the search
+    /// expands the initial state.
+    expanded: usize,
+    /// The number of optional bounds at the start.
+    bounds: usize,
+}
+
+/// The work grows faster with each length until one succeeds. If the growth slows, full
+/// quality is probably out of reach. A bound built during these lengths removes labels,
+/// so the counts do not compare.
+fn stalled(attempts: &[Attempt], bounds: usize) -> bool {
+    let shrinks = matches!(attempts, [.., older, recent]
+        if recent.expanded <= older.expanded && older.bounds == bounds);
+    let slows = matches!(attempts, [.., oldest, older, recent]
+        if recent.expanded + oldest.expanded <= 2 * older.expanded && oldest.bounds == bounds);
+    shrinks || slows
+}
+
+pub(super) enum HorizonResult {
     Solved(Candidate),
     /// Only the query's cached bound and the counters survive a handoff.
     Handoff,
@@ -236,7 +255,7 @@ impl<'a> HorizonSolver<'a> {
     pub(super) fn solve(
         query: &'a Query<'a>,
         stats: &mut Statistics,
-    ) -> Result<Outcome, SolverException> {
+    ) -> Result<HorizonResult, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon");
         let settings = query.settings();
         let stop = query.stop();
@@ -259,7 +278,7 @@ impl<'a> HorizonSolver<'a> {
             }
         }
         let Some(bound) = bound else {
-            return Ok(Outcome::Handoff);
+            return Ok(HorizonResult::Handoff);
         };
         let mut solver = Self {
             query,
@@ -269,7 +288,7 @@ impl<'a> HorizonSolver<'a> {
         match solver.search(stats) {
             // Contour can still solve the query once this search has freed its memory.
             Err(SolverException::OutOfMemory | SolverException::SearchQueueCapacityExceeded) => {
-                Ok(Outcome::Handoff)
+                Ok(HorizonResult::Handoff)
             }
             result => result,
         }
@@ -280,7 +299,7 @@ impl<'a> HorizonSolver<'a> {
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
         query: &Query<'_>,
-        bound: Prepared<'_>,
+        bound: LayerBound<'_>,
         durability: &'b OnceCell<Option<durability::Table>>,
         incoming: usize,
         stats: &mut Statistics,
@@ -308,7 +327,7 @@ impl<'a> HorizonSolver<'a> {
             + usize::from(self.durability.get().is_some_and(Option::is_some))
     }
 
-    fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
+    fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
         let query = self.query;
         let settings = query.settings();
         let stop = query.stop();
@@ -316,49 +335,42 @@ impl<'a> HorizonSolver<'a> {
         let initial = Label {
             state: SimulationState::new(sim),
             duration: 0,
-            parent: ROOT,
-            action: ActionCombo::None,
+            parent: 0,
+            action: None,
         };
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let (mut oldest, mut older, mut recent) = (0, 0, 0);
-        let (mut oldest_bounds, mut older_bounds, mut recent_bounds) = (0, 0, 0);
+        let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         for horizon in lengths {
-            // The work grows faster with each length until one succeeds. If the growth slows, full
-            // quality is probably out of reach. A bound built during these lengths removes labels,
-            // so the counts do not compare.
-            let bounds = self.optional_bounds();
-            let stalled = older > 0 && recent <= older && older_bounds == bounds
-                || oldest > 0 && recent + oldest <= 2 * older && oldest_bounds == bounds;
+            let stalled = stalled(&attempts, self.optional_bounds());
             let untested =
                 query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
             if stalled && !untested {
-                return Ok(Outcome::Handoff);
+                return Ok(HorizonResult::Handoff);
             }
             let probe = untested
                 && (stalled
                     || horizon - first >= MISSES
                     || stats.expanded_labels > self.bound.layer_size()
-                    || forecast_large(older, recent));
+                    || forecast_large(&attempts));
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
-                return Ok(Outcome::Handoff);
+                return Ok(HorizonResult::Handoff);
             }
             let before = stats.expanded_labels;
-            (oldest_bounds, older_bounds, recent_bounds) =
-                (older_bounds, recent_bounds, self.optional_bounds());
+            let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
-            let Some(bound) = prepared else {
-                return Ok(Outcome::Handoff);
+            let Some(layers) = prepared else {
+                return Ok(HorizonResult::Handoff);
             };
             let mut pending = Pending::new();
             let mut trace = Trace::new();
-            pending.seed(initial)?;
+            pending.push(initial)?;
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
-            for remaining in (1..=horizon).rev() {
+            for bound in layers {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
@@ -380,7 +392,7 @@ impl<'a> HorizonSolver<'a> {
                     let input = trace.record(&input, Label::entry)?;
                     let siblings = input
                         .par_chunks(CHUNK)
-                        .map(|chunk| checks.expand(&chunk, remaining))
+                        .map(|chunk| checks.expand(&chunk))
                         .collect::<Vec<_>>();
                     stats.expanded_labels += input.labels().len();
                     for out in siblings {
@@ -399,7 +411,7 @@ impl<'a> HorizonSolver<'a> {
                     if pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
-                            return Ok(Outcome::Handoff);
+                            return Ok(HorizonResult::Handoff);
                         }
                         if checks.quality_bound.is_none() {
                             pending.retain(|v| quality_bound.may_reach_cap(v.state));
@@ -422,11 +434,14 @@ impl<'a> HorizonSolver<'a> {
                         duration: last.duration,
                     },
                 };
-                return Ok(Outcome::Solved(candidate));
+                return Ok(HorizonResult::Solved(candidate));
             }
-            (oldest, older, recent) = (older, recent, stats.expanded_labels - before);
+            attempts.push(Attempt {
+                expanded: stats.expanded_labels - before,
+                bounds,
+            });
         }
-        Ok(Outcome::Handoff)
+        Ok(HorizonResult::Handoff)
     }
 }
 

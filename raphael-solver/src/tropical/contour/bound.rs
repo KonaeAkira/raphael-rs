@@ -15,6 +15,7 @@ use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
+use std::num::NonZeroUsize;
 use strip::Strip;
 
 const W: usize = 8;
@@ -927,14 +928,19 @@ impl BudgetSchedule {
 // stored cell is the maximum over those layers, so it is an upper bound
 // for all of them.
 struct Blocks {
-    layers: usize,
+    layers: NonZeroUsize,
     strips: Vec<Strip>,
     origins: Vec<usize>,
 }
 
 impl Blocks {
     fn index(&self, t: usize) -> usize {
-        t.div_ceil(self.layers)
+        t.div_ceil(self.layers.get())
+    }
+
+    // Whether the table stores the exact layers, so that `fill_all` can fill it in place.
+    fn store_each_layer(&self) -> bool {
+        self.layers == NonZeroUsize::MIN
     }
 }
 
@@ -964,7 +970,7 @@ impl Layout {
         count
     }
 
-    fn plan(rows: &[Row], strips: &[Strip], layers: usize) -> Option<Self> {
+    fn plan(rows: &[Row], strips: &[Strip], layers: NonZeroUsize) -> Option<Self> {
         let delays = rows
             .iter()
             .flat_map(|row| row.arcs.iter())
@@ -1021,7 +1027,7 @@ impl Layout {
     // the layer being filled.
     fn fitting(&self) -> Option<FittingLayout<'_>> {
         let mut cells = self.stored();
-        if self.blocks.layers > 1 {
+        if !self.blocks.store_each_layer() {
             cells = self
                 .window
                 .iter()
@@ -1124,7 +1130,7 @@ impl Graph {
             grid.cp_step,
             stop,
         )?;
-        let Some(layout) = Layout::plan(&rows, &strips, 1) else {
+        let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
         Ok(Ok(Schedule {
@@ -1140,7 +1146,9 @@ impl Graph {
     #[cfg(test)]
     fn try_grid(&self, grid: Grid, layers: usize, stop: &AtomicFlag) -> Option<Table> {
         let schedule = self.schedule(grid, stop).ok()?.ok()?;
-        Table::build(schedule.with_blocks(layers)?, stop).ok()?.ok()
+        Table::build(schedule.with_blocks(layers.try_into().ok()?)?, stop)
+            .ok()?
+            .ok()
     }
 
     // Try single layers at every CP step before blocks. Blocks at 1 CP give a
@@ -1177,7 +1185,7 @@ impl Graph {
         }
         for mut schedule in schedules {
             let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
-            for layers in 2..=largest as usize {
+            for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
                 let Some(planned) = schedule.with_blocks(layers) else {
                     refusal = Refusal::TableTooLarge;
                     break;
@@ -1226,13 +1234,13 @@ fn parallel_chunks<T: Sync>(
         .for_each(|(part, row)| update.apply(part, row));
 }
 
-struct Layer<'a> {
+struct FillLayer<'a> {
     past: Past<'a>,
     t: usize,
     bias: u16,
 }
 
-impl ChunkUpdate<Row> for Layer<'_> {
+impl ChunkUpdate<Row> for FillLayer<'_> {
     fn apply(&self, dst: &mut [u16], row: &Row) {
         fill_row(dst, self.past, &row.arcs.single, self.t, self.bias);
         // This is empty in normal mode.
@@ -1244,7 +1252,7 @@ impl ChunkUpdate<Row> for Layer<'_> {
 
 impl Schedule {
     // Divide the layers into blocks of `layers`.
-    fn with_blocks(mut self, layers: usize) -> Option<Self> {
+    fn with_blocks(mut self, layers: NonZeroUsize) -> Option<Self> {
         self.layout = Layout::plan(&self.rows, &self.strips, layers)?;
         Some(self)
     }
@@ -1258,7 +1266,7 @@ impl Schedule {
         };
         let bias = u16::MAX - self.target;
         let width = self.strips[t].width();
-        parallel_chunks(layer, width, &self.rows, Layer { past, t, bias });
+        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, bias });
     }
 
     fn store(&self, blocks: &Blocks, values: &mut [u16], layer: &[u16], t: usize) {
@@ -1348,7 +1356,7 @@ impl Schedule {
         values.resize(len, 0u16);
         // A legal zero-gain finish has code bias. Unreachable entries start
         // lower. Their artificial values can only loosen the upper bound.
-        if self.layout.blocks.layers == 1 {
+        if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
@@ -1535,7 +1543,7 @@ impl Bound {
         min_upper: u16,
         uppers: &mut [[u16; StateBlock::LEN]],
     ) {
-        let (Some(place), Some(change)) = (shared.place, &shared.change) else {
+        let (Some(place), Some(change)) = (shared.place(), shared.change()) else {
             return;
         };
         let g = &self.graph;
@@ -1571,7 +1579,7 @@ impl Bound {
             for (i, upper) in upper.into_iter().enumerate() {
                 let kept = (block.cp[i] + cp_change >= 0)
                     & ((block.progress[i] >= progress_left) | (upper >= i32::from(min_upper)));
-                block.kept[i] &= !(u64::from(!kept) << shared.index);
+                block.kept[i] &= !(u64::from(!kept) << shared.index());
             }
         }
     }
@@ -1579,13 +1587,12 @@ impl Bound {
     #[cfg(test)]
     fn check(&self) {
         let Table { schedule, values } = &self.table;
-        let Blocks {
-            layers, origins, ..
-        } = &schedule.layout.blocks;
+        let blocks = &schedule.layout.blocks;
         // The recurrence can be read back only when each layer is stored.
-        if *layers != 1 {
+        if !blocks.store_each_layer() {
             return;
         }
+        let origins = &blocks.origins;
         let bias = u16::MAX - self.graph.settings.max_quality();
         let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;

@@ -1,10 +1,10 @@
 //! The oracle has no search combos, bounds, proposals, dominance or interval state.
 use super::*;
-use crate::tropical::horizon::{HorizonSolver, Outcome};
+use crate::tropical::horizon::{HorizonResult, HorizonSolver};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
-// Best finish from `x`, counting only the lines and the wait after `x`.
+// Best finish from `x`, counting only the steps and the wait after `x`.
 fn enumerate(
     sim: &Settings,
     x: SimulationState,
@@ -24,9 +24,9 @@ fn enumerate(
     let best = Action::iter()
         .filter_map(|a| {
             let y = x.use_action(a, Condition::Normal, sim).ok()?;
-            let (capped, Reverse(lines), Reverse(wait), quality) = enumerate(sim, y, seen)?;
+            let (capped, Reverse(steps), Reverse(wait), quality) = enumerate(sim, y, seen)?;
             let wait = wait + u16::from(a.time_cost());
-            Some((capped, Reverse(lines + 1), Reverse(wait), quality))
+            Some((capped, Reverse(steps + 1), Reverse(wait), quality))
         })
         .max();
     seen.insert(x, best);
@@ -56,12 +56,12 @@ fn compare(sim: Settings) {
     let query = Query::new(settings, &stop, &|_| {}).unwrap();
     let answer = HorizonSolver::solve(&query, &mut stats);
     let fixed = match answer {
-        Ok(Outcome::Solved(winner)) => {
+        Ok(HorizonResult::Solved(winner)) => {
             let replayed = score(&sim, &winner.actions);
             assert_eq!(replayed, winner.score.rank(sim.max_quality));
             Some(replayed)
         }
-        Ok(Outcome::Handoff) => None,
+        Ok(HorizonResult::Handoff) => None,
         Err(SolverException::NoSolution) => {
             assert_eq!(optimum, None, "incorrect progress exclusion for {sim:?}");
             None

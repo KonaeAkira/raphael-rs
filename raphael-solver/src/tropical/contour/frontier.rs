@@ -6,15 +6,19 @@ use std::{
     ops::ControlFlow::{self, Break, Continue},
 };
 
-use crate::SolverException;
+use crate::{SolverException, actions::ActionCombo};
 
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
-    expand::{Cut, Expansion, SearchMode},
+    expand::{Cut, Expansion, Limits, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
     quality_bound::Ceiling,
 };
+
+/// The labels that are expanded before their children are collected. The search checks
+/// between two blocks whether it was cancelled or the waiting labels exceed their limit.
+const BLOCK: usize = 32_768;
 
 /// How a sweep divides the qualities below its floor. `limit` applies to the pending and
 /// saved labels together, and separately to the remembered labels.
@@ -57,12 +61,12 @@ impl LowerBands {
         })
     }
 
-    fn save(&mut self, lines: u16, child: Label) -> Result<(), TryReserveError> {
+    fn save(&mut self, depth: u16, child: Label) -> Result<(), TryReserveError> {
         debug_assert!(child.upper < self.top);
         let band = (self.top - 1 - child.upper) / self.plan.span;
         // A block can hold children of a band that was dropped after its cut was taken.
         if let Some(labels) = self.bands.get_mut(usize::from(band)) {
-            labels.save(lines, child)?;
+            labels.save(depth, child)?;
             self.saved += 1;
         }
         Ok(())
@@ -86,16 +90,16 @@ impl LowerBands {
     /// band can still use them and they fit in the limit.
     fn admit(
         &mut self,
-        lines: u16,
+        depth: u16,
         sources: &mut SortedLabels,
         ceiling: Ceiling,
     ) -> Result<(), TryReserveError> {
-        self.expanded.remove_dominated(lines, sources, ceiling);
+        self.expanded.remove_dominated(depth, sources, ceiling);
         if self.bands.is_empty() {
             // The next interval restarts at the root with a new history.
-            self.expanded.free(lines);
+            self.expanded.free(depth);
         } else if self.expanded.count() + sources.len() <= self.plan.limit {
-            self.expanded.add(lines, sources)?;
+            self.expanded.add(depth, sources)?;
         }
         Ok(())
     }
@@ -127,34 +131,38 @@ impl Frontier {
 
     pub fn admit(
         &mut self,
-        lines: u16,
+        depth: u16,
         sources: &mut SortedLabels,
         ceiling: Ceiling,
     ) -> Result<(), TryReserveError> {
-        match &mut self.lower {
-            Some(lower) => lower.admit(lines, sources, ceiling),
-            None => Ok(()),
-        }
+        self.lower
+            .as_mut()
+            .map_or(Ok(()), |lower| lower.admit(depth, sources, ceiling))
     }
 
     // All blocks of a layer use this snapshot, even if an earlier block
     // has already supplied a better incumbent.
     pub fn cut(&self, cap: u16, floor: u16) -> Cut {
-        let (current, best_length) = match &self.incumbent {
+        let (current, best_steps) = match &self.incumbent {
             Some(best) => {
                 let value = best.score.quality.min(cap);
                 // A shorter word below the floor cannot exclude longer winners.
-                let length = if value >= floor {
+                let steps = if value >= floor {
                     best.score.steps
                 } else {
                     u16::MAX
                 };
-                (value, length)
+                (value, steps)
             }
             None => (0, u16::MAX),
         };
         let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
-        Cut::new(current, best_length, floor, lowest)
+        Cut::new(Limits {
+            incumbent: current,
+            best_steps,
+            floor,
+            lowest,
+        })
     }
 
     fn accept(
@@ -164,18 +172,18 @@ impl Frontier {
         child: Label,
     ) -> Result<(), TryReserveError> {
         let sim = &expansion.settings.simulator_settings;
-        let steps = child.action.steps();
-        let lines = expansion.lines + u16::from(steps);
+        let steps = child.action.map_or(0, ActionCombo::steps);
+        let depth = expansion.depth + u16::from(steps);
         if child.progress >= sim.max_progress {
             let score = Score {
                 quality: child.quality,
-                steps: lines,
+                steps: depth,
                 duration: child.duration,
             };
             trace.consider(&mut self.incumbent, sim.max_quality, score, child.entry());
         } else if expansion.cut.defers(child.upper) {
             if let Some(lower) = &mut self.lower {
-                lower.save(lines, child)?;
+                lower.save(depth, child)?;
             }
         } else {
             self.pending.push(child)?;
@@ -221,7 +229,7 @@ impl LayerExpansion<'_> {
         frontier: &mut Frontier,
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
-        for block in sources.chunks(32_768) {
+        for block in sources.chunks(BLOCK) {
             if self.stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
@@ -243,13 +251,22 @@ impl LayerExpansion<'_> {
 
 #[test]
 fn shrink_drops_the_lowest_bands() {
+    use super::LabelFields;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let settings = settings(&[Action::BasicTouch]);
     let state = SimulationState::new(&settings.simulator_settings);
-    let action = super::ActionCombo::Single(Action::BasicTouch);
-    let label = |upper| Label::new(state, 3, action, 0, upper);
+    let action = ActionCombo::Single(Action::BasicTouch);
+    let label = |upper| {
+        Label::from(LabelFields {
+            state,
+            duration: 3,
+            upper,
+            parent: 0,
+            action: Some(action),
+        })
+    };
     // Bands 50..80, 20..50 and 0..20.
     let plan = BandPlan {
         span: NonZeroU16::new(30).unwrap(),

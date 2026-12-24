@@ -9,12 +9,12 @@ type Score = (u8, u16, Reverse<u16>);
 fn enumerate(
     s: SolverSettings,
     state: SimulationState,
-    lines: u8,
+    steps: u8,
     duration: u16,
     best: &mut Option<Score>,
 ) {
     if state.is_final(&s.simulator_settings) {
-        let score = (lines, duration, Reverse(state.quality));
+        let score = (steps, duration, Reverse(state.quality));
         if state.progress >= s.max_progress()
             && state.quality >= s.max_quality()
             && best.is_none_or(|x| score < x)
@@ -23,17 +23,17 @@ fn enumerate(
         }
         return;
     }
-    if lines >= 5 || best.is_some_and(|(n, _, _)| lines >= n) {
+    if steps >= 5 || best.is_some_and(|(n, _, _)| steps >= n) {
         return;
     }
     for a in FULL_SEARCH_ACTIONS {
-        if lines + a.steps() <= 5
+        if steps + a.steps() <= 5
             && let Ok(child) = use_action_combo(&s, state, a)
         {
             enumerate(
                 s,
                 child,
-                lines + a.steps(),
+                steps + a.steps(),
                 duration + u16::from(a.duration()),
                 best,
             );
@@ -42,7 +42,7 @@ fn enumerate(
 }
 
 #[test]
-fn early_compaction_preserves_each_pending_frontier() {
+fn early_pruning_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
     let mut pending = Pending::new();
     // The layer of depth 3 is taken, so the next one has depth 4.
@@ -61,8 +61,8 @@ fn early_compaction_preserves_each_pending_frontier() {
                 ..SimulationState::new(&s.simulator_settings)
             },
             duration: 2 * d + extra,
-            parent: ROOT,
-            action,
+            parent: 0,
+            action: Some(action),
         };
         *late = vec![make(9, 4, 0), make(10, 4, 0), make(8, 7, d), make(10, 4, 0)];
         late.iter().for_each(|label| pending.push(*label).unwrap());
@@ -131,7 +131,7 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let mut best = None;
     enumerate(*s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
-    let Outcome::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
+    let HorizonResult::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
         panic!("Horizon should settle this small search");
     };
     let actions = query.replay(candidate).unwrap();
@@ -166,7 +166,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 Label {
                     state,
                     duration: u16::from(depth) * 2 + (i % (usize::from(depth) + 1)) as u16,
-                    action: ActionCombo::None,
+                    action: None,
                     parent: i as u32,
                 }
             })
@@ -205,7 +205,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
                 state,
                 duration: 20 + (i % 7) as u16,
                 parent: i,
-                action: ActionCombo::None,
+                action: None,
             };
             layer.push(label).unwrap();
             whole.push(label);
@@ -251,14 +251,8 @@ fn expansion_matches_the_simulator() {
         let query = Query::new(settings, &stop, &|_| {}).unwrap();
         let mut stats = Statistics::default();
         let mut bound = Bound::build(&query, axis, &mut stats).unwrap();
-        let bound = bound.prepare(20, &stop, &mut stats).unwrap();
+        let layers: Vec<_> = bound.prepare(20, &stop, &mut stats).unwrap().collect();
         let settings = query.settings();
-        let checks = Checks {
-            settings: &settings,
-            bound,
-            quality_bound: None,
-            durability: None,
-        };
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
         for _ in 0..200 {
             let mut labels = Vec::new();
@@ -281,35 +275,42 @@ fn expansion_matches_the_simulator() {
                         ..state
                     },
                     duration: 0,
-                    parent: ROOT,
-                    action: ActionCombo::None,
+                    parent: 0,
+                    action: None,
                 }));
             }
-            let remaining: u8 = rng.random_range(1..12);
+            let remaining = rng.random_range(1..12);
+            let bound = layers[layers.len() - remaining];
+            let checks = Checks {
+                settings: &settings,
+                bound,
+                quality_bound: None,
+                durability: None,
+            };
             let mut expected = Vec::new();
             for (i, label) in labels.iter().enumerate() {
                 for action in FULL_SEARCH_ACTIONS {
-                    let Some(after) = remaining.checked_sub(action.steps()) else {
+                    let Some(after) = bound.after(action.steps().try_into().unwrap()) else {
                         continue;
                     };
                     let Ok(state) = use_action_combo(&settings, label.state, action) else {
                         continue;
                     };
-                    let keep = if after == 0 {
+                    let keep = if after.is_end() {
                         state.progress >= max_progress && state.quality >= max_quality
                     } else {
-                        !state.is_final(&sim) && bound.may_finish_at_cap(None, state, after)
+                        !state.is_final(&sim) && after.may_finish_at_cap(state.into())
                     };
                     if keep {
-                        finished += usize::from(after == 0);
+                        finished += usize::from(after.is_end());
                         expected.push((state, u16::from(action.duration()), i as u32, action));
                     }
                 }
             }
             let mut trace = Trace::new();
             let recorded = trace.record(&labels, Label::entry).unwrap();
-            let result: Vec<_> = (checks.expand(&recorded, remaining).iter())
-                .map(|v| (v.state, v.duration, v.parent, v.action))
+            let result: Vec<_> = (checks.expand(&recorded).iter())
+                .map(|v| (v.state, v.duration, v.parent, v.action.unwrap()))
                 .collect();
             assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
             kept += result.len();

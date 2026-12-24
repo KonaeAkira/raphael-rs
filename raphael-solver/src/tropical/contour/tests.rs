@@ -1,4 +1,4 @@
-use super::expand::{Cut, Expansion};
+use super::expand::{Cut, Expansion, Limits};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -136,8 +136,13 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
         word.push(BasicSynthesis);
         let replay = SimulationState::from_macro(sim, &word).unwrap();
         assert!(replay.quality >= sim.max_quality && replay.progress >= sim.max_progress);
-        let upper = sim.max_quality;
-        Label::new(state, duration, ActionCombo::Single(actions[2]), 0, upper)
+        Label::from(LabelFields {
+            state,
+            duration,
+            upper: sim.max_quality,
+            parent: 0,
+            action: Some(ActionCombo::Single(actions[2])),
+        })
     };
     let x = prefix([Reflect, Observe, ByregotsBlessing]);
     let y = prefix([GreatStrides, BasicTouch, ByregotsBlessing]);
@@ -152,7 +157,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     assert_eq!((x.quality, x.duration), (468, 9));
     assert_eq!((y.quality, y.duration), (332, 8));
     let mut labels = vec![x, y];
-    compact(&mut labels, ceiling);
+    prune(&mut labels, ceiling);
     assert!(labels.iter().any(|e| e.duration == y.duration));
 }
 
@@ -189,17 +194,21 @@ fn only_a_proposal_may_truncate_a_layer() {
             .begin(query.settings(), solver.quality_bound.ceiling(), None, None)
             .unwrap();
         for progress in 1..=policy::PROPOSAL {
-            let start = SimulationState {
-                progress: progress.try_into().unwrap(),
-                ..SimulationState::new(&settings.simulator_settings)
-            };
-            let upper = settings.max_quality();
-            let root = Label::new(start, 0, ActionCombo::None, ROOT, upper);
-            state.frontier.pending.seed(root).unwrap();
+            let root = Label::from(LabelFields {
+                state: SimulationState {
+                    progress: progress.try_into().unwrap(),
+                    ..SimulationState::new(&settings.simulator_settings)
+                },
+                duration: 0,
+                upper: settings.max_quality(),
+                parent: 0,
+                action: None,
+            });
+            state.frontier.pending.push(root).unwrap();
         }
         let mut stats = Statistics::default();
         let result = state.exhaust(
-            depth::Schedule {
+            depth::Pass {
                 solver: &solver,
                 mode,
                 floor: 0,
@@ -258,7 +267,13 @@ fn expansion_matches_the_simulator() {
                     ..state
                 };
                 let upper = rng.random_range(0..=sim.max_quality);
-                Label::new(state, 0, ActionCombo::None, 0, upper)
+                Label::from(LabelFields {
+                    state,
+                    duration: 0,
+                    upper,
+                    parent: 0,
+                    action: None,
+                })
             }));
         }
         let mut limits = [(); 3].map(|()| rng.random_range(0..=sim.max_quality));
@@ -266,11 +281,16 @@ fn expansion_matches_the_simulator() {
         let [lowest, floor, incumbent] = limits;
         // Many states have the same upper bound as the target.
         let floor = *[floor, sim.max_quality].choose(&mut rng).unwrap();
-        let (lines, best_length) = (10, rng.random_range(10..14));
+        let (depth, best_steps) = (10, rng.random_range(10..14));
         let expansion = Expansion {
             settings: query.settings(),
-            lines,
-            cut: Cut::new(incumbent.min(floor), best_length, floor, lowest),
+            depth,
+            cut: Cut::new(Limits {
+                incumbent: incumbent.min(floor),
+                best_steps,
+                floor,
+                lowest,
+            }),
         };
         let mut expected = Vec::new();
         for (parent, label) in labels.iter().enumerate() {
@@ -288,7 +308,7 @@ fn expansion_matches_the_simulator() {
                 } else {
                     continue;
                 };
-                let repeats = upper == floor && lines + u16::from(action.steps()) >= best_length;
+                let repeats = upper == floor && depth + u16::from(action.steps()) >= best_steps;
                 if upper >= lowest.max(incumbent.min(floor)) && (finishes || !repeats) {
                     finished += usize::from(finishes);
                     expected.push((state, parent as u32, action, upper));
@@ -299,7 +319,7 @@ fn expansion_matches_the_simulator() {
         let recorded = trace.record(&labels, Label::entry).unwrap();
         let result = expansion.block(quality_bound, SearchMode::Proposal, &recorded);
         let result: Vec<_> = (result.concat().iter())
-            .map(|v| (v.state(), v.parent, v.action, v.upper))
+            .map(|v| (v.state(), v.parent, v.action.unwrap(), v.upper))
             .collect();
         assert_eq!(result, expected);
         kept += result.len();

@@ -1,4 +1,4 @@
-//! A second projection with exact durability, buff timers and line count.
+//! A second projection with exact durability, buff timers and step count.
 //! Dropping quality removes constraints. For any nonnegative price p a
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
@@ -102,7 +102,7 @@ impl Graph {
 }
 
 // In the absence of a useful length envelope, evaluate the same graph
-// without a line limit. A progress shortfall excludes a completion at
+// without a step limit. A progress shortfall excludes a completion at
 // *every* quality. Only a completed table supplies an upper bound.
 pub(super) fn progress_upper_bound(
     settings: CheckedSettings,

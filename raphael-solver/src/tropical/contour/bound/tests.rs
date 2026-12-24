@@ -318,7 +318,7 @@ mod priced_examples {
             .unwrap()
             .unwrap();
             assert_eq!(bound.graph.relaxation, expected);
-            assert!(bound.table.schedule.layout.blocks.layers > 1);
+            assert!(bound.table.schedule.layout.blocks.layers.get() > 1);
         }
     }
 
@@ -487,7 +487,7 @@ fn a_layout_whose_size_overflows_does_not_fit() {
         live: Vec::new(),
         window: vec![slot; 2],
         blocks: Blocks {
-            layers: 2,
+            layers: 2.try_into().unwrap(),
             strips: Vec::new(),
             origins: vec![0],
         },

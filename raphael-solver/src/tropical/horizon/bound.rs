@@ -11,13 +11,12 @@ use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
-    shared_action::SharedAction,
+    shared_action::{Located, SharedAction},
     state_block::{StateBlock, durability_units},
 };
 use raphael_sim::*;
 use rayon::prelude::*;
-use std::ops::RangeInclusive;
-use std::slice::from_ref;
+use std::{num::NonZeroU8, ops::RangeInclusive, slice::from_ref};
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -34,7 +33,7 @@ pub(super) enum Axis {
 
 impl Axis {
     // Policy only. A horizon of fully traited Basic Synthesis under
-    // Veneration supplies 1.8 base units per line before rounding.
+    // Veneration supplies 1.8 base units per step before rounding.
     // For larger demands, take the smaller normalized axis as columns.
     pub(super) fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
@@ -168,6 +167,11 @@ fn optional_perfection() -> Binomial<4> {
     Term::ONE + D.powi(4) / T
 }
 
+fn perfection_index(effects: Effects) -> usize {
+    usize::from(effects.trained_perfection_available())
+        | usize::from(effects.trained_perfection_active()) << 1
+}
+
 fn budget(state: SimulationState, k: usize) -> Term {
     // The final action can overdraw one unit. Manipulation cannot
     // restore durability on that last action.
@@ -242,22 +246,16 @@ impl Prices {
             MaxPlus(0)
         }
     }
-
-    fn credit(self, state: SimulationState, k: usize) -> MaxPlus<i32> {
-        // At the domain limits, CP contributes at most 2000 * 100_000
-        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
-        self.value(budget(state, k)) * self.perfection(state.effects)
-    }
 }
 // Each witness gives an affine lower bound on the convex relaxed reward.
 // Optimize the accumulated cuts exactly in four dimensions. The fifth
 // coordinate, the objective value, is recovered by choosing an active cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord)]
-struct Cut {
+struct PriceCut {
     q: i64,
     g: [i64; 4],
 }
-impl From<Term> for Cut {
+impl From<Term> for PriceCut {
     fn from(term: Term) -> Self {
         Self {
             q: i64::from(term.coefficient),
@@ -265,7 +263,7 @@ impl From<Term> for Cut {
         }
     }
 }
-impl Cut {
+impl PriceCut {
     fn minus(self, b: Self) -> Self {
         Self {
             q: self.q - b.q,
@@ -295,7 +293,7 @@ fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
 
 struct PriceDomain {
     // Require each inequality g·p <= 0.
-    inequalities: Vec<Cut>,
+    inequalities: Vec<PriceCut>,
 }
 impl PriceDomain {
     fn new(sim: &Settings, exact_heart: bool) -> Self {
@@ -318,7 +316,7 @@ impl PriceDomain {
             p.push([0, 0, 0, 1]);
         }
         Self {
-            inequalities: p.into_iter().map(|g| Cut { q: 0, g }).collect(),
+            inequalities: p.into_iter().map(|g| PriceCut { q: 0, g }).collect(),
         }
     }
 
@@ -347,7 +345,7 @@ impl PriceDomain {
 
     // Minimize max(0, max(cuts)). Inside the cell of one active cut this
     // objective is affine. Four independent planes define a vertex.
-    fn lower(&self, cuts: &[Cut]) -> (i64, i64, Option<Prices>) {
+    fn lower(&self, cuts: &[PriceCut]) -> (i64, i64, Option<Prices>) {
         let mut best = (i64::MAX, 1, None);
         let mut faces = self.inequalities.clone();
         for &c in cuts {
@@ -541,6 +539,8 @@ fn relax_either(
 
 struct PriceTable {
     price: Prices,
+    /// `Prices::perfection` for each `perfection_index`.
+    perfection: [MaxPlus<i32>; 4],
     /// The weights of `Graph::edges`.
     weights: Vec<Moves<MaxPlus<i32>>>,
     stride: usize,
@@ -599,8 +599,16 @@ impl PriceTable {
         }
         stats.bound_states += g.edges.len();
         stats.bound_values += stride;
+        let perfection = [0, 1, 2, 3].map(|index| {
+            price.perfection(
+                Effects::new()
+                    .with_trained_perfection_available(index & 1 != 0)
+                    .with_trained_perfection_active(index & 2 != 0),
+            )
+        });
         Some(Self {
             price,
+            perfection,
             weights,
             stride,
             radius,
@@ -684,12 +692,18 @@ impl PriceTable {
         Ok(())
     }
 
+    fn credit(&self, state: SimulationState, k: usize) -> MaxPlus<i32> {
+        // At the domain limits, CP contributes at most 2000 * 100_000
+        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
+        self.price.value(budget(state, k)) * self.perfection[perfection_index(state.effects)]
+    }
+
     fn upper(&self, s: SimulationState, k: usize, pos: usize) -> i32 {
         let v = self.values[k * self.stride + pos];
         if v.0 < NEG / 2 {
             return NEG;
         }
-        (v * self.price.credit(s, k)).0
+        (v * self.credit(s, k)).0
     }
 
     // Differentiate only along a maximizing walk. A tie supplies a valid
@@ -840,9 +854,9 @@ impl Bound {
                 }
             };
             // Preserve price order, including ties between supporting cuts.
-            let mut cuts = vec![Cut::default()];
+            let mut cuts = vec![PriceCut::default()];
             let mut insert = |term| {
-                let cut = Cut::from(term);
+                let cut = PriceCut::from(term);
                 if !cuts.contains(&cut) {
                     cuts.push(cut);
                 }
@@ -892,86 +906,77 @@ impl Bound {
         })
     }
 
-    pub(super) fn prepare(
-        &mut self,
+    pub(super) fn prepare<'a>(
+        &'a mut self,
         horizon: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Prepared<'_>, BoundError> {
-        // The first transition spends at least one line. No live successor
+    ) -> Result<impl Iterator<Item = LayerBound<'a>> + use<'a>, BoundError> {
+        // The first transition spends at least one step. No live successor
         // can ask for the whole horizon.
         self.prices
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
-        Ok(Prepared(self))
+        Ok((1..=horizon).rev().map(|remaining| LayerBound {
+            bound: self,
+            remaining,
+        }))
     }
 }
 
-/// A bound that `Bound::prepare` has extended. States can be checked only with this type,
-/// because the check reads past the end of tables that are too short.
+/// The bound for labels that have `remaining` steps left. `Bound::prepare` has extended the
+/// tables to every shorter length.
 #[derive(Clone, Copy)]
-pub(super) struct Prepared<'a>(&'a Bound);
+pub(super) struct LayerBound<'a> {
+    bound: &'a Bound,
+    remaining: u8,
+}
 
-impl Prepared<'_> {
+/// The bound for a child of such a label.
+#[derive(Clone, Copy)]
+pub(super) struct ChildBound<'a> {
+    bound: &'a Bound,
+    steps_left: u8,
+}
+
+impl<'a> LayerBound<'a> {
     pub(super) fn layer_size(self) -> usize {
-        self.0.layer_size()
+        self.bound.layer_size()
     }
 
     pub(super) fn axis(self) -> Axis {
-        self.0.axis()
+        self.bound.axis()
+    }
+
+    /// Return `None` if fewer than `steps` steps are left.
+    #[inline]
+    pub(super) fn after(self, steps: NonZeroU8) -> Option<ChildBound<'a>> {
+        Some(ChildBound {
+            bound: self.bound,
+            steps_left: self.remaining.checked_sub(steps.get())?,
+        })
     }
 
     pub(super) fn locate(self, effects: Effects) -> Option<NodeId> {
-        self.0.prices.g.find(Node {
+        self.bound.prices.g.find(Node {
             effects,
             after_poor: false,
         })
     }
 
-    /// If `node` is given, `reject` has already checked the newest table.
-    #[inline]
-    pub(super) fn may_finish_at_cap(
-        self,
-        node: Option<NodeId>,
-        state: SimulationState,
-        k: u8,
-    ) -> bool {
-        if let Some(node) = node {
-            debug_assert_eq!(self.locate(state.effects), Some(node));
-            debug_assert_eq!(state.unreliable_quality, 0);
-            let earned = u32::from(state.quality);
-            let Some((newest, older)) = self.0.prices.tables.split_last() else {
-                return true;
-            };
-            debug_assert!(self.may_reach(from_ref(newest), node, state, earned, k));
-            return older.is_empty() || self.may_reach(older, node, state, earned, k);
-        }
-        let (normal, poor) = WorstCase::split(state);
-        [Some(normal), poor].into_iter().flatten().all(|case| {
-            self.0
-                .prices
-                .g
-                .find(case.node(state.effects))
-                .is_none_or(|node| {
-                    self.may_reach(&self.0.prices.tables, node, state, case.earned(), k)
-                })
-        })
-    }
-
     /// Clear the bit of the action in `kept` for each state that the action ends, or that cannot
     /// finish after it. This checks only the newest table, which rejects most states.
-    pub(super) fn reject(
-        self,
-        run: &mut [StateBlock],
-        shared: &SharedAction<NodeId>,
-        remaining: u8,
-    ) {
-        let k = usize::from(remaining.saturating_sub(shared.steps));
-        let (Some(NodeId(id)), Some(change), Some(table), 1..) =
-            (shared.place, &shared.change, self.0.prices.tables.last(), k)
-        else {
+    pub(super) fn reject(self, run: &mut [StateBlock], shared: &SharedAction<NodeId>) {
+        let (Some(child), Some(change), Some(table)) = (
+            self.after(shared.steps()),
+            shared.change(),
+            self.bound.prices.tables.last(),
+        ) else {
             return;
         };
-        let g = &self.0.prices.g;
+        let (Some(NodeId(id)), k @ 1..) = (change.place, usize::from(child.steps_left)) else {
+            return;
+        };
+        let g = &self.bound.prices.g;
         let (grid, price) = (g.relaxation, table.price);
         let row = &table.values[k * table.stride + id * grid.rows..][..grid.rows];
         let empty = Node {
@@ -979,11 +984,11 @@ impl Prepared<'_> {
             after_poor: false,
         }
         .state(0, 0);
-        let credit = price.credit(empty, k).0;
+        let credit = table.credit(empty, k).0;
         let max_cp = i32::from(g.settings.max_cp());
-        let progress_left = self.0.progress as i32 - i32::from(change.progress);
+        let progress_left = self.bound.progress as i32 - i32::from(change.progress);
         let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
-        let quality_needed = i32::from(self.0.quality) - i32::from(change.quality);
+        let quality_needed = i32::from(self.bound.quality) - i32::from(change.quality);
         let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
         let max_durability_after = i32::from(change.max_durability_after);
         for block in run {
@@ -1004,13 +1009,55 @@ impl Prepared<'_> {
                     credit + cp.min(max_cp) * price.cp + durability_units(durability) * price.dur
                         - reward * UNIT;
             }
-            let cells = demand.map(|demand| row[demand as usize].0);
+            // This is a loop because the compiler does not always inline `array::map` here.
+            let mut cells = [0; StateBlock::LEN];
+            for (cell, demand) in cells.iter_mut().zip(demand) {
+                *cell = row[demand as usize].0;
+            }
             for i in 0..StateBlock::LEN {
                 // The sum is negative for an unreachable cell, which holds about `NEG`.
                 let rejected = slack[i].min(cells[i] + surplus[i]) < 0;
-                block.kept[i] &= !(u64::from(rejected) << shared.index);
+                block.kept[i] &= !(u64::from(rejected) << shared.index());
             }
         }
+    }
+}
+
+impl ChildBound<'_> {
+    #[inline]
+    pub(super) fn steps_left(self) -> u8 {
+        self.steps_left
+    }
+
+    /// Whether this is the end of the macro.
+    #[inline]
+    pub(super) fn is_end(self) -> bool {
+        self.steps_left == 0
+    }
+
+    /// If `child` has a place, `LayerBound::reject` has already checked the newest table.
+    #[inline]
+    pub(super) fn may_finish_at_cap(self, child: Located<NodeId>) -> bool {
+        let state = child.state();
+        if let Some(node) = child.place() {
+            debug_assert_eq!(state.unreliable_quality, 0);
+            let earned = u32::from(state.quality);
+            let Some((newest, older)) = self.bound.prices.tables.split_last() else {
+                return true;
+            };
+            debug_assert!(self.may_reach(from_ref(newest), node, state, earned));
+            return older.is_empty() || self.may_reach(older, node, state, earned);
+        }
+        let (normal, poor) = WorstCase::split(state);
+        [Some(normal), poor].into_iter().flatten().all(|case| {
+            self.bound
+                .prices
+                .g
+                .find(case.node(state.effects))
+                .is_none_or(|node| {
+                    self.may_reach(&self.bound.prices.tables, node, state, case.earned())
+                })
+        })
     }
 
     #[inline(always)]
@@ -1020,18 +1067,14 @@ impl Prepared<'_> {
         NodeId(id): NodeId,
         state: SimulationState,
         earned: u32,
-        k: u8,
     ) -> bool {
-        let k = usize::from(k);
-        if k > usize::from(MAX_HORIZON) {
-            return true;
-        }
-        let g = &self.0.prices.g;
-        let p = (self.0.progress - usize::from(state.progress))
+        let k = usize::from(self.steps_left);
+        let g = &self.bound.prices.g;
+        let p = (self.bound.progress - usize::from(state.progress))
             .saturating_sub(usize::from(g.muscle_memory(state.effects)));
         let (demand, reward) = g.relaxation.project(
             p as i32,
-            u32::from(self.0.quality).saturating_sub(earned) as i32,
+            u32::from(self.bound.quality).saturating_sub(earned) as i32,
         );
         let pos = id * g.relaxation.rows + demand as usize;
         let target = reward * UNIT;

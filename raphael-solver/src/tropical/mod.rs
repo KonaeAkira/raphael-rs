@@ -87,8 +87,8 @@ impl<'a> TropicalSolver<'a> {
         )?;
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match HorizonSolver::solve(&query, stats)? {
-            horizon::Outcome::Solved(candidate) => candidate,
-            horizon::Outcome::Handoff => ContourSolver::solve(&query, stats)?,
+            horizon::HorizonResult::Solved(candidate) => candidate,
+            horizon::HorizonResult::Handoff => ContourSolver::solve(&query, stats)?,
         };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);
