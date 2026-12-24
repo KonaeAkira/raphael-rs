@@ -428,6 +428,18 @@ fn frontier(v: &mut [Arc]) -> usize {
     run.end
 }
 
+fn covers_pair(a: &[Arc; 2], b: &[Arc; 2]) -> bool {
+    a[0].child == b[0].child && a[0].covers(b[0]) && a[1].child == b[1].child && a[1].covers(b[1])
+}
+
+/// Keep `new` unless a kept pair covers it, and drop the kept pairs that it covers.
+fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
+    if !either.iter().any(|old| covers_pair(old, &new)) {
+        either.retain(|old| !covers_pair(&new, old));
+        either.push(new);
+    }
+}
+
 struct Row {
     #[cfg(test)]
     original: NodeId,
@@ -805,9 +817,9 @@ impl RowIndex {
         }))
     }
 
-    fn row(&self, node: NodeId, edges: &Moves<Edge>) -> Option<Row> {
+    fn singles(&self, node: NodeId, edges: &[Edge]) -> Option<Vec<Arc>> {
         let mut arcs = Vec::new();
-        for e in &edges.single {
+        for e in edges {
             if let Packed::Active(arc) = self.pack(node, e)? {
                 arcs.push(arc);
             }
@@ -817,24 +829,27 @@ impl RowIndex {
         let kept = frontier(&mut arcs);
         arcs.truncate(kept);
         arcs.sort_unstable_by_key(|e| e.start);
+        Some(arcs)
+    }
+
+    fn pairs(&self, node: NodeId, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
         let mut either: Vec<[Arc; 2]> = Vec::new();
-        for [normal, poor] in &edges.either {
+        for [normal, poor] in edges {
             if let (Packed::Active(normal), Packed::Active(poor)) =
                 (self.pack(node, normal)?, self.pack(node, poor)?)
             {
                 // The outcomes have the same cost, and `Budget::phase` reads only effects.
                 debug_assert_eq!(normal.start, poor.start);
-                let covers = |a: &[Arc; 2], b: &[Arc; 2]| {
-                    (0..2).all(|i| a[i].child == b[i].child && a[i].covers(b[i]))
-                };
-                let new = [normal, poor];
-                if !either.iter().any(|old| covers(old, &new)) {
-                    either.retain(|old| !covers(&new, old));
-                    either.push(new);
-                }
+                insert_pair(&mut either, [normal, poor]);
             }
         }
         either.sort_unstable_by_key(|[normal, _]| normal.start);
+        Some(either)
+    }
+
+    fn row(&self, node: NodeId, edges: &Moves<Edge>) -> Option<Row> {
+        let arcs = self.singles(node, &edges.single)?;
+        let either = self.pairs(node, &edges.either)?;
         Some(Row {
             #[cfg(test)]
             original: node,

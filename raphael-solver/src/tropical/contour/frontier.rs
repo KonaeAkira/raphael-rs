@@ -70,7 +70,7 @@ impl LowerBands {
         }
     }
 
-    pub fn drop_bands(&mut self) {
+    fn drop_bands(&mut self) {
         self.bands.clear();
         self.saved = 0;
     }
@@ -78,9 +78,12 @@ impl LowerBands {
     /// Remove the sources that an expanded label dominates. Remember the rest if a lower
     /// band can still use them and they fit in the limit.
     /// `sources` must be sorted by `Label::key`.
-    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+    fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
         self.expanded.remove_dominated(lines, sources, ceiling);
-        if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
+        if self.bands.is_empty() {
+            // The next interval restarts at the root with a new history.
+            self.expanded.free(lines);
+        } else if self.expanded.count() + sources.len() <= self.plan.limit {
             self.expanded.add(lines, sources);
         }
     }
@@ -101,6 +104,21 @@ pub(super) struct Frontier {
 }
 
 impl Frontier {
+    // Once the incumbent reaches the floor, no lower interval follows.
+    pub fn drop_unused(&mut self, cut: Cut) {
+        if !cut.saves()
+            && let Some(lower) = &mut self.lower
+        {
+            lower.drop_bands();
+        }
+    }
+
+    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        if let Some(lower) = &mut self.lower {
+            lower.admit(lines, sources, ceiling);
+        }
+    }
+
     // All blocks of a layer use this snapshot, even if an earlier block
     // has already supplied a better incumbent.
     pub fn cut(&self, cap: u16, floor: u16) -> Cut {
@@ -125,7 +143,7 @@ impl Frontier {
         let sim = &expansion.settings.simulator_settings;
         let steps = child.action.steps();
         let lines = expansion.lines + u16::from(steps);
-        if child.state.progress >= sim.max_progress {
+        if child.progress >= sim.max_progress {
             trace.consider(&mut self.incumbent, sim.max_quality, child, lines);
         } else if expansion.cut.defers(child.upper) {
             if let Some(lower) = &mut self.lower {
@@ -217,13 +235,9 @@ fn shrink_drops_the_lowest_bands() {
     use raphael_sim::{Action, SimulationState};
 
     let settings = settings(&[Action::BasicTouch]);
-    let label = |upper| Label {
-        state: SimulationState::new(&settings.simulator_settings),
-        action: super::ActionCombo::Single(Action::BasicTouch),
-        duration: 3,
-        parent: 0,
-        upper,
-    };
+    let state = SimulationState::new(&settings.simulator_settings);
+    let action = super::ActionCombo::Single(Action::BasicTouch);
+    let label = |upper| Label::new(state, 3, action, 0, upper);
     // Bands 50..80, 20..50 and 0..20.
     let plan = BandPlan {
         span: NonZeroU16::new(30).unwrap(),

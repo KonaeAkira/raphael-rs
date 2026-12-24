@@ -67,11 +67,11 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         source: Label,
-        parent: usize,
+        parent: u32,
         action: ActionCombo,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let Ok(mut state) = use_action_combo(&self.settings, source.state, action) else {
+        let Ok(mut state) = use_action_combo(&self.settings, source.state(), action) else {
             return None;
         };
         let upper = if state.is_final(sim) {
@@ -95,13 +95,8 @@ impl Expansion {
             }
             upper
         };
-        Some(Label {
-            state,
-            action,
-            upper,
-            parent,
-            duration: source.duration + u16::from(action.duration()),
-        })
+        let duration = source.duration + u16::from(action.duration());
+        Some(Label::new(state, duration, action, parent, upper))
     }
 
     fn emit(
@@ -109,7 +104,7 @@ impl Expansion {
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
         source: Label,
-        parent: usize,
+        parent: u32,
         out: &mut Vec<Label>,
     ) {
         for action in FULL_SEARCH_ACTIONS {
@@ -130,7 +125,8 @@ impl Expansion {
         index: usize,
     ) -> Vec<Label> {
         let mut out = Vec::new();
-        let mut parent = base + index * 128;
+        // `Trace::record` checked that every index fits.
+        let mut parent = (base + index * 128) as u32;
         #[expect(
             clippy::explicit_counter_loop,
             reason = "the extracted loop tracks each parent index explicitly"

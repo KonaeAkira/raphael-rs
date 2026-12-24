@@ -35,26 +35,78 @@ use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
 use trace::Trace;
 
+/// The parent of the first label.
+const ROOT: u32 = u32::MAX;
+
+/// A search holds millions of labels. The fields of the state are stored directly, because
+/// `SimulationState` ends in padding that would make a label 40 bytes.
 #[derive(Clone, Copy)]
 struct Label {
-    state: SimulationState,
+    effects: Effects,
+    parent: u32,
+    cp: u16,
+    durability: u16,
+    progress: u16,
+    quality: u16,
+    unreliable_quality: u16,
     duration: u16,
-    action: ActionCombo,
-    parent: usize,
     upper: u16,
+    action: ActionCombo,
 }
+
+const _: () = assert!(size_of::<Label>() == 32);
 
 // The allocation bounds in the depth proof use these lower bounds on stride.
 const _: () = assert!(size_of::<Label>() >= 24);
-const _: () = assert!(size_of::<(usize, ActionCombo)>() >= 1);
+const _: () = assert!(size_of::<(u32, ActionCombo)>() >= 1);
 
 impl Label {
+    fn new(
+        state: SimulationState,
+        duration: u16,
+        action: ActionCombo,
+        parent: u32,
+        upper: u16,
+    ) -> Self {
+        let SimulationState {
+            cp,
+            durability,
+            progress,
+            quality,
+            unreliable_quality,
+            effects,
+        } = state;
+        Self {
+            effects,
+            parent,
+            cp,
+            durability,
+            progress,
+            quality,
+            unreliable_quality,
+            duration,
+            upper,
+            action,
+        }
+    }
+
+    fn state(&self) -> SimulationState {
+        SimulationState {
+            cp: self.cp,
+            durability: self.durability,
+            progress: self.progress,
+            quality: self.quality,
+            unreliable_quality: self.unreliable_quality,
+            effects: self.effects,
+        }
+    }
+
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix. Compare both, and require both to be
     // greater before a longer duration is allowed.
     fn dominates(self, r: Self, ceiling: Ceiling) -> bool {
-        let a = self.state;
-        let b = r.state;
+        let a = self.state();
+        let b = r.state();
         a.cp >= b.cp
             && a.durability >= b.durability
             && a.quality >= b.quality
@@ -65,7 +117,7 @@ impl Label {
                     && best_quality(a) > best_quality(b))
     }
     fn key(&self) -> (u64, u16) {
-        (self.state.effects.into_bits(), self.state.progress)
+        (self.effects.into_bits(), self.progress)
     }
 }
 
@@ -294,13 +346,13 @@ impl QualityInterval {
                     lower,
                 } => (trace, labels, Some(lower)),
                 Start::Root => {
-                    pending.seed(Label {
-                        state: SimulationState::new(&settings.simulator_settings),
-                        duration: 0,
-                        parent: usize::MAX,
-                        action: ActionCombo::None,
-                        upper: ceiling.upper(),
-                    });
+                    pending.seed(Label::new(
+                        SimulationState::new(&settings.simulator_settings),
+                        0,
+                        ActionCombo::None,
+                        ROOT,
+                        ceiling.upper(),
+                    ));
                     (
                         Trace::new(),
                         LabelsByDepth::new(),

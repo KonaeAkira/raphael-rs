@@ -48,8 +48,8 @@ fn partition(v: &mut [Label], index: usize) {
     v.select_nth_unstable_by_key(index, |x| {
         (
             Reverse(x.upper),
-            Reverse(x.state.quality),
-            Reverse(x.state.cp),
+            Reverse(x.quality),
+            Reverse(x.cp),
             x.duration,
         )
     });

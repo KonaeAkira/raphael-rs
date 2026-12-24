@@ -134,26 +134,20 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
         let replay = SimulationState::from_macro(sim, &word).unwrap();
         assert!(replay.quality >= sim.max_quality && replay.progress >= sim.max_progress);
         let upper = sim.max_quality;
-        Label {
-            state,
-            duration,
-            action: ActionCombo::Single(actions[2]),
-            parent: 0,
-            upper,
-        }
+        Label::new(state, duration, ActionCombo::Single(actions[2]), 0, upper)
     };
     let x = prefix([Reflect, Observe, ByregotsBlessing]);
     let y = prefix([GreatStrides, BasicTouch, ByregotsBlessing]);
     assert_eq!(x.key(), y.key());
-    assert!(x.state.quality > y.state.quality && x.duration > y.duration);
+    assert!(x.quality > y.quality && x.duration > y.duration);
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, &|_| {}).unwrap();
     let ceiling = query
         .quality_bound(&mut Statistics::default())
         .unwrap()
         .ceiling();
-    assert_eq!((x.state.quality, x.duration), (468, 9));
-    assert_eq!((y.state.quality, y.duration), (332, 8));
+    assert_eq!((x.quality, x.duration), (468, 9));
+    assert_eq!((y.quality, y.duration), (332, 8));
     let mut labels = vec![x, y];
     compact(&mut labels, ceiling);
     assert!(labels.iter().any(|e| e.duration == y.duration));
@@ -195,16 +189,13 @@ fn only_a_proposal_may_truncate_a_layer() {
             None,
         );
         for progress in 1..=policy::PROPOSAL {
-            state.frontier.pending.seed(Label {
-                state: SimulationState {
-                    progress: progress.try_into().unwrap(),
-                    ..SimulationState::new(&settings.simulator_settings)
-                },
-                duration: 0,
-                parent: usize::MAX,
-                action: ActionCombo::None,
-                upper: settings.max_quality(),
-            });
+            let start = SimulationState {
+                progress: progress.try_into().unwrap(),
+                ..SimulationState::new(&settings.simulator_settings)
+            };
+            let upper = settings.max_quality();
+            let root = Label::new(start, 0, ActionCombo::None, ROOT, upper);
+            state.frontier.pending.seed(root);
         }
         let mut stats = Statistics::default();
         let (_, status) = state.exhaust(
