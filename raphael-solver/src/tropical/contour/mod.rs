@@ -20,11 +20,11 @@ use raphael_sim::*;
 use rayon::prelude::*;
 
 #[cfg(test)]
-use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
+use crate::{AtomicFlag, SolverSettings, actions::FULL_SEARCH_ACTIONS};
 use crate::{
-    SolverException, SolverSettings,
+    SolverException,
     actions::{ActionCombo, use_action_combo},
-    tropical::{Candidate, Query, Score, Statistics},
+    tropical::{Candidate, CheckedSettings, Query, Score, Statistics},
     utils::ScopedTimer,
 };
 use expand::SearchMode;
@@ -270,7 +270,7 @@ impl QualityInterval {
 
     fn begin(
         self,
-        settings: SolverSettings,
+        settings: CheckedSettings,
         ceiling: Ceiling,
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
@@ -641,7 +641,10 @@ mod stellar {
                             }
                         };
                         assert_eq!(winner.score.rank(sim.max_quality), best);
-                        assert!(crate::tropical::query::replay_valid(settings, &winner));
+                        assert!(crate::tropical::query::replay_valid(
+                            query.settings(),
+                            &winner
+                        ));
                     }
                 }
             }

@@ -21,7 +21,7 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
     let bound = ProgressBound::certify(&rows, 2, &AtomicFlag::new()).unwrap();
     assert!(bound.rate * 45 >= 8 * 36);
     // At tick zero even rate 9 appears tight. At 108 it needs all 120 lanes.
-    assert!(bound.band(419, 108, 112).width < 120);
+    assert!(bound.band(419, 108, 112).width() < 120);
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn progress_price_must_cover_a_cycle_before_dropping_columns() {
 
 #[test]
 fn read_cell_distinguishes_missing_lanes_from_zero() {
-    let strip = Strip { lo: 3, width: 0 };
+    let strip = Strip::unaligned(3, 0);
     let cell = |demand| Lookup {
         row: RowId(0),
         demand,
@@ -66,13 +66,13 @@ fn read_cell_distinguishes_missing_lanes_from_zero() {
     };
     assert_eq!(read_cell(&[], 0, strip, cell(2), 13), 13);
     assert_eq!(read_cell(&[], 0, strip, cell(3), 13), -1);
-    let one = Strip { lo: 3, width: 1 };
+    let one = Strip::unaligned(3, 1);
     assert_eq!(read_cell(&[65522], 0, one, cell(3), 13), 0);
 }
 
 #[test]
 fn read_cell_retains_signed_deficit_and_raw_quality() {
-    let strip = Strip { lo: 0, width: 1 };
+    let strip = Strip::unaligned(0, 1);
     let cell = |earned| Lookup {
         row: RowId(0),
         demand: 0,
@@ -86,7 +86,7 @@ fn read_cell_retains_signed_deficit_and_raw_quality() {
 fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
     let values = [0, 0, 0, 65534, 65535];
     let lo = usize::MAX - 1;
-    let strip = Strip { lo, width: 2 };
+    let strip = Strip::unaligned(lo, 2);
     let cell = |demand| Lookup {
         row: RowId(1),
         demand,
@@ -109,6 +109,7 @@ fn shifted_budget_covers_refunds_and_zero_balance() {
             base: 100,
             extra: 0,
             refund: 1,
+            specialists: Specialists::Exact,
         };
         let m = step * b.den;
         for i in 0..m {
@@ -164,7 +165,7 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
         progress_scale: policy::WIDTHS[0],
     };
     let schedule = BudgetSchedule {
-        budget: Budget::new(&sim, grid),
+        budget: Budget::new(&sim, grid, Specialists::Exact),
         phase: vec![0; nodes.len()],
         offset: vec![0; nodes.len()],
         root_budget: 0,
@@ -205,7 +206,9 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
                         *cell = (*cell).max(value.saturating_add(quality));
                     }
                 }
-                relax_strip(&mut dst, low, &src, from, &arc, bias);
+                let to = Strip::covering(low, low + dst.len() - 1);
+                let source = Strip::covering(from, from + src.len() - 1);
+                relax_strip(&mut dst, to, &src, source, &arc, bias);
                 assert_eq!(
                     dst, expected,
                     "low={low}, from={from}, gain={gain}, quality={quality}"
@@ -228,46 +231,48 @@ fn a_block_stores_the_maximum_of_its_layers() {
     sim.base_quality = 250;
     sim.job_level = 100;
     sim.allowed_actions = ActionMask::regular();
-    let graph = Graph::compile(settings, &stop, Specialists::Exact)
-        .unwrap()
-        .unwrap();
+    let graph = Graph::compile(
+        CheckedSettings::new(settings).unwrap(),
+        &stop,
+        Specialists::Exact,
+    )
+    .unwrap()
+    .unwrap();
     let grid = Grid {
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
     };
-    let (exact, layers) = graph.try_grid(grid, 1, &stop).unwrap();
-    let origins = &exact.layout.blocks.origins;
+    let exact = graph.try_grid(grid, 1, &stop).unwrap();
+    let origins = &exact.schedule.layout.blocks.origins;
     for size in [2, 3, 6] {
-        let (table, values) = graph.try_grid(grid, size, &stop).unwrap();
-        let blocks = &table.layout.blocks;
-        let mut expected = vec![0; values.len()];
-        for (t, strip) in exact.strips.iter().enumerate() {
+        let table = graph.try_grid(grid, size, &stop).unwrap();
+        let blocks = &table.schedule.layout.blocks;
+        let mut expected = vec![0; table.values.len()];
+        for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let b = blocks.index(t);
             let block = blocks.strips[b];
-            for (i, &value) in layers[origins[t]..origins[t + 1]].iter().enumerate() {
-                let demand = strip.lo + i % strip.width;
-                let slot = blocks.origins[b] + i / strip.width * block.width + demand - block.lo;
+            for (i, &value) in exact.values[origins[t]..origins[t + 1]].iter().enumerate() {
+                let demand = strip.lo() + i % strip.width();
+                let slot =
+                    blocks.origins[b] + i / strip.width() * block.width() + demand - block.lo();
                 expected[slot] = value.max(expected[slot]);
             }
         }
-        assert!(values == expected, "{size} layers");
+        assert!(table.values == expected, "{size} layers");
         // Read every cell, and one past each end of its strip.
         let mut outside = 0;
-        for (t, strip) in exact.strips.iter().enumerate() {
+        for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let block = blocks.strips[blocks.index(t)];
-            outside += usize::from(block.lo < strip.lo);
-            for row in 0..exact.layout.live[t] {
-                for demand in strip.lo.saturating_sub(1)..=strip.lo + strip.width {
+            outside += usize::from(block.lo() < strip.lo());
+            for row in 0..exact.schedule.layout.live[t] {
+                for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
                     let cell = || Lookup {
                         row: RowId(row as u32),
                         demand,
                         earned: 0,
                     };
-                    let value = exact.read(&layers, t, cell());
-                    assert!(
-                        table.read(&values, t, cell()) >= value,
-                        "{size} {t} {row} {demand}"
-                    );
+                    let value = exact.read(t, cell());
+                    assert!(table.read(t, cell()) >= value, "{size} {t} {row} {demand}");
                 }
             }
         }
@@ -292,11 +297,15 @@ mod priced_examples {
         sim.stellar_steady_hand_charges = 3;
         for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
             settings.simulator_settings.max_progress = max_progress;
-            let bound = Bound::construct(settings, &stop, &mut Statistics::default())
-                .unwrap()
-                .unwrap();
+            let bound = Bound::construct(
+                CheckedSettings::new(settings).unwrap(),
+                &stop,
+                &mut Statistics::default(),
+            )
+            .unwrap()
+            .unwrap();
             assert_eq!(bound.graph.specialists, expected);
-            assert!(bound.schedule.layout.blocks.layers > 1);
+            assert!(bound.table.schedule.layout.blocks.layers > 1);
         }
     }
 
@@ -338,9 +347,11 @@ mod priced_examples {
                 progress_scale,
             };
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(settings, &stop, priced).unwrap().unwrap();
-                let data = graph.try_grid(grid, layers, &stop).unwrap();
-                let table = graph.finish(data, &mut Statistics::default());
+                let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop, priced)
+                    .unwrap()
+                    .unwrap();
+                let table = graph.try_grid(grid, layers, &stop).unwrap();
+                let table = graph.finish(table, &mut Statistics::default());
                 for (&s, &score) in &best {
                     if let Some(q) = score {
                         assert!(

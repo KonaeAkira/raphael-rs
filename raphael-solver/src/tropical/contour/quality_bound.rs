@@ -1,5 +1,5 @@
 //! A pooled table and the quality target used for its construction.
-use super::{Query, SimulationState, Statistics, bound};
+use super::{CheckedSettings, Query, SimulationState, Statistics, bound};
 use crate::SolverException;
 use crate::utils::ScopedTimer;
 
@@ -47,7 +47,7 @@ impl PooledQualityBound {
     }
 
     fn construct(
-        settings: crate::SolverSettings,
+        settings: CheckedSettings,
         stop: &crate::AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {

@@ -33,17 +33,17 @@ struct Graph {
     rows: Vec<Vec<Edge>>,
 }
 impl Graph {
-    fn compile(mut settings: SolverSettings, stop: &AtomicFlag) -> Option<Self> {
+    fn compile(settings: CheckedSettings, stop: &AtomicFlag) -> Option<Self> {
         const CP: u16 = 2000;
         let sim = &settings.simulator_settings;
-        if sim.adversarial || sim.max_cp > CP || sim.is_action_allowed::<raphael_sim::TrainedEye>()
-        {
+        if sim.is_action_allowed::<raphael_sim::TrainedEye>() {
             return None;
         }
         let mut todo = vec![key(SimulationState::new(sim))];
         let mut index = FxHashMap::default();
         index.insert(todo[0], 0);
         let mut rows = vec![];
+        let mut settings = *settings;
         settings.simulator_settings.max_progress = u16::MAX;
         settings.simulator_settings.max_cp = CP + 20;
         while rows.len() < todo.len() {
@@ -98,16 +98,13 @@ impl Graph {
 // without a line limit. A progress shortfall excludes a completion at
 // *every* quality. Only a completed table supplies an upper bound.
 pub(super) fn progress_upper_bound(
-    settings: SolverSettings,
+    settings: CheckedSettings,
     stop: &AtomicFlag,
     stats: &mut Statistics,
 ) -> Option<u16> {
     use wide::u16x8;
     const W: usize = 8;
     let sim = &settings.simulator_settings;
-    if sim.max_durability > 100 || sim.base_progress == 0 {
-        return None;
-    }
     let Graph { rows, index } = Graph::compile(settings, stop)?;
     let n = rows.len();
     let mut credit = vec![0; n];
@@ -203,7 +200,7 @@ pub(super) fn progress_upper_bound(
 
 impl Table {
     pub(super) fn build(
-        settings: SolverSettings,
+        settings: CheckedSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Option<Self> {
@@ -266,6 +263,7 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SolverSettings;
     use crate::tropical::tests::settings;
     use Action::*;
 
@@ -329,7 +327,12 @@ mod tests {
             }
             s.simulator_settings.max_durability = 25;
             s.simulator_settings.max_progress = 900;
-            let t = Table::build(s, &stop, &mut Statistics::default()).unwrap();
+            let t = Table::build(
+                CheckedSettings::new(s).unwrap(),
+                &stop,
+                &mut Statistics::default(),
+            )
+            .unwrap();
             for cp in [0, 7, 18, 86, 164, 165] {
                 let mut state = SimulationState::new(&s.simulator_settings);
                 state.cp = cp;
@@ -341,8 +344,12 @@ mod tests {
                     // The exact walk may have used a clipped refund. Lifting
                     // the clip never justifies declaring it impossible.
                     assert!(
-                        progress_upper_bound(probe, &stop, &mut Statistics::default())
-                            .is_none_or(|upper| upper >= achieved)
+                        progress_upper_bound(
+                            CheckedSettings::new(probe).unwrap(),
+                            &stop,
+                            &mut Statistics::default()
+                        )
+                        .is_none_or(|upper| upper >= achieved)
                     );
                 }
             }
@@ -359,8 +366,12 @@ mod tests {
         for (target, impossible) in [(240, false), (360, false), (361, true)] {
             s.simulator_settings.max_progress = target;
             assert_eq!(
-                progress_upper_bound(s, &stop, &mut Statistics::default())
-                    .is_some_and(|upper| upper < target),
+                progress_upper_bound(
+                    CheckedSettings::new(s).unwrap(),
+                    &stop,
+                    &mut Statistics::default()
+                )
+                .is_some_and(|upper| upper < target),
                 impossible
             );
         }

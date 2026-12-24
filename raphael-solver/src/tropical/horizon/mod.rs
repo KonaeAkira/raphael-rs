@@ -6,9 +6,9 @@
 mod bound;
 mod durability;
 
-use super::{Candidate, Query, Score, Statistics, contour::PooledQualityBound};
+use super::{Candidate, CheckedSettings, Query, Score, Statistics, contour::PooledQualityBound};
 use crate::{
-    SolverException, SolverSettings,
+    SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
@@ -116,7 +116,7 @@ fn reconstruct(trace: &[(u32, ActionCombo)], last: Label) -> Vec<Action> {
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
 struct Checks<'a> {
-    settings: &'a SolverSettings,
+    settings: &'a CheckedSettings,
     bound: &'a Bound,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
@@ -184,7 +184,6 @@ pub(super) enum Outcome {
 
 pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
-    axis: Axis,
     bound: Bound,
     durability: OnceCell<Option<durability::Table>>,
 }
@@ -209,7 +208,7 @@ impl<'a> HorizonSolver<'a> {
         // progress may be out of reach at every length.
         let long = bound
             .as_ref()
-            .is_none_or(|bound| bound.first_candidate_length > DEFAULT_HORIZON);
+            .is_none_or(|bound| *bound.candidate_lengths.start() > DEFAULT_HORIZON);
         if long && axis == Axis::Quality {
             let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
             let upper = durability::progress_upper_bound(settings, stop, stats);
@@ -225,7 +224,6 @@ impl<'a> HorizonSolver<'a> {
         };
         Self {
             query,
-            axis,
             bound,
             durability: OnceCell::new(),
         }
@@ -240,7 +238,7 @@ impl<'a> HorizonSolver<'a> {
         incoming: usize,
         stats: &mut Statistics,
     ) -> Option<&durability::Table> {
-        if self.axis != Axis::Quality
+        if self.bound.axis() != Axis::Quality
             || stats.expanded_labels + incoming <= 4 * self.bound.layer_size()
         {
             return None;
@@ -268,10 +266,12 @@ impl<'a> HorizonSolver<'a> {
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
         let (mut older, mut recent) = (0, 0);
-        for horizon in self.bound.first_candidate_length..=self.bound.last_candidate_length {
+        let lengths = self.bound.candidate_lengths.clone();
+        let first = *lengths.start();
+        for horizon in lengths {
             let probe = query.cached_quality_bound().is_none()
                 && settings.allow_non_max_quality_solutions
-                && (horizon - self.bound.first_candidate_length >= MISSES
+                && (horizon - first >= MISSES
                     || stats.expanded_labels > self.bound.layer_size()
                     || forecast_large(older, recent));
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {

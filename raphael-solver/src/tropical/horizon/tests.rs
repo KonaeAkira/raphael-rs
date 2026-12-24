@@ -1,4 +1,5 @@
 use super::*;
+use crate::SolverSettings;
 use crate::{AtomicFlag, tropical::tests::settings};
 
 // Enumerate the actual solver language without memoization, dominance or bounds.
@@ -116,7 +117,7 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let s = query.settings();
     let sim = &s.simulator_settings;
     let mut best = None;
-    enumerate(s, SimulationState::new(sim), 0, 0, &mut best);
+    enumerate(*s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
     let Outcome::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
         panic!("Horizon should settle this small search");

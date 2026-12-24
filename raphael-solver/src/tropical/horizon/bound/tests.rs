@@ -1,8 +1,9 @@
 use super::*;
+use crate::SolverSettings;
 use crate::tropical::tests::settings;
 
 fn graph(s: SolverSettings, axis: Axis) -> Graph {
-    Graph::compile(s, axis, &AtomicFlag::new()).unwrap()
+    Graph::compile(CheckedSettings::new(s).unwrap(), axis, &AtomicFlag::new()).unwrap()
 }
 
 #[test]
@@ -38,11 +39,11 @@ fn continue_after_every_initial_length_is_excluded() {
         let mut stats = Statistics::default();
         let bound = Bound::build(&query, Axis::Progress, &mut stats).unwrap();
         if progress == 120 {
-            assert_eq!(bound.first_candidate_length, 2);
+            assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
             // Thirty Basic Syntheses leave no step for quality.
-            assert!(bound.first_candidate_length > DEFAULT_HORIZON);
-            assert!(bound.first_candidate_length <= bound.last_candidate_length);
+            assert!(*bound.candidate_lengths.start() > DEFAULT_HORIZON);
+            assert!(!bound.candidate_lengths.is_empty());
         }
     }
 }
@@ -61,15 +62,14 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         tables: (0..6)
             .map(|cp| PriceTable::new(&g, 30, 31, price(cp), &mut stats).unwrap())
             .collect(),
+        g,
     };
     // Six tables of 33 layers fit in 203 layers. Six of 34 do not.
     for (end, oldest) in [(30, 0), (32, 0), (33, 1), (39, 1), (40, 2)] {
-        prices
-            .extend_to(&g, end, &stop, &mut stats, |_| true)
-            .unwrap();
+        prices.extend_to(end, &stop, &mut stats, |_| true).unwrap();
         assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &prices.tables {
-            assert_eq!(table.values.len(), (end + 1) * g.size());
+            assert_eq!(table.values.len(), (end + 1) * prices.g.size());
         }
     }
 }

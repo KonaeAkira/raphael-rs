@@ -181,15 +181,19 @@ fn only_a_proposal_may_truncate_a_layer() {
         .unwrap()
         .without_table();
     let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
-    let breakpoints = Breakpoints::new(settings);
+    let breakpoints = Breakpoints::new(query.settings());
     for (mode, expected) in [
         (SearchMode::Proposal, policy::PROPOSAL),
         (SearchMode::Exhaustive(&breakpoints), policy::PROPOSAL + 1),
     ] {
         // Distinct progress prevents dominance. Every action exhausts durability,
         // so the expansion count measures exactly this single layer.
-        let mut state =
-            QualityInterval::root(0).begin(settings, solver.quality_bound.ceiling(), None, None);
+        let mut state = QualityInterval::root(0).begin(
+            query.settings(),
+            solver.quality_bound.ceiling(),
+            None,
+            None,
+        );
         for progress in 1..=policy::PROPOSAL {
             state.frontier.pending.seed(Label {
                 state: SimulationState {

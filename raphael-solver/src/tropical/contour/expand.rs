@@ -2,7 +2,8 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    ActionCombo, Label, PooledQualityBound, SolverSettings, progress::Breakpoints, use_action_combo,
+    ActionCombo, CheckedSettings, Label, PooledQualityBound, progress::Breakpoints,
+    use_action_combo,
 };
 use crate::actions::FULL_SEARCH_ACTIONS;
 
@@ -55,7 +56,7 @@ pub(super) enum SearchMode<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Expansion {
-    pub settings: SolverSettings,
+    pub settings: CheckedSettings,
     pub lines: u16,
     pub cut: Cut,
 }

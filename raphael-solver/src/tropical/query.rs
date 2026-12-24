@@ -1,16 +1,35 @@
-use std::cell::OnceCell;
+use std::{cell::OnceCell, ops::Deref};
 
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{Statistics, contour::PooledQualityBound};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
+/// Settings that `check_supported` accepted. The bounds rely on these limits.
+#[derive(Clone, Copy)]
+pub(super) struct CheckedSettings(SolverSettings);
+
+impl CheckedSettings {
+    pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
+        check_supported(settings)?;
+        Ok(Self(settings))
+    }
+}
+
+impl Deref for CheckedSettings {
+    type Target = SolverSettings;
+
+    fn deref(&self) -> &SolverSettings {
+        &self.0
+    }
+}
+
 /// One admission and one optional pooled build per solve. Rayon tasks borrow
 /// the finished table, never the cell or the caller's progress callback.
 /// Assigning settings or installing a different screen outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
 pub(super) struct Query<'a> {
-    settings: SolverSettings,
+    settings: CheckedSettings,
     stop: &'a AtomicFlag,
     progress: &'a dyn Fn(usize),
     quality_bound: OnceCell<PooledQualityBound>,
@@ -37,16 +56,15 @@ impl<'a> Query<'a> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        check_supported(settings)?;
         Ok(Self {
-            settings,
+            settings: CheckedSettings::new(settings)?,
             stop,
             progress,
             quality_bound: OnceCell::new(),
         })
     }
 
-    pub(super) fn settings(&self) -> SolverSettings {
+    pub(super) fn settings(&self) -> CheckedSettings {
         self.settings
     }
 
@@ -115,7 +133,7 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
             Err(SolverException::UnsupportedSettings(_))
         ));
         let query = Query {
-            settings,
+            settings: CheckedSettings(settings),
             stop: &stop,
             progress: &|_| {},
             quality_bound: OnceCell::new(),
@@ -124,7 +142,7 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
     }
 }
 
-pub(super) fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
+pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> bool {
     let actions: &[Action] = &candidate.actions;
     let score = candidate.score;
     if actions.len() != usize::from(score.steps) {

@@ -73,7 +73,7 @@ fn representatives(sums: &[bool]) -> Vec<u16> {
 }
 
 impl Breakpoints {
-    pub(super) fn new(settings: SolverSettings) -> Self {
+    pub(super) fn new(settings: CheckedSettings) -> Self {
         let sim = &settings.simulator_settings;
         let mut sums = vec![false; usize::from(sim.max_progress)];
         sums[0] = true;

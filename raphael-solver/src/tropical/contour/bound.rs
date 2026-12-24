@@ -1,15 +1,19 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
+mod strip;
+
 use super::policy;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
-use crate::{AtomicFlag, SolverException, tropical::Statistics};
+use crate::tropical::{CheckedSettings, Statistics};
+use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use strip::Strip;
 
 const CP: u16 = 2000;
 const DUR: u16 = 100;
@@ -48,6 +52,7 @@ struct Budget {
     den: i32,
     grid: Grid,
     base: i32,
+    specialists: Specialists,
     extra: i32,
     refund: i32,
 }
@@ -107,7 +112,7 @@ impl Credit {
 }
 
 impl Budget {
-    fn new(sim: &Settings, grid: Grid) -> Self {
+    fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
         let repairs = Repair::options(sim);
         let mut best = Repair { cp: 100, units: 1 };
         for r in repairs {
@@ -130,6 +135,7 @@ impl Budget {
             refund,
             grid,
             base: i32::from(sim.base_progress),
+            specialists,
         }
     }
     // With m scaled units per cell, store floor((C + phi_i) / m).
@@ -146,7 +152,7 @@ impl Budget {
     fn demand(self, p: i32) -> usize {
         (p.max(0) as usize * 1000).div_ceil((self.base * self.grid.progress_scale) as usize)
     }
-    fn state(self, s: SimulationState, phase: i32, specialists: Specialists) -> i32 {
+    fn state(self, s: SimulationState, phase: i32) -> i32 {
         let d = i32::from(s.durability / 5)
             + 1
             + i32::from(s.effects.manipulation())
@@ -158,7 +164,7 @@ impl Budget {
         let cp = i32::from(s.cp);
         let all = cp + 20 * i32::from(s.effects.heart_and_soul_available());
         self.cost(
-            cp + specialists.credit(s.effects),
+            cp + self.specialists.credit(s.effects),
             d,
             all * self.extra / self.refund + phase,
         )
@@ -277,7 +283,8 @@ enum Projection {
 }
 
 impl Projector {
-    fn new(mut settings: crate::SolverSettings, specialists: Specialists) -> Self {
+    fn new(settings: CheckedSettings, specialists: Specialists) -> Self {
+        let mut settings = *settings;
         let sim = &mut settings.simulator_settings;
         let mm = i32::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1;
         sim.max_cp = CP + 20;
@@ -448,7 +455,7 @@ struct Graph {
 
 impl Graph {
     fn compile(
-        settings: crate::SolverSettings,
+        settings: CheckedSettings,
         stop: &AtomicFlag,
         specialists: Specialists,
     ) -> Result<Result<Self, Refusal>, SolverException> {
@@ -612,11 +619,6 @@ struct Row {
 }
 // Nonnegative potentials give a progress bound on EVERY walk, including
 // a prefix stopped before a finish.
-#[derive(Clone, Copy)]
-struct Strip {
-    lo: usize,
-    width: usize,
-}
 impl Row {
     fn required_credit(&self, credit: &[i64], slope: i64, current: i64) -> i64 {
         let tick_price = [-slope];
@@ -697,28 +699,7 @@ impl ProgressBound {
     fn band(self, h: usize, t: usize, target: usize) -> Strip {
         let past = self.reach(self.root, h - t, target);
         let future = self.reach(self.max, t, target);
-        let lo = (target - past) / W * W;
-        Strip::padded(lo, future)
-    }
-}
-
-impl Strip {
-    fn padded(lo: usize, high: usize) -> Self {
-        let width = (lo.max(high) + 1 - lo).next_multiple_of(W);
-        Self { lo, width }
-    }
-
-    fn union(self, other: Self) -> Self {
-        let lo = self.lo.min(other.lo);
-        let end = (self.lo + self.width).max(other.lo + other.width);
-        Self {
-            lo,
-            width: end - lo,
-        }
-    }
-
-    fn contains(self, demand: usize) -> bool {
-        demand >= self.lo && demand - self.lo < self.width
+        Strip::covering(target - past, future)
     }
 }
 
@@ -772,11 +753,8 @@ struct Window {
 #[inline(always)]
 fn window(dst: Strip, src: Strip, gain: u16) -> Window {
     use std::cmp::{max, min};
-    let Strip { lo: low, width } = dst;
-    let Strip {
-        lo: from,
-        width: available,
-    } = src;
+    let (low, width) = (dst.lo(), dst.width());
+    let (from, available) = (src.lo(), src.width());
     let shift = from + gain as usize;
     let finish = if from == 0 && gain != 0 { 1 } else { 0 };
     let cut = shift + finish;
@@ -816,13 +794,15 @@ fn combine(blocks: &mut [[u16; 8]], parts: &[[u16; 8]], skip: usize, quality: u1
 }
 
 #[inline(always)]
-fn relax_strip(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc, bias: u16) {
+fn relax_strip(dst: &mut [u16], to: Strip, src: &[u16], from: Strip, arc: &Arc, bias: u16) {
     use std::cmp::max;
+    // Lets the compiler remove the bounds checks below.
+    let (dst, src) = (&mut dst[..to.width()], &src[..from.width()]);
     let gain = arc.gain;
     let quality = arc.quality;
     if gain == 0 {
         // Both strips are eight-aligned and earlier origins never exceed low.
-        let skip = (low - from) / 8;
+        let skip = (to.lo() - from.lo()) / 8;
         combine(
             dst.as_chunks_mut::<8>().0,
             src.as_chunks::<8>().0,
@@ -831,18 +811,8 @@ fn relax_strip(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc,
         );
         return;
     }
-    let Window { head, start, size } = window(
-        Strip {
-            lo: low,
-            width: dst.len(),
-        },
-        Strip {
-            lo: from,
-            width: src.len(),
-        },
-        gain,
-    );
-    let best = prefix_value(src, from, head, quality, bias);
+    let Window { head, start, size } = window(to, from, gain);
+    let best = prefix_value(src, from.lo(), head, quality, bias);
     let mut j = 0;
     while j < head {
         dst[j] = max(dst[j], best);
@@ -860,18 +830,29 @@ fn relax_strip(dst: &mut [u16], low: usize, src: &[u16], from: usize, arc: &Arc,
     }
 }
 
+// The finished layers that arcs read. Layer t starts at `origins[t]` and has
+// one row of `strips[t].width()` cells for each live row.
+#[derive(Clone, Copy)]
+struct Past<'a> {
+    cells: &'a [u16],
+    origins: &'a [usize],
+    strips: &'a [Strip],
+}
+
+impl<'a> Past<'a> {
+    #[inline(always)]
+    fn row(self, t: usize, row: RowId) -> &'a [u16] {
+        let width = self.strips[t].width();
+        let start = self.origins[t] + usize::from(row) * width;
+        &self.cells[start..start + width]
+    }
+}
+
 // Read only the completed layers. The caller has handed this task
 // exclusive access to one initially zero destination row.
 #[inline]
-fn fill_row(
-    dst: &mut [u16],
-    past: &[u16],
-    origins: &[usize],
-    strips: &[Strip],
-    arcs: &[Arc],
-    t: usize,
-    bias: u16,
-) {
+fn fill_row(dst: &mut [u16], past: Past<'_>, arcs: &[Arc], t: usize, bias: u16) {
+    let to = past.strips[t];
     let mut i = 0;
     while i < arcs.len() {
         let a = &arcs[i];
@@ -879,10 +860,7 @@ fn fill_row(
             return;
         }
         let prev = t - a.delay as usize;
-        let row = strips[prev];
-        let off = origins[prev] + usize::from(a.child) * row.width;
-        let src = &past[off..off + row.width];
-        relax_strip(dst, strips[t].lo, src, row.lo, a, bias);
+        relax_strip(dst, to, past.row(prev, a.child), past.strips[prev], a, bias);
         i += 1;
     }
 }
@@ -907,8 +885,7 @@ struct Schedule {
 
 pub(super) struct Bound {
     graph: Graph,
-    schedule: Schedule,
-    values: Vec<u16>,
+    table: Table,
 }
 
 struct Lookup {
@@ -919,7 +896,7 @@ struct Lookup {
 
 #[inline]
 fn read_cell(values: &[u16], origin: usize, strip: Strip, cell: Lookup, target: u16) -> i32 {
-    let Strip { lo, width } = strip;
+    let (lo, width) = (strip.lo(), strip.width());
     let Lookup {
         row,
         demand,
@@ -1095,7 +1072,7 @@ impl Layout {
             states = states.checked_add(count)?;
             live.push(count);
             let slot = t % window.len();
-            window[slot] = window[slot].max(count.checked_mul(strip.width)?);
+            window[slot] = window[slot].max(count.checked_mul(strip.width())?);
             if blocks.index(t) == blocks.strips.len() {
                 // The first layer of a block has the most live rows.
                 blocks.strips.push(strip);
@@ -1107,7 +1084,7 @@ impl Layout {
         }
         for (strip, count) in blocks.strips.iter().zip(block_rows) {
             let origin = *blocks.origins.last()?;
-            let total = count.checked_mul(strip.width)?;
+            let total = count.checked_mul(strip.width())?;
             blocks.origins.push(origin.checked_add(total)?);
         }
         Some(Self {
@@ -1143,9 +1120,9 @@ impl Layout {
 impl Graph {
     fn budget_schedule(&self, grid: Grid) -> Option<BudgetSchedule> {
         let sim = &self.sim;
-        let budget = Budget::new(sim, grid);
+        let budget = Budget::new(sim, grid, self.specialists);
         let phase = self.phases(budget);
-        let capacity = budget.state(SimulationState::new(sim), phase[0], self.specialists);
+        let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let offset = self.offsets(budget, &phase)?;
         let root_budget = usize::try_from(capacity + offset[0]).ok()?;
         Some(BudgetSchedule {
@@ -1245,16 +1222,9 @@ impl Graph {
     }
 
     #[cfg(test)]
-    fn try_grid(
-        &self,
-        grid: Grid,
-        layers: usize,
-        stop: &AtomicFlag,
-    ) -> Option<(Schedule, Vec<u16>)> {
-        let mut schedule = self.schedule(grid, stop).ok()?.ok()?;
-        schedule.layout = Layout::plan(&schedule.rows, &schedule.strips, layers)?;
-        let values = schedule.fill(stop).ok()?.ok()?;
-        Some((schedule, values))
+    fn try_grid(&self, grid: Grid, layers: usize, stop: &AtomicFlag) -> Option<Table> {
+        let schedule = self.schedule(grid, stop).ok()?.ok()?;
+        Table::build(schedule.with_blocks(layers)?, stop).ok()?.ok()
     }
 
     // Try single layers at every CP step before blocks. Blocks at 1 CP give a
@@ -1266,7 +1236,7 @@ impl Graph {
         &self,
         progress_scale: i32,
         stop: &AtomicFlag,
-    ) -> Result<Result<(Schedule, Vec<u16>), Refusal>, SolverException> {
+    ) -> Result<Result<Table, Refusal>, SolverException> {
         let mut refusal = Refusal::TableTooLarge;
         let mut schedules = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
@@ -1281,43 +1251,43 @@ impl Graph {
                     continue;
                 }
             };
-            match schedule.fill(stop)? {
-                Ok(values) => return Ok(Ok((schedule, values))),
-                Err(reason) => refusal = reason,
+            match Table::build(schedule, stop)? {
+                Ok(table) => return Ok(Ok(table)),
+                Err((reason, schedule)) => {
+                    refusal = reason;
+                    schedules.push(schedule);
+                }
             }
-            schedules.push(schedule);
         }
         for mut schedule in schedules {
             let largest = policy::BLOCK_CP / schedule.budget.grid.cp_step;
             for layers in 2..=largest as usize {
-                let Some(layout) = Layout::plan(&schedule.rows, &schedule.strips, layers) else {
+                let Some(planned) = schedule.with_blocks(layers) else {
                     refusal = Refusal::TableTooLarge;
                     break;
                 };
-                schedule.layout = layout;
-                match schedule.fill(stop)? {
-                    Ok(values) => return Ok(Ok((schedule, values))),
-                    Err(reason) => refusal = reason,
+                match Table::build(planned, stop)? {
+                    Ok(table) => return Ok(Ok(table)),
+                    Err((reason, refused)) => {
+                        refusal = reason;
+                        schedule = refused;
+                    }
                 }
             }
         }
         Ok(Err(refusal))
     }
 
-    fn finish(self, data: (Schedule, Vec<u16>), stats: &mut Statistics) -> Bound {
-        let (schedule, values) = data;
-        stats.bound_states = stats.bound_states.saturating_add(schedule.layout.states);
-        stats.bound_values = stats.bound_values.saturating_add(values.len());
-        let mut bound = Bound {
-            graph: self,
-            schedule,
-            values,
-        };
+    fn finish(self, table: Table, stats: &mut Statistics) -> Bound {
+        let states = table.schedule.layout.states;
+        stats.bound_states = stats.bound_states.saturating_add(states);
+        stats.bound_values = stats.bound_values.saturating_add(table.values.len());
+        let mut bound = Bound { graph: self, table };
         #[cfg(test)]
         bound.check();
         // Lookups do not follow transitions. Free them before the search.
         bound.graph.edges = Vec::new();
-        for row in &mut bound.schedule.rows {
+        for row in &mut bound.table.schedule.rows {
             row.arcs = Vec::new();
         }
         bound
@@ -1341,56 +1311,34 @@ fn parallel_chunks<T: Sync>(
 }
 
 struct Layer<'a> {
-    past: &'a [u16],
-    // Start of each layer in `past`.
-    origins: &'a [usize],
-    table: &'a Schedule,
+    past: Past<'a>,
     t: usize,
     bias: u16,
 }
 
 impl ChunkUpdate<Row> for Layer<'_> {
     fn apply(&self, dst: &mut [u16], row: &Row) {
-        fill_row(
-            dst,
-            self.past,
-            self.origins,
-            &self.table.strips,
-            &row.arcs,
-            self.t,
-            self.bias,
-        );
+        fill_row(dst, self.past, &row.arcs, self.t, self.bias);
     }
 }
 
 impl Schedule {
-    fn read(&self, values: &[u16], t: usize, cell: Lookup) -> i32 {
-        let blocks = &self.layout.blocks;
-        let b = blocks.index(t);
-        // Outside its own strip a layer has a known answer. Another layer
-        // of the block may hold a value there that does not cover this one.
-        let strip = if self.strips[t].contains(cell.demand) {
-            blocks.strips[b]
-        } else {
-            self.strips[t]
-        };
-        read_cell(values, blocks.origins[b], strip, cell, self.target)
+    // Divide the layers into blocks of `layers`.
+    fn with_blocks(mut self, layers: usize) -> Option<Self> {
+        self.layout = Layout::plan(&self.rows, &self.strips, layers)?;
+        Some(self)
     }
 
-    fn fill_layer(&self, past: &[u16], origins: &[usize], layer: &mut [u16], t: usize, bias: u16) {
-        let width = self.strips[t].width;
-        parallel_chunks(
-            layer,
-            width,
-            &self.rows,
-            Layer {
-                past,
-                origins,
-                table: self,
-                t,
-                bias,
-            },
-        );
+    // Fill layer t from `cells`, in which each layer starts at its origin.
+    fn fill_layer(&self, cells: &[u16], origins: &[usize], layer: &mut [u16], t: usize) {
+        let past = Past {
+            cells,
+            origins,
+            strips: &self.strips,
+        };
+        let bias = u16::MAX - self.target;
+        let width = self.strips[t].width();
+        parallel_chunks(layer, width, &self.rows, Layer { past, t, bias });
     }
 
     fn store(&self, values: &mut [u16], layer: &[u16], t: usize) {
@@ -1398,13 +1346,12 @@ impl Schedule {
             strips, origins, ..
         } = &self.layout.blocks;
         let b = self.layout.blocks.index(t);
-        let Strip { lo, width } = strips[b];
         let strip = self.strips[t];
-        let skip = strip.lo - lo;
+        let skip = strip.lo() - strips[b].lo();
         let block = &mut values[origins[b]..origins[b + 1]];
         block
-            .par_chunks_mut(width)
-            .zip(layer.par_chunks(strip.width))
+            .par_chunks_mut(strips[b].width())
+            .zip(layer.par_chunks(strip.width()))
             .with_min_len(policy::ROW_GRAIN)
             .for_each(|(dst, src)| {
                 combine(
@@ -1422,7 +1369,6 @@ impl Schedule {
         &self,
         stop: &AtomicFlag,
         values: &mut [u16],
-        bias: u16,
     ) -> Result<Result<(), Refusal>, SolverException> {
         let slots = &self.layout.window;
         let mut starts = vec![0usize];
@@ -1445,20 +1391,15 @@ impl Schedule {
                 return Err(SolverException::Interrupted);
             }
             layer.clear();
-            layer.resize(self.layout.live[t] * self.strips[t].width, 0);
-            self.fill_layer(&window, &origins, &mut layer, t, bias);
+            layer.resize(self.layout.live[t] * self.strips[t].width(), 0);
+            self.fill_layer(&window, &origins, &mut layer, t);
             self.store(values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
         }
         Ok(Ok(()))
     }
 
-    fn fill_all(
-        &self,
-        stop: &AtomicFlag,
-        values: &mut [u16],
-        bias: u16,
-    ) -> Result<(), SolverException> {
+    fn fill_all(&self, stop: &AtomicFlag, values: &mut [u16]) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
         for t in 0..self.strips.len() {
             if stop.is_set() {
@@ -1466,7 +1407,7 @@ impl Schedule {
             }
             let (past, rest) = values.split_at_mut(origins[t]);
             let layer = &mut rest[..origins[t + 1] - origins[t]];
-            self.fill_layer(past, origins, layer, t, bias);
+            self.fill_layer(past, origins, layer, t);
         }
         Ok(())
     }
@@ -1484,15 +1425,56 @@ impl Schedule {
             return Ok(Err(Refusal::OutOfMemory));
         }
         values.resize(len, 0u16);
-        let bias = u16::MAX - self.target;
         // A legal zero-gain finish has code bias. Unreachable entries start
         // lower. Their artificial values can only loosen the upper bound.
         if self.layout.blocks.layers == 1 {
-            self.fill_all(stop, &mut values, bias)?;
-        } else if let Err(reason) = self.fill_blocks(stop, &mut values, bias)? {
+            self.fill_all(stop, &mut values)?;
+        } else if let Err(reason) = self.fill_blocks(stop, &mut values)? {
             return Ok(Err(reason));
         }
         Ok(Ok(values))
+    }
+}
+
+// A filled table. Only `build` creates one, so the cells always have the layout
+// of the schedule.
+struct Table {
+    schedule: Schedule,
+    values: Vec<u16>,
+}
+
+impl Table {
+    // Return the schedule with the reason if it is refused, so that the caller
+    // can try another layout.
+    fn build(
+        schedule: Schedule,
+        stop: &AtomicFlag,
+    ) -> Result<Result<Self, (Refusal, Schedule)>, SolverException> {
+        Ok(match schedule.fill(stop)? {
+            Ok(values) => Ok(Self { schedule, values }),
+            Err(reason) => Err((reason, schedule)),
+        })
+    }
+
+    #[inline]
+    fn read(&self, t: usize, cell: Lookup) -> i32 {
+        let schedule = &self.schedule;
+        let blocks = &schedule.layout.blocks;
+        let b = blocks.index(t);
+        // Outside its own strip a layer has a known answer. Another layer
+        // of the block may hold a value there that does not cover this one.
+        let strip = if schedule.strips[t].contains(cell.demand) {
+            blocks.strips[b]
+        } else {
+            schedule.strips[t]
+        };
+        read_cell(
+            &self.values,
+            blocks.origins[b],
+            strip,
+            cell,
+            schedule.target,
+        )
     }
 }
 
@@ -1505,7 +1487,7 @@ impl Bound {
     }
 
     pub(super) fn construct(
-        settings: crate::SolverSettings,
+        settings: CheckedSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, Refusal>, SolverException> {
@@ -1551,7 +1533,7 @@ impl Bound {
         let graph = Graph::compile(query.settings(), query.stop(), Specialists::Exact)
             .ok()?
             .ok()?;
-        let data = graph.try_grid(
+        let table = graph.try_grid(
             Grid {
                 cp_step: 2,
                 progress_scale,
@@ -1559,13 +1541,13 @@ impl Bound {
             1,
             query.stop(),
         )?;
-        Some(graph.finish(data, stats))
+        Some(graph.finish(table, stats))
     }
 
     pub(super) fn upper(&self, s: SimulationState) -> i32 {
         let g = &self.graph;
-        let target = self.schedule.target;
-        let schedule = &self.schedule;
+        let schedule = &self.table.schedule;
+        let target = schedule.target;
         let effects = g.specialists.key(s.effects);
         let Some(&NodeId(i)) = g.nodes.by_effects.get(&effects) else {
             return i32::from(target);
@@ -1574,7 +1556,7 @@ impl Bound {
         let Some(row) = v.row else {
             return i32::from(target);
         };
-        let t = (schedule.budget.state(s, v.phase, g.specialists) + v.offset) as usize;
+        let t = (schedule.budget.state(s, v.phase) + v.offset) as usize;
         if schedule.rows[usize::from(row)].limit < t {
             return i32::from(target);
         }
@@ -1590,12 +1572,12 @@ impl Bound {
             demand: schedule.budget.demand(need),
             earned: s.quality,
         };
-        schedule.read(&self.values, t, cell)
+        self.table.read(t, cell)
     }
 
     #[cfg(test)]
     fn check(&self) {
-        let schedule = &self.schedule;
+        let Table { schedule, values } = &self.table;
         let Blocks {
             layers, origins, ..
         } = &schedule.layout.blocks;
@@ -1604,14 +1586,14 @@ impl Bound {
             return;
         }
         let bias = u16::MAX - self.graph.sim.max_quality;
-        let stride = self.values.len().div_ceil(200000).max(1);
+        let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;
-        for slot in (0..self.values.len()).step_by(stride) {
+        for slot in (0..values.len()).step_by(stride) {
             let t = origins.partition_point(|&v| v <= slot) - 1;
             let k = slot - origins[t];
             let row = schedule.strips[t];
-            let j = k / row.width;
-            let p = k % row.width + row.lo;
+            let j = k / row.width();
+            let p = k % row.width() + row.lo();
             let NodeId(i) = schedule.rows[j].original;
             let v = schedule.vertices[i];
             let y = t as i32 - v.offset;
@@ -1630,23 +1612,23 @@ impl Bound {
                     let r = schedule.budget.demand(e.progress);
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
-                    if idx < row.lo {
+                    if idx < row.lo() {
                         best = u16::MAX;
                         continue;
                     }
-                    if idx - row.lo >= row.width {
+                    if idx - row.lo() >= row.width() {
                         continue;
                     }
                     let pos = origins[next]
-                        + usize::from(schedule.vertices[child].row.unwrap()) * row.width
+                        + usize::from(schedule.vertices[child].row.unwrap()) * row.width()
                         + idx
-                        - row.lo;
+                        - row.lo();
                     assert!(next < t && pos < origins[next + 1]);
-                    let v = self.values[pos].max(if p <= r && e.progress > 0 { bias } else { 0 });
+                    let v = values[pos].max(if p <= r && e.progress > 0 { bias } else { 0 });
                     best = best.max(v.saturating_add(e.quality as u16));
                 }
             }
-            assert_eq!(self.values[slot], best, "{t} {i} {y} {p}");
+            assert_eq!(values[slot], best, "{t} {i} {y} {p}");
         }
     }
 }
