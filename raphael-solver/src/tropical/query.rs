@@ -124,7 +124,7 @@ fn zero_target_matches_enumeration_but_is_outside_public_admission() {
     }
 }
 
-fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
+pub(super) fn replay_valid(settings: SolverSettings, candidate: &Candidate) -> bool {
     let actions: &[Action] = &candidate.actions;
     let score = candidate.score;
     if actions.len() != usize::from(score.steps) {

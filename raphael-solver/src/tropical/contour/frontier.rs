@@ -1,36 +1,103 @@
 //! Destination of one layer's expansion. A buffer records first crossings
-//! for the lower interval. If it is dropped that interval must restart.
+//! for each lower interval. If a band is dropped, its interval restarts at the root.
+use std::{collections::VecDeque, num::NonZeroU16};
+
 use super::{
     Candidate, Label, LabelsByDepth, Pending, Statistics, Trace,
     expand::{Cut, Expansion, SearchMode},
+    layers::Expanded,
     policy,
+    quality_bound::Ceiling,
 };
 
-pub(super) struct DeferredLabels {
-    floor: u16,
-    pub labels: LabelsByDepth,
-    count: usize,
+/// How a sweep divides the qualities below its floor. `limit` applies to the pending and
+/// saved labels together, and separately to the remembered labels.
+#[derive(Clone, Copy)]
+pub(super) struct BandPlan {
+    pub span: NonZeroU16,
+    pub limit: usize,
 }
 
-impl DeferredLabels {
-    pub fn new(floor: u16) -> Self {
+/// What a pass keeps so that a lower quality band can resume from it.
+///
+/// `bands` holds the labels cut by the floor `top`, in one list per lower band. Band `k`
+/// holds upper bounds from `top - (k + 1) * span` up to but excluding `top - k * span`.
+/// `expanded` is valid only together with `bands`: it holds labels whose cut children
+/// are saved for every band that is still kept.
+pub(super) struct LowerBands {
+    top: u16,
+    plan: BandPlan,
+    bands: VecDeque<LabelsByDepth>,
+    saved: usize,
+    expanded: Expanded,
+}
+
+impl LowerBands {
+    pub fn new(top: u16, plan: BandPlan) -> Self {
+        let bands = top.div_ceil(plan.span.get());
         Self {
-            floor,
-            labels: LabelsByDepth::new(),
-            count: 0,
+            top,
+            plan,
+            bands: (0..bands).map(|_| LabelsByDepth::new()).collect(),
+            saved: 0,
+            expanded: Expanded::new(),
         }
     }
 
+    /// Lowest upper bound that is still saved. Equal to `top` when no band is left.
+    fn floor(&self) -> u16 {
+        (0..self.bands.len()).fold(self.top, |floor, _| {
+            floor.saturating_sub(self.plan.span.get())
+        })
+    }
+
     fn save(&mut self, lines: u16, child: Label) {
-        self.labels.save(lines, child);
-        self.count += 1;
+        debug_assert!(child.upper < self.top);
+        let band = (self.top - 1 - child.upper) / self.plan.span;
+        // A block can hold children of a band that was dropped after its cut was taken.
+        if let Some(labels) = self.bands.get_mut(usize::from(band)) {
+            labels.save(lines, child);
+            self.saved += 1;
+        }
+    }
+
+    /// Drop the lowest bands until the saved and the `live` labels fit in the limit.
+    fn shrink(&mut self, live: usize) {
+        while self.saved + live > self.plan.limit
+            && let Some(labels) = self.bands.pop_back()
+        {
+            self.saved -= labels.count();
+        }
+    }
+
+    pub fn drop_bands(&mut self) {
+        self.bands.clear();
+        self.saved = 0;
+    }
+
+    /// Remove the sources that an expanded label dominates. Remember the rest if a lower
+    /// band can still use them and they fit in the limit.
+    /// `sources` must be sorted by `Label::key`.
+    pub fn admit(&mut self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
+        self.expanded.remove_dominated(lines, sources, ceiling);
+        if !self.bands.is_empty() && self.expanded.count() + sources.len() <= self.plan.limit {
+            self.expanded.add(lines, sources);
+        }
+    }
+
+    /// Take the labels of the highest band. The rest covers the bands below it.
+    pub fn next_band(mut self) -> Option<(LabelsByDepth, Self)> {
+        let labels = self.bands.pop_front()?;
+        self.top = self.top.saturating_sub(self.plan.span.get());
+        self.saved -= labels.count();
+        Some((labels, self))
     }
 }
 
 pub(super) struct Frontier {
     pub pending: Pending,
     pub incumbent: Option<Candidate>,
-    pub deferred: Option<DeferredLabels>,
+    pub lower: Option<LowerBands>,
 }
 
 impl Frontier {
@@ -50,16 +117,8 @@ impl Frontier {
             }
             None => (0, u16::MAX),
         };
-        let threshold = current.max(floor);
-        let min_upper_to_keep = match &self.deferred {
-            Some(deferred) => current.max(deferred.floor),
-            None => threshold,
-        };
-        Cut {
-            threshold,
-            best_length,
-            min_upper_to_keep,
-        }
+        let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
+        Cut::new(current, best_length, floor, lowest)
     }
 
     fn accept(&mut self, expansion: Expansion, trace: &Trace, child: Label) {
@@ -68,9 +127,9 @@ impl Frontier {
         let lines = expansion.lines + u16::from(steps);
         if child.state.progress >= sim.max_progress {
             trace.consider(&mut self.incumbent, sim.max_quality, child, lines);
-        } else if child.upper < expansion.cut.threshold {
-            if let Some(deferred) = &mut self.deferred {
-                deferred.save(lines, child);
+        } else if expansion.cut.defers(child.upper) {
+            if let Some(lower) = &mut self.lower {
+                lower.save(lines, child);
             }
         } else {
             self.pending.queue(steps, child);
@@ -95,10 +154,8 @@ impl Frontier {
             self.merge(expansion, trace, batch);
         }
         let live = self.pending.count();
-        if let Some(deferred) = &self.deferred
-            && deferred.count + live > policy::CACHE_PENDING
-        {
-            self.deferred = None;
+        if let Some(lower) = &mut self.lower {
+            lower.shrink(live);
         }
         live
     }
@@ -155,38 +212,36 @@ impl Layer<'_> {
 }
 
 #[test]
-fn crossing_the_pending_limit_discards_the_whole_deferred_set() {
+fn shrink_drops_the_lowest_bands() {
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let settings = settings(&[Action::BasicTouch]);
-    let cap = settings.max_quality();
-    let mut frontier = Frontier {
-        pending: Pending::new(),
-        incumbent: None,
-        deferred: Some(DeferredLabels::new(50)),
-    };
-    // The limit is expressed in labels. Model an already full cache without
-    // allocating the entire production budget in a unit test.
-    frontier.deferred.as_mut().unwrap().count = policy::CACHE_PENDING;
-    let expansion = Expansion {
-        settings,
-        lines: 0,
-        cut: frontier.cut(cap, 80),
-    };
-    let trace = Trace::new();
-    let mut stats = Statistics::default();
-    frontier.collect(expansion, &trace, &[], &mut stats);
-    assert_eq!(frontier.cut(cap, 80).min_upper_to_keep, 50);
-
-    let child = Label {
+    let label = |upper| Label {
         state: SimulationState::new(&settings.simulator_settings),
         action: super::ActionCombo::Single(Action::BasicTouch),
         duration: 3,
         parent: 0,
-        upper: 60,
+        upper,
     };
-    frontier.collect(expansion, &trace, &[vec![child]], &mut stats);
-    assert!(frontier.deferred.is_none());
-    assert_eq!(frontier.cut(cap, 80).min_upper_to_keep, 80);
+    // Bands 50..80, 20..50 and 0..20.
+    let plan = BandPlan {
+        span: NonZeroU16::new(30).unwrap(),
+        limit: 9,
+    };
+    let mut lower = LowerBands::new(80, plan);
+    for upper in [79, 50, 49, 20, 19, 0] {
+        lower.save(1, label(upper));
+    }
+    lower.shrink(3);
+    assert_eq!((lower.floor(), lower.saved), (0, 6));
+    lower.shrink(4);
+    assert_eq!((lower.floor(), lower.saved), (20, 4));
+    lower.save(1, label(19));
+    assert_eq!(lower.saved, 4);
+    let (labels, rest) = lower.next_band().unwrap();
+    assert!(labels.has_labels());
+    assert_eq!((rest.top, rest.floor(), rest.saved), (50, 20, 2));
+    let (_, rest) = rest.next_band().unwrap();
+    assert!(rest.next_band().is_none());
 }

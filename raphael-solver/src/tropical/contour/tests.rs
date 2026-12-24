@@ -74,7 +74,7 @@ fn at_cap<'a>(query: &'a Query<'a>, span: NonZeroU16, stats: &mut Statistics) ->
 }
 
 #[test]
-fn one_crossing_set_covers_only_the_next_interval() {
+fn one_pass_saves_crossings_for_every_lower_interval() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let query = Query::new(synthesis_only(), &stop, &|_| {})
@@ -84,10 +84,10 @@ fn one_crossing_set_covers_only_the_next_interval() {
     let next = first.advance(&mut stats).unwrap().continue_value().unwrap();
     assert_eq!(next.interval.floor, 95);
     assert!(matches!(next.interval.start, Start::Resume { .. }));
-    let restart = next.advance(&mut stats).unwrap().continue_value().unwrap();
-    assert_eq!(restart.interval.floor, 90);
-    assert!(matches!(restart.interval.start, Start::Root));
-    let winner = restart.finish(&mut stats).unwrap().unwrap();
+    let last = next.advance(&mut stats).unwrap().continue_value().unwrap();
+    assert_eq!(last.interval.floor, 90);
+    assert!(matches!(last.interval.start, Start::Resume { .. }));
+    let winner = last.finish(&mut stats).unwrap().unwrap();
     assert_eq!(winner.actions, [Action::BasicSynthesis]);
 }
 

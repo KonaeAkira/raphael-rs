@@ -8,17 +8,38 @@ use crate::actions::FULL_SEARCH_ACTIONS;
 
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
-    pub threshold: u16,
-    pub best_length: u16,
-    pub min_upper_to_keep: u16,
+    threshold: u16,
+    best_length: u16,
+    min_upper_to_keep: u16,
 }
 
 impl Cut {
+    /// `lowest` is the lowest upper bound that is saved for a lower interval, or `floor`
+    /// when none is saved.
+    pub fn new(incumbent: u16, best_length: u16, floor: u16, lowest: u16) -> Self {
+        debug_assert!(lowest <= floor);
+        Self {
+            threshold: incumbent.max(floor),
+            best_length,
+            min_upper_to_keep: incumbent.max(lowest),
+        }
+    }
+
+    /// Whether a live child can be saved for a lower interval.
+    pub fn saves(self) -> bool {
+        self.min_upper_to_keep < self.threshold
+    }
+
+    /// Live children with this upper bound wait for a lower interval.
+    pub fn defers(self, upper: u16) -> bool {
+        upper < self.threshold
+    }
+
     pub fn eligible(self, upper: u16, lines: u16) -> bool {
         upper >= self.threshold && (upper > self.threshold || lines < self.best_length)
     }
 
-    // Live children below the threshold can still seed the next interval.
+    // Live children below the threshold can still seed a lower interval.
     fn retain(self, upper: u16, lines: u16) -> bool {
         upper >= self.min_upper_to_keep && (upper != self.threshold || lines < self.best_length)
     }

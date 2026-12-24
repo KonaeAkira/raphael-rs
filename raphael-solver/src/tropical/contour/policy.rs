@@ -32,10 +32,10 @@ const _: () = assert!(HEART_PRICE > 20);
 pub(super) const GRAPH_LIMIT: usize = 240_000;
 pub(super) const MAX_RELAXATIONS: usize = 65;
 pub(super) const PROPOSAL: usize = 1_024;
-// Only optional work is bounded. Losing a cache restarts at the root.
+// Only optional work is bounded. A band whose labels were dropped restarts at the root.
 pub(super) const PROPOSAL_LABELS: usize = 1_800_000;
 pub(super) const PROPOSAL_PENDING: usize = 1_500_000;
-pub(super) const CACHE_PENDING: usize = 1_500_000;
+pub(super) const CACHE_PENDING: usize = 10_000_000;
 
 // Most actions spend durability in pairs of 5-point units. Half CP
 // prices can make these transitions integral. The bound independently

@@ -15,7 +15,7 @@ pub(super) struct Ceiling {
 }
 
 impl Ceiling {
-    fn from_root(target: u16, bound: i32) -> Self {
+    pub(super) fn from_root(target: u16, bound: i32) -> Self {
         let upper = if bound < 0 {
             0
         } else if bound >= i32::from(target) {
