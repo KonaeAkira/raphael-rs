@@ -8,7 +8,7 @@ use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
-use crate::tropical::graph::{self, GraphError, Moves, NodeId, Relaxation, Step, WorstCase};
+use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
 use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
@@ -1367,6 +1367,13 @@ impl Table {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    row: RowId,
+    phase: i32,
+    offset: i32,
+}
+
 impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
@@ -1445,19 +1452,30 @@ impl Bound {
 
     // `case` must be one of the cases of `s`.
     fn upper_in(&self, s: SimulationState, case: WorstCase) -> Option<u32> {
+        match self.locate(case.node(s.effects)) {
+            Some(place) => self.upper_at(place, s, case.earned()),
+            None => Some(u32::from(self.table.schedule.target)),
+        }
+    }
+
+    pub(super) fn locate(&self, node: Node) -> Option<Place> {
+        let NodeId(i) = self.graph.find(node)?;
+        let Vertex { row, phase, offset } = self.table.schedule.vertices[i];
+        Some(Place {
+            row: row?,
+            phase,
+            offset,
+        })
+    }
+
+    #[inline]
+    pub(super) fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
         let g = &self.graph;
         let schedule = &self.table.schedule;
-        let target = schedule.target;
-        let Some(NodeId(i)) = g.find(case, s.effects) else {
-            return Some(u32::from(target));
-        };
-        let v = schedule.vertices[i];
-        let Some(row) = v.row else {
-            return Some(u32::from(target));
-        };
-        let t = (schedule.budget.state(s, v.phase) + v.offset) as usize;
+        let Place { row, phase, offset } = place;
+        let t = (schedule.budget.state(s, phase) + offset) as usize;
         if schedule.rows[usize::from(row)].limit < t {
-            return Some(u32::from(target));
+            return Some(u32::from(schedule.target));
         }
         let need = i32::from(g.settings.max_progress())
             - i32::from(s.progress)
@@ -1465,7 +1483,7 @@ impl Bound {
         let cell = Lookup {
             row,
             demand: schedule.budget.demand(need),
-            earned: case.earned(),
+            earned,
         };
         self.table.read(t, cell)
     }

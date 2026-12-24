@@ -20,10 +20,13 @@ use raphael_sim::*;
 use rayon::prelude::*;
 
 #[cfg(test)]
-use crate::{AtomicFlag, SolverSettings, actions::FULL_SEARCH_ACTIONS};
+use crate::{
+    AtomicFlag, SolverSettings,
+    actions::{FULL_SEARCH_ACTIONS, use_action_combo},
+};
 use crate::{
     SolverException,
-    actions::{ActionCombo, use_action_combo},
+    actions::ActionCombo,
     tropical::{Candidate, CheckedSettings, Query, Score, Statistics, best_quality},
     utils::ScopedTimer,
 };

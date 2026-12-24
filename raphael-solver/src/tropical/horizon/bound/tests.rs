@@ -293,7 +293,10 @@ fn exact_states_allow_one_heart_and_soul() {
         .fold(start, |state, action| {
             use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
         });
-    let find = |state| g.find(WorstCase::split(state).0, state.effects).unwrap();
+    let find = |state| {
+        g.find(WorstCase::split(state).0.node(state.effects))
+            .unwrap()
+    };
     let (unused, used) = (find(start), find(after));
     let reward = |NodeId(id), k: usize| table.values[k * g.size() + id * g.relaxation.rows].0;
     assert_eq!(reward(used, 5), 0);
@@ -327,7 +330,7 @@ impl Check<'_> {
         }
         if let Some(quality) = best
             && let (normal, poor) = WorstCase::split(state)
-            && self.g.find(normal, state.effects).is_some()
+            && self.g.find(normal.node(state.effects)).is_some()
         {
             let demand = usize::from(self.settings.max_progress() - state.progress)
                 .saturating_sub(usize::from(self.g.muscle_memory(state.effects)));
@@ -339,7 +342,7 @@ impl Check<'_> {
                 quality
             };
             for case in [Some(normal), poor].into_iter().flatten() {
-                let NodeId(id) = self.g.find(case, state.effects).unwrap();
+                let NodeId(id) = self.g.find(case.node(state.effects)).unwrap();
                 let missing = u32::from(q).saturating_sub(case.earned()) as u16;
                 let (columns, reward) = self.g.relaxation.project(demand, missing);
                 let pos = id * self.g.relaxation.rows + columns;

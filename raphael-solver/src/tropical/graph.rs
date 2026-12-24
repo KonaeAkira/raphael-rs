@@ -334,8 +334,11 @@ impl<R: Relaxation> Graph<R> {
     }
 
     #[inline]
-    pub(super) fn find(&self, case: WorstCase, effects: Effects) -> Option<NodeId> {
-        self.nodes.get(case.node(self.relaxation.key(effects)))
+    pub(super) fn find(&self, node: Node) -> Option<NodeId> {
+        self.nodes.get(Node {
+            effects: self.relaxation.key(node.effects),
+            ..node
+        })
     }
 
     pub(super) fn nodes(&self) -> &[Node] {

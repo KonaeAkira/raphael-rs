@@ -7,7 +7,8 @@ mod bound;
 mod durability;
 
 use super::{
-    Candidate, CheckedSettings, Query, Score, Statistics, best_quality, contour::PooledQualityBound,
+    Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+    contour::PooledQualityBound, graph::NodeId, shared_action::SharedAction,
 };
 use crate::{
     SolverException,
@@ -132,42 +133,52 @@ struct Checks<'a> {
 
 impl Checks<'_> {
     fn expand(&self, labels: &[Label], start: usize, remaining: u8) -> Vec<Label> {
-        let sim = &self.settings.simulator_settings;
         let mut out = Vec::new();
-        for (i, v) in labels.iter().enumerate() {
-            for action in FULL_SEARCH_ACTIONS {
-                let lines = action.steps();
-                if lines > remaining {
-                    continue;
-                }
-                let Ok(state) = use_action_combo(self.settings, v.state, action) else {
-                    continue;
-                };
-                if state.is_final(sim) {
-                    if lines != remaining
-                        || state.progress < sim.max_progress
-                        || state.quality < sim.max_quality
-                    {
-                        continue;
+        let mut actions = Vec::new();
+        let mut parent = start as u32;
+        for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
+            let effects = run[0].state.effects;
+            actions.clear();
+            actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
+                self.bound.locate(e)
+            }));
+            for v in run {
+                for shared in &actions {
+                    if let Some(child) = self.child(v, parent, shared, remaining) {
+                        out.push(child);
                     }
-                } else if lines == remaining
-                    || !self.bound.may_finish_at_cap(state, remaining - lines)
-                    || self
-                        .durability
-                        .is_some_and(|b| !b.allows(state, remaining - lines))
-                    || self.quality_bound.is_some_and(|b| !b.may_reach_cap(state))
-                {
-                    continue;
                 }
-                out.push(Label {
-                    state,
-                    duration: v.duration + u16::from(action.duration()),
-                    parent: (start + i) as u32,
-                    action,
-                });
+                parent += 1;
             }
         }
         out
+    }
+
+    #[inline]
+    fn child(
+        &self,
+        v: &Label,
+        parent: u32,
+        shared: &SharedAction<NodeId>,
+        remaining: u8,
+    ) -> Option<Label> {
+        let sim = &self.settings.simulator_settings;
+        let after = remaining.checked_sub(shared.steps)?;
+        let state = shared.apply(self.settings, v.state)?;
+        let keep = if state.is_final(sim) {
+            after == 0 && state.progress >= sim.max_progress && state.quality >= sim.max_quality
+        } else {
+            after != 0
+                && self.bound.may_finish_at_cap(shared.place, state, after)
+                && self.durability.is_none_or(|b| b.allows(state, after))
+                && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+        };
+        keep.then(|| Label {
+            state,
+            duration: v.duration + shared.duration,
+            parent,
+            action: shared.action,
+        })
     }
 }
 

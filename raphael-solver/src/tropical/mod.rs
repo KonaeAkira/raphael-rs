@@ -5,6 +5,7 @@ mod contour;
 mod graph;
 mod horizon;
 mod query;
+mod shared_action;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;

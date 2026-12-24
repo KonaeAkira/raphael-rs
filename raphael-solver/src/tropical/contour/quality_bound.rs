@@ -1,6 +1,10 @@
 //! A pooled table and the quality target used for its construction.
-use super::{CheckedSettings, Query, SimulationState, Statistics, bound};
+use super::{
+    CheckedSettings, Effects, Query, SimulationState, Statistics,
+    bound::{self, Place},
+};
 use crate::SolverException;
+use crate::tropical::graph::Node;
 use crate::utils::ScopedTimer;
 
 pub(in crate::tropical) struct PooledQualityBound {
@@ -92,6 +96,23 @@ impl PooledQualityBound {
             Some(bound) => bound.upper(state),
             None => Some(u32::from(self.ceiling.target)),
         }
+    }
+
+    pub(super) fn locate(&self, effects: Effects) -> Option<Place> {
+        self.table.as_ref()?.locate(Node {
+            effects,
+            after_poor: false,
+        })
+    }
+
+    #[inline]
+    pub(super) fn upper_at(&self, place: Option<Place>, state: SimulationState) -> Option<u32> {
+        let (Some(bound), Some(place)) = (&self.table, place) else {
+            return self.upper(state);
+        };
+        debug_assert_eq!(self.locate(state.effects), Some(place));
+        debug_assert_eq!(state.unreliable_quality, 0);
+        bound.upper_at(place, state, u32::from(state.quality))
     }
 
     pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {

@@ -10,7 +10,7 @@ use super::{CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
-    graph::{self, Moves, NodeId, Relaxation, Step, WorstCase},
+    graph::{self, Moves, Node, NodeId, Relaxation, Step, WorstCase},
 };
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -880,29 +880,46 @@ impl Bound {
             .extend_to(usize::from(horizon - 1), stop, stats, |_| true)
     }
 
-    #[inline]
-    pub(super) fn may_finish_at_cap(&self, state: SimulationState, k: u8) -> bool {
-        let (normal, poor) = WorstCase::split(state);
-        self.may_reach(state, normal, k) && poor.is_none_or(|poor| self.may_reach(state, poor, k))
+    pub(super) fn locate(&self, effects: Effects) -> Option<NodeId> {
+        self.prices.g.find(Node {
+            effects,
+            after_poor: false,
+        })
     }
 
-    // `case` must be one of the cases of `state`.
+    #[inline]
+    pub(super) fn may_finish_at_cap(
+        &self,
+        node: Option<NodeId>,
+        state: SimulationState,
+        k: u8,
+    ) -> bool {
+        if let Some(node) = node {
+            debug_assert_eq!(self.locate(state.effects), Some(node));
+            debug_assert_eq!(state.unreliable_quality, 0);
+            return self.may_reach(node, state, u32::from(state.quality), k);
+        }
+        let (normal, poor) = WorstCase::split(state);
+        [Some(normal), poor].into_iter().flatten().all(|case| {
+            self.prices
+                .g
+                .find(case.node(state.effects))
+                .is_none_or(|node| self.may_reach(node, state, case.earned(), k))
+        })
+    }
+
     #[inline(always)]
-    fn may_reach(&self, state: SimulationState, case: WorstCase, k: u8) -> bool {
+    fn may_reach(&self, NodeId(id): NodeId, state: SimulationState, earned: u32, k: u8) -> bool {
         let k = usize::from(k);
         if k > usize::from(MAX_HORIZON) {
             return true;
         }
         let g = &self.prices.g;
-        let Some(NodeId(id)) = g.find(case, state.effects) else {
-            return true;
-        };
         let p = (self.progress - usize::from(state.progress))
             .saturating_sub(usize::from(g.muscle_memory(state.effects)));
-        let (demand, reward) = g.relaxation.project(
-            p,
-            u32::from(self.quality).saturating_sub(case.earned()) as u16,
-        );
+        let (demand, reward) = g
+            .relaxation
+            .project(p, u32::from(self.quality).saturating_sub(earned) as u16);
         let pos = id * g.relaxation.rows + demand;
         let target = reward * UNIT;
         self.prices

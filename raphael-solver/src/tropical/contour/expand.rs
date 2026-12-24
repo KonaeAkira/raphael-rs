@@ -1,11 +1,8 @@
 //! Expand one live label. The upper bound is queried before progress
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
-use super::{
-    ActionCombo, CheckedSettings, Label, PooledQualityBound, progress::Breakpoints,
-    use_action_combo,
-};
-use crate::actions::FULL_SEARCH_ACTIONS;
+use super::{CheckedSettings, Label, PooledQualityBound, bound::Place, progress::Breakpoints};
+use crate::tropical::shared_action::SharedAction;
 
 #[derive(Clone, Copy)]
 pub(super) struct Cut {
@@ -62,18 +59,17 @@ pub(super) struct Expansion {
 }
 
 impl Expansion {
+    #[inline]
     fn child(
         self,
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
-        source: Label,
+        source: &Label,
         parent: u32,
-        action: ActionCombo,
+        shared: &SharedAction<Place>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
-        let Ok(mut state) = use_action_combo(&self.settings, source.state(), action) else {
-            return None;
-        };
+        let mut state = shared.apply(&self.settings, source.state())?;
         let upper = if state.is_final(sim) {
             if state.progress < sim.max_progress {
                 return None;
@@ -84,9 +80,9 @@ impl Expansion {
             }
             upper
         } else {
-            let possible = quality_bound.upper(state)?;
+            let possible = quality_bound.upper_at(shared.place, state)?;
             let upper = possible.min(u32::from(source.upper)) as u16;
-            let lines = self.lines + u16::from(action.steps());
+            let lines = self.lines + u16::from(shared.steps);
             if !self.cut.retain(upper, lines) {
                 return None;
             }
@@ -95,23 +91,8 @@ impl Expansion {
             }
             upper
         };
-        let duration = source.duration + u16::from(action.duration());
-        Some(Label::new(state, duration, action, parent, upper))
-    }
-
-    fn emit(
-        self,
-        quality_bound: &PooledQualityBound,
-        mode: SearchMode<'_>,
-        source: Label,
-        parent: u32,
-        out: &mut Vec<Label>,
-    ) {
-        for action in FULL_SEARCH_ACTIONS {
-            if let Some(child) = self.child(quality_bound, mode, source, parent, action) {
-                out.push(child);
-            }
-        }
+        let duration = source.duration + shared.duration;
+        Some(Label::new(state, duration, shared.action, parent, upper))
     }
 
     // Position in the trace is determined by the source, independently
@@ -127,13 +108,23 @@ impl Expansion {
         let mut out = Vec::new();
         // `Trace::record` checked that every index fits.
         let mut parent = (base + index * 128) as u32;
-        #[expect(
-            clippy::explicit_counter_loop,
-            reason = "the extracted loop tracks each parent index explicitly"
-        )]
-        for source in sources {
-            self.emit(quality_bound, mode, *source, parent, &mut out);
-            parent += 1;
+        let mut actions = Vec::new();
+        for run in sources.chunk_by(|a, b| a.effects == b.effects) {
+            actions.clear();
+            actions.extend(SharedAction::all(
+                &self.settings,
+                run[0].effects,
+                run.len(),
+                |e| quality_bound.locate(e),
+            ));
+            for source in run {
+                out.extend(
+                    actions.iter().filter_map(|shared| {
+                        self.child(quality_bound, mode, source, parent, shared)
+                    }),
+                );
+                parent += 1;
+            }
         }
         out
     }
