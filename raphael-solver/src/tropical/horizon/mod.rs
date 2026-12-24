@@ -20,7 +20,7 @@ use std::cmp::Reverse;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
-const MAX_EXPANDED_LABELS: usize = 12_000_000;
+// No layer can hold more labels than this, so a trace index always fits in u32.
 const MAX_PENDING_LABELS: usize = 4_000_000;
 const CHUNK: usize = 96;
 const ROOT: u32 = u32::MAX;
@@ -251,6 +251,12 @@ impl<'a> HorizonSolver<'a> {
             .as_ref()
     }
 
+    // The number of bounds in use that were not built at the start.
+    fn optional_bounds(&self) -> usize {
+        usize::from(self.query.cached_quality_bound().is_some())
+            + usize::from(self.durability.get().is_some())
+    }
+
     fn search(&mut self, stats: &mut Statistics) -> Result<Outcome, SolverException> {
         let query = self.query;
         let settings = query.settings();
@@ -265,19 +271,33 @@ impl<'a> HorizonSolver<'a> {
         // Both budgets are empirical. Only work at shorter, exhausted
         // lengths counts. Rejections require the actual bound.
         const MISSES: u8 = 4;
-        let (mut older, mut recent) = (0, 0);
+        let (mut oldest, mut older, mut recent) = (0, 0, 0);
+        let (mut oldest_bounds, mut older_bounds, mut recent_bounds) = (0, 0, 0);
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
         for horizon in lengths {
-            let probe = query.cached_quality_bound().is_none()
-                && settings.allow_non_max_quality_solutions
-                && (horizon - first >= MISSES
+            // The work grows faster with each length until one succeeds. If the growth slows, full
+            // quality is probably out of reach. A bound built during these lengths removes labels,
+            // so the counts do not compare.
+            let bounds = self.optional_bounds();
+            let stalled = older > 0 && recent <= older && older_bounds == bounds
+                || oldest > 0 && recent + oldest <= 2 * older && oldest_bounds == bounds;
+            let untested =
+                query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
+            if stalled && !untested {
+                return Ok(Outcome::Handoff);
+            }
+            let probe = untested
+                && (stalled
+                    || horizon - first >= MISSES
                     || stats.expanded_labels > self.bound.layer_size()
                     || forecast_large(older, recent));
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(Outcome::Handoff);
             }
             let before = stats.expanded_labels;
+            (oldest_bounds, older_bounds, recent_bounds) =
+                (older_bounds, recent_bounds, self.optional_bounds());
             if self.bound.prepare(horizon, stop, stats).is_none() {
                 return if stop.is_set() {
                     Err(SolverException::Interrupted)
@@ -299,9 +319,6 @@ impl<'a> HorizonSolver<'a> {
                 let mut current = std::mem::take(&mut layers[usize::from(depth) % 4]);
                 prune(&mut current, depth);
                 let offset = trace.len();
-                if stats.expanded_labels + current.len() > MAX_EXPANDED_LABELS {
-                    return Ok(Outcome::Handoff);
-                }
                 let durability = self.durability_bound(current.len(), stats);
                 trace.extend(current.iter().map(|v| (v.parent, v.action)));
                 let remaining = horizon - depth;
@@ -361,7 +378,7 @@ impl<'a> HorizonSolver<'a> {
                 };
                 return Ok(Outcome::Solved(candidate));
             }
-            (older, recent) = (recent, stats.expanded_labels - before);
+            (oldest, older, recent) = (older, recent, stats.expanded_labels - before);
         }
         Ok(Outcome::Handoff)
     }
