@@ -6,11 +6,12 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
+use super::{CheckedSettings, DEFAULT_HORIZON, Label, MAX_HORIZON, Query, Statistics};
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     graph::{self, Moves, Node, NodeId, Relaxation, Step, WorstCase},
+    shared_action::SharedAction,
 };
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -23,7 +24,7 @@ const MAXIMUM_PRICES: usize = 12;
 const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const TOLERANCE: i64 = 2;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Axis {
     Progress,
     Quality,
@@ -74,20 +75,24 @@ impl Grid {
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
-        let (demand, _) = grid.project(usize::from(sim.max_progress), sim.max_quality);
-        grid.rows = (demand + 1).next_multiple_of(W);
+        let (demand, _) = grid.project(sim.max_progress.into(), sim.max_quality.into());
+        grid.rows = (demand as usize + 1).next_multiple_of(W);
         grid
     }
 
     // Any completion must cover both deficits. On either axis the sum
     // of rounded gains covers the rounded sum. The other coordinate is
     // an integer reward, with prices applied only after this projection.
-    fn project(self, progress: usize, quality: u16) -> (usize, i32) {
+    #[inline(always)]
+    fn project(self, progress: i32, quality: i32) -> (i32, i32) {
         let (amount, reward) = match self.axis {
-            Axis::Progress => (progress, i32::from(quality)),
-            Axis::Quality => (usize::from(quality), progress as i32),
+            Axis::Progress => (progress, quality),
+            Axis::Quality => (quality, progress),
         };
-        ((amount * 20).div_ceil(self.base), reward)
+        // Integer division is not vectorized. The numerator is below 2^24, so this is exact.
+        let base = self.base as i32;
+        let demand = (amount * 20 + base - 1) as f32 / base as f32;
+        (demand as i32, reward)
     }
 }
 
@@ -118,11 +123,11 @@ impl Relaxation for Grid {
     }
 
     fn edge(self, step: Step, child: NodeId, quality: u16) -> Edge {
-        let (gain, reward) = self.project(step.progress as usize, quality);
+        let (gain, reward) = self.project(step.progress, quality.into());
         Edge {
             child,
             steps: usize::from(step.action.steps()),
-            gain,
+            gain: gain as usize,
             synthesis: step.synthesis,
             cp: step.cp,
             dur: step.dur,
@@ -735,6 +740,37 @@ impl PriceTable {
         Some(term)
     }
 }
+
+pub(super) const LANES: usize = 8;
+
+/// Up to `LANES` states of a run, one array per field, and the actions kept for each state.
+pub(super) struct Block {
+    cp: [i32; LANES],
+    durability: [i32; LANES],
+    progress: [i32; LANES],
+    quality: [i32; LANES],
+    pub(super) kept: [u64; LANES],
+}
+
+impl Block {
+    pub(super) fn new(labels: &[Label], kept: u64) -> Self {
+        let mut block = Self {
+            cp: [0; LANES],
+            durability: [0; LANES],
+            progress: [0; LANES],
+            quality: [0; LANES],
+            kept: [kept; LANES],
+        };
+        for (i, Label { state, .. }) in labels.iter().enumerate() {
+            block.cp[i] = i32::from(state.cp);
+            block.durability[i] = i32::from(state.durability);
+            block.progress[i] = i32::from(state.progress);
+            block.quality[i] = i32::from(state.quality);
+        }
+        block
+    }
+}
+
 pub(super) struct Bound {
     prices: PriceTables,
     progress: usize,
@@ -771,7 +807,10 @@ impl Bound {
                 (g, plan)
             }
         };
-        let (p, reward) = g.relaxation.project(progress, sim.max_quality);
+        let (p, reward) = g
+            .relaxation
+            .project(progress as i32, sim.max_quality.into());
+        let p = p as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
         let domain = PriceDomain::new(sim, g.relaxation.exact_heart);
         let root = SimulationState::new(sim);
@@ -908,6 +947,65 @@ impl Bound {
         })
     }
 
+    /// Clear bit `action` in `kept` for each state that the action ends, or that cannot finish
+    /// after it. This checks only the newest table, which rejects most states.
+    pub(super) fn reject(
+        &self,
+        run: &mut [Block],
+        shared: &SharedAction<NodeId>,
+        remaining: u8,
+        action: usize,
+    ) {
+        let k = usize::from(remaining.saturating_sub(shared.steps));
+        let (Some(NodeId(id)), Some(change), Some(table), 1..) =
+            (shared.place, &shared.change, self.prices.tables.last(), k)
+        else {
+            return;
+        };
+        let g = &self.prices.g;
+        let (grid, price) = (g.relaxation, table.price);
+        let row = &table.values[k * table.stride + id * grid.rows..][..grid.rows];
+        let empty = Node {
+            effects: change.effects,
+            after_poor: false,
+        }
+        .state(0, 0);
+        let credit = price.credit(empty, k).0;
+        let max_cp = i32::from(g.settings.max_cp());
+        let progress_left = self.progress as i32 - i32::from(change.progress);
+        let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
+        let quality_needed = i32::from(self.quality) - i32::from(change.quality);
+        let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
+        let max_durability_after = i32::from(change.max_durability_after);
+        for block in run {
+            // `||` or `&&` in these loops would stop the compiler from vectorizing them.
+            let mut demand = [0; LANES];
+            let mut surplus = [0; LANES];
+            let mut slack = [0; LANES];
+            for i in 0..LANES {
+                let cp = block.cp[i] + cp_change;
+                slack[i] = cp.min(progress_left - 1 - block.progress[i]);
+                let durability =
+                    (block.durability[i] + durability_change).clamp(0, max_durability_after);
+                let progress = (progress_needed - block.progress[i]).max(0);
+                let quality = (quality_needed - block.quality[i]).max(0);
+                let reward;
+                (demand[i], reward) = grid.project(progress, quality);
+                // `* 205 >> 10` divides by 5. WebAssembly has no vector division for `/ 5`.
+                surplus[i] = credit
+                    + cp.min(max_cp) * price.cp
+                    + (((durability + 4) * 205) >> 10) * price.dur
+                    - reward * UNIT;
+            }
+            let cells = demand.map(|demand| row[demand as usize].0);
+            for i in 0..LANES {
+                // The sum is negative for an unreachable cell, which holds about `NEG`.
+                let rejected = slack[i].min(cells[i] + surplus[i]) < 0;
+                block.kept[i] &= !(u64::from(rejected) << action);
+            }
+        }
+    }
+
     #[inline(always)]
     fn may_reach(&self, NodeId(id): NodeId, state: SimulationState, earned: u32, k: u8) -> bool {
         let k = usize::from(k);
@@ -917,10 +1015,11 @@ impl Bound {
         let g = &self.prices.g;
         let p = (self.progress - usize::from(state.progress))
             .saturating_sub(usize::from(g.muscle_memory(state.effects)));
-        let (demand, reward) = g
-            .relaxation
-            .project(p, u32::from(self.quality).saturating_sub(earned) as u16);
-        let pos = id * g.relaxation.rows + demand;
+        let (demand, reward) = g.relaxation.project(
+            p as i32,
+            u32::from(self.quality).saturating_sub(earned) as i32,
+        );
+        let pos = id * g.relaxation.rows + demand as usize;
         let target = reward * UNIT;
         self.prices
             .tables

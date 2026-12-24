@@ -1,7 +1,8 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::tests::settings;
+use crate::tropical::{horizon::ROOT, tests::settings};
+use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
     Graph::compile(
@@ -344,8 +345,8 @@ impl Check<'_> {
             for case in [Some(normal), poor].into_iter().flatten() {
                 let NodeId(id) = self.g.find(case.node(state.effects)).unwrap();
                 let missing = u32::from(q).saturating_sub(case.earned()) as u16;
-                let (columns, reward) = self.g.relaxation.project(demand, missing);
-                let pos = id * self.g.relaxation.rows + columns;
+                let (columns, reward) = self.g.relaxation.project(demand as i32, missing.into());
+                let pos = id * self.g.relaxation.rows + columns as usize;
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, pos) >= reward * UNIT,
@@ -506,5 +507,98 @@ fn no_price_excludes_a_real_suffix() {
             }
             assert!(check.verified > 10);
         }
+    }
+}
+
+#[test]
+fn projection_matches_integer_division() {
+    for axis in [Axis::Progress, Axis::Quality] {
+        for base in [1, 7, 100, 333, 1999, 2000] {
+            let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+            (sim.base_progress, sim.base_quality) = (base, base);
+            let grid = Grid::new(&sim, axis, false);
+            for amount in 0..=2 * u32::from(u16::MAX) {
+                let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
+                let (demand, reward) = match axis {
+                    Axis::Progress => grid.project(amount as i32, 5),
+                    Axis::Quality => grid.project(5, amount as i32),
+                };
+                assert_eq!((demand, reward), (expected, 5));
+            }
+        }
+    }
+}
+
+// `Bound::build` only gives Heart and Soul a price for large crafts.
+#[test]
+fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let mut s = settings(&[]);
+    s.simulator_settings.allowed_actions = ActionMask::all();
+    s.simulator_settings.max_progress = 2000;
+    s.simulator_settings.max_quality = 2000;
+    let sim = s.simulator_settings;
+    let checked = CheckedSettings::new(s).unwrap();
+    for axis in [Axis::Progress, Axis::Quality] {
+        let g = graph(s, axis, false);
+        let price = PriceDomain::new(&sim, false)
+            .prices([1, 5, 10, 50], 1)
+            .unwrap();
+        let bound = Bound {
+            prices: PriceTables {
+                tables: vec![PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()],
+                plan: PricePlan::new(203).unwrap(),
+                g,
+            },
+            progress: sim.max_progress.into(),
+            quality: sim.max_quality,
+            candidate_lengths: 1..=9,
+        };
+        let (mut live, mut total) = (0, 0);
+        for _ in 0..200 {
+            let mut state = SimulationState::new(&sim);
+            for _ in 0..rng.random_range(0..12) {
+                let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                if let Ok(child) = use_action_combo(&s, state, action)
+                    && !child.is_final(&sim)
+                {
+                    state = child;
+                }
+            }
+            let run = [(); LANES].map(|()| Label {
+                state: SimulationState {
+                    cp: rng.random_range(0..=sim.max_cp),
+                    durability: rng.random_range(1..=sim.max_durability),
+                    progress: rng.random_range(0..sim.max_progress),
+                    quality: rng.random_range(0..sim.max_quality),
+                    ..state
+                },
+                duration: 0,
+                parent: ROOT,
+                action: ActionCombo::None,
+            });
+            let after = rng.random_range(1..=8);
+            for shared in SharedAction::all(&checked, state.effects, LANES, |e| bound.locate(e)) {
+                if shared.place.is_none() || shared.change.is_none() {
+                    continue;
+                }
+                let mut blocks = [Block::new(&run, 1)];
+                bound.reject(&mut blocks, &shared, after + shared.steps, 0);
+                for (label, kept) in run.iter().zip(blocks[0].kept) {
+                    if let Ok(child) = use_action_combo(&s, label.state, shared.action)
+                        && !child.is_final(&sim)
+                    {
+                        let expected = bound.may_finish_at_cap(None, child, after);
+                        assert_eq!(kept == 1, expected, "{axis:?} {after} {:?}", shared.action);
+                        live += usize::from(expected);
+                        total += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            live > total / 20 && live < total * 19 / 20,
+            "{live} of {total}"
+        );
     }
 }

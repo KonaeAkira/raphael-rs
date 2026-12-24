@@ -11,17 +11,17 @@ pub(super) struct SharedAction<P> {
     pub steps: u8,
     pub duration: u16,
     pub place: Option<P>,
-    change: Option<StateChange>,
+    pub change: Option<StateChange>,
 }
 
-struct StateChange {
-    cp: i16,
-    durability: i16,
-    progress: u16,
-    quality: u16,
-    effects: Effects,
+pub(super) struct StateChange {
+    pub cp: i16,
+    pub durability: i16,
+    pub progress: u16,
+    pub quality: u16,
+    pub effects: Effects,
     min_durability_before: u16,
-    max_durability_after: u16,
+    pub max_durability_after: u16,
 }
 
 impl<P> SharedAction<P> {

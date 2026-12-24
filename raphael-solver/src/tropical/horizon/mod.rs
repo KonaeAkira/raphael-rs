@@ -19,7 +19,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound};
+use bound::{Axis, Block, Bound, LANES};
 use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
@@ -29,6 +29,10 @@ const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
+
+// `Checks::expand` keeps one bit for each action.
+const _: () = assert!(FULL_SEARCH_ACTIONS.len() < 64);
+
 const PART: usize = CHUNK * 512;
 
 #[derive(Clone, Copy)]
@@ -145,6 +149,7 @@ impl Checks<'_> {
     fn expand(&self, labels: &[Label], start: usize, remaining: u8) -> Vec<Label> {
         let mut out = Vec::new();
         let mut actions = Vec::new();
+        let mut blocks = Vec::new();
         let mut parent = start as u32;
         for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
             let effects = run[0].state.effects;
@@ -152,8 +157,17 @@ impl Checks<'_> {
             actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
                 self.bound.locate(e)
             }));
-            for v in run {
-                for shared in &actions {
+            let all = (1u64 << actions.len()) - 1;
+            blocks.clear();
+            blocks.extend(run.chunks(LANES).map(|labels| Block::new(labels, all)));
+            for (action, shared) in actions.iter().enumerate() {
+                self.bound.reject(&mut blocks, shared, remaining, action);
+            }
+            let kept = blocks.iter().flat_map(|block| block.kept);
+            for (v, mut kept) in run.iter().zip(kept) {
+                while kept != 0 {
+                    let shared = &actions[kept.trailing_zeros() as usize];
+                    kept &= kept - 1;
                     if let Some(child) = self.child(v, parent, shared, remaining) {
                         out.push(child);
                     }

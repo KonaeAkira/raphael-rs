@@ -1,6 +1,8 @@
 use super::*;
 use crate::SolverSettings;
 use crate::{AtomicFlag, tropical::tests::settings};
+use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use raphael_sim::{ActionMask, Settings};
 
 // Enumerate the actual solver language without memoization, dominance or bounds.
 type Score = (u8, u16, Reverse<u16>);
@@ -221,5 +223,102 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             parents
         };
         assert_eq!(sorted(&parts.concat()), sorted(&whole));
+    }
+}
+
+#[test]
+fn expansion_matches_the_simulator() {
+    let mut rng = StdRng::seed_from_u64(0);
+    for (axis, max_progress, max_quality) in
+        [(Axis::Progress, 2000, 5000), (Axis::Quality, 6000, 1500)]
+    {
+        let sim = Settings {
+            max_cp: 400,
+            max_durability: 40,
+            max_progress,
+            max_quality,
+            base_progress: 200,
+            base_quality: 200,
+            job_level: 100,
+            allowed_actions: ActionMask::all(),
+            adversarial: false,
+            backload_progress: false,
+            stellar_steady_hand_charges: 0,
+        };
+        let settings = SolverSettings {
+            simulator_settings: sim,
+            allow_non_max_quality_solutions: false,
+        };
+        let stop = AtomicFlag::new();
+        let query = Query::new(settings, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let mut bound = Bound::build(&query, axis, &mut stats).unwrap();
+        bound.prepare(20, &stop, &mut stats).unwrap();
+        let settings = query.settings();
+        let checks = Checks {
+            settings: &settings,
+            bound: &bound,
+            quality_bound: None,
+            durability: None,
+        };
+        let (mut kept, mut finished, mut possible) = (0, 0, 0);
+        for _ in 0..200 {
+            let mut labels = Vec::new();
+            for _ in 0..3 {
+                let mut state = SimulationState::new(&sim);
+                for _ in 0..rng.random_range(0..12) {
+                    let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                    if let Ok(child) = use_action_combo(&settings, state, action)
+                        && !child.is_final(&sim)
+                    {
+                        state = child;
+                    }
+                }
+                labels.extend((0..rng.random_range(1..=CHUNK / 3)).map(|_| Label {
+                    state: SimulationState {
+                        cp: rng.random_range(0..=sim.max_cp),
+                        durability: rng.random_range(1..=sim.max_durability),
+                        progress: rng.random_range(0..max_progress),
+                        quality: rng.random_range(0..=max_quality * 5 / 4),
+                        ..state
+                    },
+                    duration: 0,
+                    parent: ROOT,
+                    action: ActionCombo::None,
+                }));
+            }
+            let remaining: u8 = rng.random_range(1..12);
+            let mut expected = Vec::new();
+            for (i, label) in labels.iter().enumerate() {
+                for action in FULL_SEARCH_ACTIONS {
+                    let Some(after) = remaining.checked_sub(action.steps()) else {
+                        continue;
+                    };
+                    let Ok(state) = use_action_combo(&settings, label.state, action) else {
+                        continue;
+                    };
+                    let keep = if after == 0 {
+                        state.progress >= max_progress && state.quality >= max_quality
+                    } else {
+                        !state.is_final(&sim) && bound.may_finish_at_cap(None, state, after)
+                    };
+                    if keep {
+                        finished += usize::from(after == 0);
+                        expected.push((state, u16::from(action.duration()), i as u32, action));
+                    }
+                }
+            }
+            let result: Vec<_> = (checks.expand(&labels, 0, remaining).iter())
+                .map(|v| (v.state, v.duration, v.parent, v.action))
+                .collect();
+            assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
+            kept += result.len();
+            possible += labels.len() * FULL_SEARCH_ACTIONS.len();
+        }
+        assert!(finished > 50, "{finished} finished");
+        assert!(
+            kept > possible / 20 && kept < possible / 2,
+            "{kept} of {possible}"
+        );
     }
 }
