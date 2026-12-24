@@ -1,4 +1,6 @@
 use super::*;
+use crate::tropical::tests::settings;
+use rand::{Rng, SeedableRng, rngs::StdRng};
 
 #[test]
 fn a_faster_cycle_can_still_certify_a_progress_band() {
@@ -493,4 +495,68 @@ fn a_layout_whose_size_overflows_does_not_fit() {
     assert!(layout(1).fitting().is_some());
     // Two slots of this size add up to 0 if the sum wraps.
     assert!(layout(1 << (usize::BITS - 1)).fitting().is_none());
+}
+
+#[test]
+fn budget_and_demand_match_integer_division() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let mut sim = settings(&[]).simulator_settings;
+    for actions in [
+        ActionMask::all(),
+        ActionMask::all().remove(Action::ImmaculateMend),
+        ActionMask::all().remove(Action::Manipulation),
+        ActionMask::none().add(Action::MasterMend),
+        ActionMask::none(),
+    ] {
+        sim.allowed_actions = actions;
+        for max_durability in [1, 10, 37, 100] {
+            sim.max_durability = max_durability;
+            for (cp_step, progress_scale) in policy::QUANTA
+                .into_iter()
+                .flat_map(|q| policy::WIDTHS.map(|w| (q, w)))
+            {
+                sim.base_progress = rng.random_range(1..=2000);
+                let grid = Grid {
+                    cp_step,
+                    progress_scale,
+                };
+                let specialists = Specialists::priced(&sim).unwrap_or(Specialists::Exact);
+                for specialists in [Specialists::Exact, specialists] {
+                    let budget = Budget::new(&sim, grid, specialists);
+                    for _ in 0..1000 {
+                        let effects = Effects::new()
+                            .with_inner_quiet(rng.random_range(0..=10))
+                            .with_manipulation(rng.random_range(0..=8))
+                            .with_trained_perfection_available(rng.random())
+                            .with_heart_and_soul_available(rng.random())
+                            .with_quick_innovation_available(rng.random());
+                        let state = SimulationState {
+                            cp: rng.random_range(0..=2000),
+                            durability: rng.random_range(0..=max_durability),
+                            effects,
+                            ..SimulationState::new(&sim)
+                        };
+                        let phase = budget.phase(effects);
+                        let perfection = 4 * i32::from(effects.trained_perfection_available());
+                        let units = i32::from(state.durability.div_ceil(5) + 1)
+                            + i32::from(effects.manipulation())
+                            + perfection;
+                        let cp = i32::from(state.cp);
+                        let all = cp + 20 * i32::from(effects.heart_and_soul_available());
+                        let expected = budget.cost(
+                            cp + specialists.credit(effects),
+                            units,
+                            all * budget.extra / budget.refund + phase,
+                        );
+                        assert_eq!(budget.state(state, phase), expected, "{state:?}");
+                    }
+                    let column = u32::from(sim.base_progress) * progress_scale as u32;
+                    for progress in 0..=u16::MAX {
+                        let expected = (u32::from(progress) * 1000).div_ceil(column);
+                        assert_eq!(budget.demand(progress.into()), expected as i32);
+                    }
+                }
+            }
+        }
+    }
 }

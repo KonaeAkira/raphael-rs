@@ -1,7 +1,10 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{horizon::ROOT, tests::settings};
+use crate::tropical::{
+    horizon::{Label, ROOT},
+    tests::settings,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
@@ -568,7 +571,7 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                     state = child;
                 }
             }
-            let run = [(); LANES].map(|()| Label {
+            let run = [(); StateBlock::LEN].map(|()| Label {
                 state: SimulationState {
                     cp: rng.random_range(0..=sim.max_cp),
                     durability: rng.random_range(1..=sim.max_durability),
@@ -581,18 +584,23 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                 action: ActionCombo::None,
             });
             let after = rng.random_range(1..=8);
-            for shared in SharedAction::all(&checked, state.effects, LANES, |e| bound.locate(e)) {
+            let actions: Vec<_> =
+                SharedAction::all(&checked, state.effects, run.len(), |e| bound.locate(e))
+                    .collect();
+            for shared in &actions {
                 if shared.place.is_none() || shared.change.is_none() {
                     continue;
                 }
-                let mut blocks = [Block::new(&run, 1)];
-                bound.reject(&mut blocks, &shared, after + shared.steps, 0);
+                let mut blocks = Vec::new();
+                StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
+                bound.reject(&mut blocks, shared, after + shared.steps);
                 for (label, kept) in run.iter().zip(blocks[0].kept) {
                     if let Ok(child) = use_action_combo(&s, label.state, shared.action)
                         && !child.is_final(&sim)
                     {
                         let expected = bound.may_finish_at_cap(None, child, after);
-                        assert_eq!(kept == 1, expected, "{axis:?} {after} {:?}", shared.action);
+                        let kept = kept >> shared.index & 1 == 1;
+                        assert_eq!(kept, expected, "{axis:?} {after} {:?}", shared.action);
                         live += usize::from(expected);
                         total += 1;
                     }

@@ -7,6 +7,8 @@ const MIN_SHARED_RUN: usize = 6;
 const PLENTY: u16 = 10_000;
 
 pub(super) struct SharedAction<P> {
+    /// Position in the iterator that `all` returns.
+    pub index: usize,
     pub action: ActionCombo,
     pub steps: u8,
     pub duration: u16,
@@ -33,20 +35,24 @@ impl<P> SharedAction<P> {
     ) -> impl Iterator<Item = Self> {
         let has_unreliable_quality = settings.simulator_settings.adversarial;
         let share = run >= MIN_SHARED_RUN && !has_unreliable_quality;
-        FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
+        let changes = FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
             let change = if share {
                 StateChange::find(settings, effects, action).ok()?
             } else {
                 None
             };
-            Some(Self {
+            Some((action, change))
+        });
+        changes
+            .enumerate()
+            .map(move |(index, (action, change))| Self {
+                index,
                 action,
                 steps: action.steps(),
                 duration: u16::from(action.duration()),
                 place: change.as_ref().and_then(|change| locate(change.effects)),
                 change,
             })
-        })
     }
 
     #[inline]

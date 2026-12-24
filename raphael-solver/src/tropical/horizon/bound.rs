@@ -6,16 +6,18 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
-use super::{CheckedSettings, DEFAULT_HORIZON, Label, MAX_HORIZON, Query, Statistics};
+use super::{CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics};
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     graph::{self, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     shared_action::SharedAction,
+    state_block::{StateBlock, durability_units},
 };
 use raphael_sim::*;
 use rayon::prelude::*;
 use std::ops::RangeInclusive;
+use std::slice::from_ref;
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -740,37 +742,6 @@ impl PriceTable {
         Some(term)
     }
 }
-
-pub(super) const LANES: usize = 8;
-
-/// Up to `LANES` states of a run, one array per field, and the actions kept for each state.
-pub(super) struct Block {
-    cp: [i32; LANES],
-    durability: [i32; LANES],
-    progress: [i32; LANES],
-    quality: [i32; LANES],
-    pub(super) kept: [u64; LANES],
-}
-
-impl Block {
-    pub(super) fn new(labels: &[Label], kept: u64) -> Self {
-        let mut block = Self {
-            cp: [0; LANES],
-            durability: [0; LANES],
-            progress: [0; LANES],
-            quality: [0; LANES],
-            kept: [kept; LANES],
-        };
-        for (i, Label { state, .. }) in labels.iter().enumerate() {
-            block.cp[i] = i32::from(state.cp);
-            block.durability[i] = i32::from(state.durability);
-            block.progress[i] = i32::from(state.progress);
-            block.quality[i] = i32::from(state.quality);
-        }
-        block
-    }
-}
-
 pub(super) struct Bound {
     prices: PriceTables,
     progress: usize,
@@ -942,6 +913,7 @@ impl Prepared<'_> {
         })
     }
 
+    /// If `node` is given, `reject` has already checked the newest table.
     #[inline]
     pub(super) fn may_finish_at_cap(
         self,
@@ -952,7 +924,12 @@ impl Prepared<'_> {
         if let Some(node) = node {
             debug_assert_eq!(self.locate(state.effects), Some(node));
             debug_assert_eq!(state.unreliable_quality, 0);
-            return self.may_reach(node, state, u32::from(state.quality), k);
+            let earned = u32::from(state.quality);
+            let Some((newest, older)) = self.0.prices.tables.split_last() else {
+                return true;
+            };
+            debug_assert!(self.may_reach(from_ref(newest), node, state, earned, k));
+            return older.is_empty() || self.may_reach(older, node, state, earned, k);
         }
         let (normal, poor) = WorstCase::split(state);
         [Some(normal), poor].into_iter().flatten().all(|case| {
@@ -960,18 +937,19 @@ impl Prepared<'_> {
                 .prices
                 .g
                 .find(case.node(state.effects))
-                .is_none_or(|node| self.may_reach(node, state, case.earned(), k))
+                .is_none_or(|node| {
+                    self.may_reach(&self.0.prices.tables, node, state, case.earned(), k)
+                })
         })
     }
 
-    /// Clear bit `action` in `kept` for each state that the action ends, or that cannot finish
-    /// after it. This checks only the newest table, which rejects most states.
+    /// Clear the bit of the action in `kept` for each state that the action ends, or that cannot
+    /// finish after it. This checks only the newest table, which rejects most states.
     pub(super) fn reject(
         self,
-        run: &mut [Block],
+        run: &mut [StateBlock],
         shared: &SharedAction<NodeId>,
         remaining: u8,
-        action: usize,
     ) {
         let k = usize::from(remaining.saturating_sub(shared.steps));
         let (Some(NodeId(id)), Some(change), Some(table), 1..) =
@@ -996,10 +974,10 @@ impl Prepared<'_> {
         let max_durability_after = i32::from(change.max_durability_after);
         for block in run {
             // `||` or `&&` in these loops would stop the compiler from vectorizing them.
-            let mut demand = [0; LANES];
-            let mut surplus = [0; LANES];
-            let mut slack = [0; LANES];
-            for i in 0..LANES {
+            let mut demand = [0; StateBlock::LEN];
+            let mut surplus = [0; StateBlock::LEN];
+            let mut slack = [0; StateBlock::LEN];
+            for i in 0..StateBlock::LEN {
                 let cp = block.cp[i] + cp_change;
                 slack[i] = cp.min(progress_left - 1 - block.progress[i]);
                 let durability =
@@ -1008,23 +986,28 @@ impl Prepared<'_> {
                 let quality = (quality_needed - block.quality[i]).max(0);
                 let reward;
                 (demand[i], reward) = grid.project(progress, quality);
-                // `* 205 >> 10` divides by 5. WebAssembly has no vector division for `/ 5`.
-                surplus[i] = credit
-                    + cp.min(max_cp) * price.cp
-                    + (((durability + 4) * 205) >> 10) * price.dur
-                    - reward * UNIT;
+                surplus[i] =
+                    credit + cp.min(max_cp) * price.cp + durability_units(durability) * price.dur
+                        - reward * UNIT;
             }
             let cells = demand.map(|demand| row[demand as usize].0);
-            for i in 0..LANES {
+            for i in 0..StateBlock::LEN {
                 // The sum is negative for an unreachable cell, which holds about `NEG`.
                 let rejected = slack[i].min(cells[i] + surplus[i]) < 0;
-                block.kept[i] &= !(u64::from(rejected) << action);
+                block.kept[i] &= !(u64::from(rejected) << shared.index);
             }
         }
     }
 
     #[inline(always)]
-    fn may_reach(self, NodeId(id): NodeId, state: SimulationState, earned: u32, k: u8) -> bool {
+    fn may_reach(
+        self,
+        tables: &[PriceTable],
+        NodeId(id): NodeId,
+        state: SimulationState,
+        earned: u32,
+        k: u8,
+    ) -> bool {
         let k = usize::from(k);
         if k > usize::from(MAX_HORIZON) {
             return true;
@@ -1038,9 +1021,7 @@ impl Prepared<'_> {
         );
         let pos = id * g.relaxation.rows + demand as usize;
         let target = reward * UNIT;
-        self.0
-            .prices
-            .tables
+        tables
             .iter()
             .rev()
             .all(|table| table.upper(state, k, pos) >= target)

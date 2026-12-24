@@ -4,7 +4,7 @@
 use super::{
     CheckedSettings, Label, PooledQualityBound, Recorded, bound::Place, progress::Breakpoints,
 };
-use crate::tropical::shared_action::SharedAction;
+use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
@@ -72,6 +72,7 @@ impl Expansion {
         source: &Label,
         parent: u32,
         shared: &SharedAction<Place>,
+        upper: Option<u16>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let mut state = shared.apply(&self.settings, source.state())?;
@@ -85,8 +86,15 @@ impl Expansion {
             }
             upper
         } else {
-            let possible = quality_bound.upper_at(shared.place, state)?;
-            let upper = possible.min(u32::from(source.upper)) as u16;
+            let upper = if let Some(upper) = upper {
+                debug_assert_eq!(
+                    quality_bound.upper(state).map(|v| v.min(u16::MAX.into())),
+                    Some(upper.into())
+                );
+                upper.min(source.upper)
+            } else {
+                quality_bound.upper(state)?.min(source.upper.into()) as u16
+            };
             let lines = self.lines + u16::from(shared.steps);
             if !self.cut.retain(upper, lines) {
                 return None;
@@ -111,6 +119,9 @@ impl Expansion {
         let mut out = Vec::new();
         let mut parent = sources.first();
         let mut actions = Vec::new();
+        let mut blocks = Vec::new();
+        // The upper bounds of all blocks for the first action, then for the second, ...
+        let mut uppers = Vec::new();
         for run in sources.labels().chunk_by(|a, b| a.effects == b.effects) {
             actions.clear();
             actions.extend(SharedAction::all(
@@ -119,12 +130,22 @@ impl Expansion {
                 run.len(),
                 |e| quality_bound.locate(e),
             ));
-            for source in run {
-                out.extend(
-                    actions.iter().filter_map(|shared| {
-                        self.child(quality_bound, mode, source, parent, shared)
-                    }),
-                );
+            StateBlock::fill(&mut blocks, run, Label::state, &actions);
+            uppers.resize(actions.len() * blocks.len(), [0; StateBlock::LEN]);
+            for (shared, uppers) in actions.iter().zip(uppers.chunks_mut(blocks.len())) {
+                quality_bound.reject(&mut blocks, shared, self.cut.min_upper_to_keep, uppers);
+            }
+            for (n, (source, kept)) in (run.iter())
+                .zip(StateBlock::kept_actions(&blocks))
+                .enumerate()
+            {
+                out.extend(kept.filter_map(|i| {
+                    let shared = &actions[i];
+                    let upper = shared.place.map(|_| {
+                        uppers[i * blocks.len() + n / StateBlock::LEN][n % StateBlock::LEN]
+                    });
+                    self.child(quality_bound, mode, source, parent, shared, upper)
+                }));
                 parent += 1;
             }
         }

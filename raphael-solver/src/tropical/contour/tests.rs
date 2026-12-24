@@ -1,4 +1,7 @@
+use super::expand::{Cut, Expansion};
 use super::*;
+use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
+use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn input(target: u16) -> SolverSettings {
     SolverSettings {
@@ -209,4 +212,105 @@ fn only_a_proposal_may_truncate_a_layer() {
         assert!(matches!(status, Status::Complete));
         assert_eq!(stats.expanded_labels, expected);
     }
+}
+
+#[test]
+fn expansion_matches_the_simulator() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let sim = Settings {
+        max_cp: 200,
+        max_durability: 38,
+        max_progress: 2000,
+        max_quality: 6000,
+        base_progress: 200,
+        base_quality: 200,
+        job_level: 100,
+        allowed_actions: ActionMask::all(),
+        adversarial: false,
+        backload_progress: false,
+        stellar_steady_hand_charges: 0,
+    };
+    let settings = SolverSettings {
+        simulator_settings: sim,
+        allow_non_max_quality_solutions: true,
+    };
+    let stop = AtomicFlag::new();
+    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let mut stats = Statistics::default();
+    let quality_bound = query.quality_bound(&mut stats).unwrap();
+    assert!(quality_bound.has_table());
+    let (mut kept, mut finished, mut possible) = (0, 0, 0);
+    for _ in 0..300 {
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let mut state = SimulationState::new(&sim);
+            for _ in 0..rng.random_range(0..12) {
+                let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                if let Ok(child) = use_action_combo(&settings, state, action)
+                    && !child.is_final(&sim)
+                {
+                    state = child;
+                }
+            }
+            labels.extend((0..rng.random_range(1..40)).map(|_| {
+                let state = SimulationState {
+                    cp: rng.random_range(0..=sim.max_cp),
+                    durability: rng.random_range(1..=sim.max_durability),
+                    progress: rng.random_range(0..sim.max_progress),
+                    quality: rng.random_range(0..=sim.max_quality * 5 / 4),
+                    ..state
+                };
+                let upper = rng.random_range(0..=sim.max_quality);
+                Label::new(state, 0, ActionCombo::None, 0, upper)
+            }));
+        }
+        let mut limits = [(); 3].map(|()| rng.random_range(0..=sim.max_quality));
+        limits.sort_unstable();
+        let [lowest, floor, incumbent] = limits;
+        // Many states have the same upper bound as the target.
+        let floor = *[floor, sim.max_quality].choose(&mut rng).unwrap();
+        let (lines, best_length) = (10, rng.random_range(10..14));
+        let expansion = Expansion {
+            settings: query.settings(),
+            lines,
+            cut: Cut::new(incumbent.min(floor), best_length, floor, lowest),
+        };
+        let mut expected = Vec::new();
+        for (parent, label) in labels.iter().enumerate() {
+            for action in FULL_SEARCH_ACTIONS {
+                let Ok(state) = use_action_combo(&settings, label.state(), action) else {
+                    continue;
+                };
+                let finishes = state.progress >= sim.max_progress;
+                let upper = if finishes {
+                    state.quality.min(sim.max_quality)
+                } else if let Some(upper) = quality_bound.upper(state)
+                    && !state.is_final(&sim)
+                {
+                    label.upper.min(upper as u16)
+                } else {
+                    continue;
+                };
+                let repeats = upper == floor && lines + u16::from(action.steps()) >= best_length;
+                if upper >= lowest.max(incumbent.min(floor)) && (finishes || !repeats) {
+                    finished += usize::from(finishes);
+                    expected.push((state, parent as u32, action, upper));
+                }
+            }
+        }
+        let mut trace = Trace::new();
+        let recorded = trace.record(&labels, Label::entry).unwrap();
+        let result = expansion.block(quality_bound, SearchMode::Proposal, &recorded);
+        let result: Vec<_> = (result.concat().iter())
+            .map(|v| (v.state(), v.parent, v.action, v.upper))
+            .collect();
+        assert_eq!(result, expected);
+        kept += result.len();
+        possible += labels.len() * FULL_SEARCH_ACTIONS.len();
+    }
+    assert!(finished > 100, "{finished} finished");
+    assert!(
+        kept > possible / 20 && kept < possible / 2,
+        "{kept} of {possible}"
+    );
 }

@@ -8,6 +8,7 @@ mod label_list;
 mod layer;
 mod query;
 mod shared_action;
+mod state_block;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};

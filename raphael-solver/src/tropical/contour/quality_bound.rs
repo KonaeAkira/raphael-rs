@@ -4,7 +4,7 @@ use super::{
     bound::{self, Place},
 };
 use crate::SolverException;
-use crate::tropical::graph::Node;
+use crate::tropical::{graph::Node, shared_action::SharedAction, state_block::StateBlock};
 use crate::utils::ScopedTimer;
 
 pub(in crate::tropical) struct PooledQualityBound {
@@ -105,14 +105,16 @@ impl PooledQualityBound {
         })
     }
 
-    #[inline]
-    pub(super) fn upper_at(&self, place: Option<Place>, state: SimulationState) -> Option<u32> {
-        let (Some(bound), Some(place)) = (&self.table, place) else {
-            return self.upper(state);
-        };
-        debug_assert_eq!(self.locate(state.effects), Some(place));
-        debug_assert_eq!(state.unreliable_quality, 0);
-        bound.upper_at(place, state, u32::from(state.quality))
+    pub(super) fn reject(
+        &self,
+        run: &mut [StateBlock],
+        shared: &SharedAction<Place>,
+        min_upper: u16,
+        uppers: &mut [[u16; StateBlock::LEN]],
+    ) {
+        if let Some(bound) = &self.table {
+            bound.reject(run, shared, min_upper, uppers);
+        }
     }
 
     pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {

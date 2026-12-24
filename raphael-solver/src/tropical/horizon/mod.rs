@@ -12,6 +12,7 @@ use super::{
     graph::NodeId,
     layer::{LARGE_PENDING_LABELS, Layer, Pending, PendingLabel},
     shared_action::SharedAction,
+    state_block::StateBlock,
     trace::{Entry, ROOT, Recorded, Trace},
 };
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Block, Bound, LANES, Prepared};
+use bound::{Axis, Bound, Prepared};
 use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
@@ -28,9 +29,6 @@ use std::cmp::Reverse;
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const CHUNK: usize = 96;
-
-// `Checks::expand` keeps one bit for each action.
-const _: () = assert!(FULL_SEARCH_ACTIONS.len() < 64);
 
 const PART: usize = CHUNK * 512;
 
@@ -159,21 +157,12 @@ impl Checks<'_> {
             actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
                 self.bound.locate(e)
             }));
-            let all = (1u64 << actions.len()) - 1;
-            blocks.clear();
-            blocks.extend(run.chunks(LANES).map(|labels| Block::new(labels, all)));
-            for (action, shared) in actions.iter().enumerate() {
-                self.bound.reject(&mut blocks, shared, remaining, action);
+            StateBlock::fill(&mut blocks, run, |v| v.state, &actions);
+            for shared in &actions {
+                self.bound.reject(&mut blocks, shared, remaining);
             }
-            let kept = blocks.iter().flat_map(|block| block.kept);
-            for (v, mut kept) in run.iter().zip(kept) {
-                while kept != 0 {
-                    let shared = &actions[kept.trailing_zeros() as usize];
-                    kept &= kept - 1;
-                    if let Some(child) = self.child(v, parent, shared, remaining) {
-                        out.push(child);
-                    }
-                }
+            for (v, kept) in run.iter().zip(StateBlock::kept_actions(&blocks)) {
+                out.extend(kept.filter_map(|i| self.child(v, parent, &actions[i], remaining)));
                 parent += 1;
             }
         }
