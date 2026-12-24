@@ -926,6 +926,11 @@ struct Layout {
     blocks: Blocks,
 }
 
+/// A layout that `Layout::fitting` accepted. The sum of its window and its blocks does not
+/// overflow.
+#[derive(Clone, Copy)]
+struct FittingLayout<'a>(&'a Layout);
+
 impl Layout {
     // At larger budgets the prefix of live rows can only shrink. Each
     // discarded row is inspected once across the whole table.
@@ -991,7 +996,7 @@ impl Layout {
 
     // Blocks of several layers are allocated together with the window and
     // the layer being filled.
-    fn fits(&self) -> bool {
+    fn fitting(&self) -> Option<FittingLayout<'_>> {
         let mut cells = self.stored();
         if self.blocks.layers > 1 {
             cells = self
@@ -1001,7 +1006,7 @@ impl Layout {
                 .fold(cells, usize::saturating_add)
                 .saturating_add(self.widest());
         }
-        cells <= policy::TABLE_CELLS
+        (cells <= policy::TABLE_CELLS).then_some(FittingLayout(self))
     }
 }
 
@@ -1233,11 +1238,11 @@ impl Schedule {
         parallel_chunks(layer, width, &self.rows, Layer { past, t, bias });
     }
 
-    fn store(&self, values: &mut [u16], layer: &[u16], t: usize) {
+    fn store(&self, blocks: &Blocks, values: &mut [u16], layer: &[u16], t: usize) {
         let Blocks {
             strips, origins, ..
-        } = &self.layout.blocks;
-        let b = self.layout.blocks.index(t);
+        } = blocks;
+        let b = blocks.index(t);
         let strip = self.strips[t];
         let skip = strip.lo() - strips[b].lo();
         let block = &mut values[origins[b]..origins[b + 1]];
@@ -1259,10 +1264,11 @@ impl Schedule {
     // block before its slot is reused.
     fn fill_blocks(
         &self,
+        FittingLayout(layout): FittingLayout<'_>,
         stop: &AtomicFlag,
         values: &mut [u16],
     ) -> Result<Result<(), Refusal>, SolverException> {
-        let slots = &self.layout.window;
+        let slots = &layout.window;
         let mut starts = vec![0usize];
         for &cells in slots {
             starts.push(starts[starts.len() - 1] + cells);
@@ -1273,7 +1279,7 @@ impl Schedule {
         let mut window = Vec::new();
         let mut layer = Vec::new();
         if window.try_reserve_exact(starts[slots.len()]).is_err()
-            || layer.try_reserve_exact(self.layout.widest()).is_err()
+            || layer.try_reserve_exact(layout.widest()).is_err()
         {
             return Ok(Err(Refusal::OutOfMemory));
         }
@@ -1283,9 +1289,9 @@ impl Schedule {
                 return Err(SolverException::Interrupted);
             }
             layer.clear();
-            layer.resize(self.layout.live[t] * self.strips[t].width(), 0);
+            layer.resize(layout.live[t] * self.strips[t].width(), 0);
             self.fill_layer(&window, &origins, &mut layer, t);
-            self.store(values, &layer, t);
+            self.store(&layout.blocks, values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
         }
         Ok(Ok(()))
@@ -1308,9 +1314,9 @@ impl Schedule {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        if !self.layout.fits() {
+        let Some(layout) = self.layout.fitting() else {
             return Ok(Err(Refusal::TableTooLarge));
-        }
+        };
         let len = self.layout.stored();
         let mut values = Vec::new();
         if values.try_reserve_exact(len).is_err() {
@@ -1321,7 +1327,7 @@ impl Schedule {
         // lower. Their artificial values can only loosen the upper bound.
         if self.layout.blocks.layers == 1 {
             self.fill_all(stop, &mut values)?;
-        } else if let Err(reason) = self.fill_blocks(stop, &mut values)? {
+        } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
         }
         Ok(Ok(values))

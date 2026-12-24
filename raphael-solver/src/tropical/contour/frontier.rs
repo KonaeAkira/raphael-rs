@@ -3,7 +3,7 @@
 use std::{collections::VecDeque, num::NonZeroU16};
 
 use super::{
-    Candidate, Label, LabelsByDepth, Pending, Score, Statistics, Trace,
+    Candidate, Label, LabelsByDepth, Pending, Recorded, Score, Statistics, Trace,
     expand::{Cut, Expansion, SearchMode},
     layers::{Expanded, SortedLabels},
     policy,
@@ -97,7 +97,7 @@ impl LowerBands {
 }
 
 pub(super) struct Frontier {
-    pub pending: Pending,
+    pub pending: Pending<Label>,
     pub incumbent: Option<Candidate>,
     pub lower: Option<LowerBands>,
 }
@@ -154,7 +154,7 @@ impl Frontier {
                 lower.save(lines, child);
             }
         } else {
-            self.pending.queue(child);
+            self.pending.push(child);
         }
     }
 
@@ -203,33 +203,26 @@ pub(super) struct LayerExpansion<'a> {
 impl LayerExpansion<'_> {
     pub fn run(
         self,
-        sources: &[Label],
+        sources: &Recorded<'_, Label>,
         trace: &Trace,
-        base: u32,
         frontier: &mut Frontier,
         stats: &mut Statistics,
     ) -> Status {
-        let mut start = 0;
-        while start < sources.len() {
+        for block in sources.chunks(32_768) {
             if self.stop.is_set() {
                 return Status::Interrupted;
             }
-            let limit = start + 32_768;
-            let end = if limit < sources.len() {
-                limit
-            } else {
-                sources.len()
-            };
-            let block = &sources[start..end];
-            let batches =
-                self.expansion
-                    .block(self.quality_bound, self.mode, block, base + start as u32);
-            stats.expanded_labels = stats.expanded_labels.saturating_add(block.len());
+            let batches = self.expansion.block(self.quality_bound, self.mode, &block);
+            stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
             let live = frontier.collect(self.expansion, trace, &batches, stats);
             if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {
                 return Status::ProposalLimit;
             }
-            start = end;
+            if frontier.pending.exceeds_limit() {
+                // A label that is dominated now cannot lead to a better result than the label
+                // that dominates it, so it does not have to wait until its layer is taken.
+                frontier.pending.prune(self.quality_bound.ceiling());
+            }
         }
         Status::Complete
     }

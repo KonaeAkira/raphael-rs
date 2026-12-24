@@ -1,6 +1,7 @@
 //! Parent indices address the append-only history of expanded labels.
 //! A retained crossing keeps the same history when its interval resumes.
 use raphael_sim::Action;
+use rayon::prelude::*;
 
 use super::{Candidate, Score};
 use crate::actions::ActionCombo;
@@ -23,6 +24,42 @@ pub(super) struct Trace {
     layers: Vec<TraceLayer>,
 }
 
+/// Labels that `Trace::record` added, and the index in the trace of the first one.
+pub(super) struct Recorded<'a, L> {
+    first: u32,
+    labels: &'a [L],
+}
+
+impl<'a, L: Sync> Recorded<'a, L> {
+    pub fn first(&self) -> u32 {
+        self.first
+    }
+
+    pub fn labels(&self) -> &'a [L] {
+        self.labels
+    }
+
+    pub fn chunks(&self, size: usize) -> impl Iterator<Item = Self> {
+        let first = self.first;
+        (self.labels.chunks(size).enumerate())
+            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
+    }
+
+    pub fn par_chunks(&self, size: usize) -> impl IndexedParallelIterator<Item = Self> {
+        let first = self.first;
+        (self.labels.par_chunks(size).enumerate())
+            .map(move |(i, labels)| Self::chunk(first, i * size, labels))
+    }
+
+    // `Trace::record` checked that every index fits.
+    fn chunk(first: u32, start: usize, labels: &'a [L]) -> Self {
+        Self {
+            first: first + start as u32,
+            labels,
+        }
+    }
+}
+
 impl Trace {
     pub fn new() -> Self {
         Self { layers: Vec::new() }
@@ -34,19 +71,25 @@ impl Trace {
             .map_or(0, |layer| layer.first + layer.entries.len())
     }
 
-    /// Add a layer and return the index of its first entry. Return `None` without adding it
-    /// if an index would reach `ROOT`.
-    pub fn record(&mut self, entries: impl ExactSizeIterator<Item = Entry>) -> Option<u32> {
+    /// Add a layer. Return `None` without adding it if an index would reach `ROOT`.
+    pub fn record<'a, L>(
+        &mut self,
+        labels: &'a [L],
+        entry: impl Fn(&L) -> Entry,
+    ) -> Option<Recorded<'a, L>> {
         let first = self.len();
-        let end = first.checked_add(entries.len())?;
+        let end = first.checked_add(labels.len())?;
         if end > ROOT as usize {
             return None;
         }
         self.layers.push(TraceLayer {
             first,
-            entries: entries.collect(),
+            entries: labels.iter().map(entry).collect(),
         });
-        Some(first as u32)
+        Some(Recorded {
+            first: first as u32,
+            labels,
+        })
     }
 
     fn entry(&self, index: usize) -> Entry {
@@ -117,9 +160,18 @@ fn every_entry_is_found_across_layers_and_empty_layers() {
     let mut trace = Trace::new();
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
-        let layer = (count..count + size).map(|i| (10 * i as u32, action));
-        let first = trace.record(layer.collect::<Vec<_>>().into_iter());
-        assert_eq!(first, Some(count as u32));
+        let layer: Vec<_> = (count..count + size)
+            .map(|i| (10 * i as u32, action))
+            .collect();
+        let recorded = trace.record(&layer, |entry| *entry).unwrap();
+        assert_eq!(recorded.first(), count as u32);
+        for chunk in recorded
+            .chunks(2)
+            .chain(recorded.par_chunks(2).collect::<Vec<_>>())
+        {
+            // Entry i of this trace has the parent 10 * i.
+            assert_eq!(chunk.labels()[0].0, 10 * chunk.first());
+        }
         count += size;
     }
     assert_eq!(trace.len(), count);
@@ -136,7 +188,10 @@ fn a_layer_that_would_reach_the_root_index_is_refused() {
             entries: Box::new([]),
         }],
     };
-    assert_eq!(trace.record([entry; 3].into_iter()), None);
+    assert!(trace.record(&[entry; 3], |entry| *entry).is_none());
     assert_eq!(trace.len(), ROOT as usize - 2);
-    assert_eq!(trace.record([entry; 2].into_iter()), Some(ROOT - 2));
+    let first = trace
+        .record(&[entry; 2], |entry| *entry)
+        .map(|recorded| recorded.first());
+    assert_eq!(first, Some(ROOT - 2));
 }

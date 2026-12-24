@@ -544,7 +544,7 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
         let price = PriceDomain::new(&sim, false)
             .prices([1, 5, 10, 50], 1)
             .unwrap();
-        let bound = Bound {
+        let mut bound = Bound {
             prices: PriceTables {
                 tables: vec![PriceTable::build(&g, 8, price, &AtomicFlag::new()).unwrap()],
                 plan: PricePlan::new(203).unwrap(),
@@ -554,6 +554,9 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
             quality: sim.max_quality,
             candidate_lengths: 1..=9,
         };
+        let bound = bound
+            .prepare(9, &AtomicFlag::new(), &mut Statistics::default())
+            .unwrap();
         let (mut live, mut total) = (0, 0);
         for _ in 0..200 {
             let mut state = SimulationState::new(&sim);

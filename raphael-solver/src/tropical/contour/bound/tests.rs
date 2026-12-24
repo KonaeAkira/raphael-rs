@@ -490,7 +490,7 @@ fn a_layout_whose_size_overflows_does_not_fit() {
             origins: vec![0],
         },
     };
-    assert!(layout(1).fits());
+    assert!(layout(1).fitting().is_some());
     // Two slots of this size add up to 0 if the sum wraps.
-    assert!(!layout(1 << (usize::BITS - 1)).fits());
+    assert!(layout(1 << (usize::BITS - 1)).fitting().is_none());
 }

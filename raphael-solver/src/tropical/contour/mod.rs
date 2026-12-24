@@ -29,14 +29,14 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::LabelList,
-        layer::{EffectsKey, HasEffects, Layer},
-        trace::{Entry, ROOT, Trace},
+        layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
+        trace::{Entry, ROOT, Recorded, Trace},
     },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands, Status};
-use layers::{LabelsByDepth, Pending};
+use layers::LabelsByDepth;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -63,9 +63,19 @@ const _: () = assert!(size_of::<Label>() == 32);
 const _: () = assert!(size_of::<Label>() >= 24);
 const _: () = assert!(size_of::<Entry>() >= 1);
 
-impl HasEffects for Label {
+impl PendingLabel for Label {
     fn effects(&self) -> Effects {
         self.effects
+    }
+
+    fn action(&self) -> ActionCombo {
+        self.action
+    }
+
+    type Rule = Ceiling;
+
+    fn prune(labels: &mut Vec<Self>, _depth: u16, ceiling: Ceiling) {
+        compact(labels, ceiling);
     }
 }
 

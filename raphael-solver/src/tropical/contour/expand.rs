@@ -1,7 +1,9 @@
 //! Expand one live label. The upper bound is queried before progress
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
-use super::{CheckedSettings, Label, PooledQualityBound, bound::Place, progress::Breakpoints};
+use super::{
+    CheckedSettings, Label, PooledQualityBound, Recorded, bound::Place, progress::Breakpoints,
+};
 use crate::tropical::shared_action::SharedAction;
 
 /// Labels that one task expands.
@@ -104,15 +106,12 @@ impl Expansion {
         self,
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
-        sources: &[Label],
-        base: u32,
-        index: usize,
+        sources: &Recorded<'_, Label>,
     ) -> Vec<Label> {
         let mut out = Vec::new();
-        // `Trace::record` checked that every index fits.
-        let mut parent = base + (index * BATCH) as u32;
+        let mut parent = sources.first();
         let mut actions = Vec::new();
-        for run in sources.chunk_by(|a, b| a.effects == b.effects) {
+        for run in sources.labels().chunk_by(|a, b| a.effects == b.effects) {
             actions.clear();
             actions.extend(SharedAction::all(
                 &self.settings,
@@ -136,15 +135,13 @@ impl Expansion {
         self,
         quality_bound: &PooledQualityBound,
         mode: SearchMode<'_>,
-        sources: &[Label],
-        base: u32,
+        sources: &Recorded<'_, Label>,
     ) -> Vec<Vec<Label>> {
         use rayon::prelude::*;
 
         sources
             .par_chunks(BATCH)
-            .enumerate()
-            .map(|(index, batch)| self.batch(quality_bound, mode, batch, base, index))
+            .map(|batch| self.batch(quality_bound, mode, &batch))
             .collect()
     }
 }

@@ -21,30 +21,26 @@ pub(super) struct SearchState {
 }
 
 impl SearchState {
-    fn waiting(&self, lines: u16) -> bool {
-        self.saved.pending(lines) || self.frontier.pending.waiting()
+    fn waiting(&self) -> bool {
+        let pending = &self.frontier.pending;
+        self.saved.pending(pending.next_depth()) || pending.waiting()
     }
 
-    fn step(
-        mut self,
-        lines: u16,
-        schedule: Schedule<'_>,
-        stats: &mut Statistics,
-    ) -> (Self, Status) {
+    fn step(mut self, schedule: Schedule<'_>, stats: &mut Statistics) -> (Self, Status) {
         let solver = schedule.solver;
         let settings = solver.query.settings();
         let cut = self
             .frontier
             .cut(settings.simulator_settings.max_quality, schedule.floor);
         self.frontier.drop_unused(cut);
-        let (mut queued, remaining) = self.frontier.pending.advance();
-        self.frontier.pending = remaining;
+        let mut queued = self.frontier.pending.advance();
+        let lines = queued.depth();
         for chunk in self.saved.take(lines).chunks {
             for label in chunk {
                 queued.push(label);
             }
         }
-        let mut sources = layers::into_sources(queued, lines, cut, solver.quality_bound.ceiling());
+        let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling());
         self.frontier
             .admit(lines, &mut sources, solver.quality_bound.ceiling());
         let mut sources = sources.into_vec();
@@ -54,7 +50,7 @@ impl SearchState {
                 return (self, Status::ProposalLimit);
             }
         }
-        let Some(base) = self.trace.record(sources.iter().map(Label::entry)) else {
+        let Some(sources) = self.trace.record(&sources, Label::entry) else {
             return (self, Status::TraceFull);
         };
         let layer = LayerExpansion {
@@ -67,24 +63,22 @@ impl SearchState {
             quality_bound: solver.quality_bound,
             stop: solver.query.stop(),
         };
-        let status = layer.run(&sources, &self.trace, base, &mut self.frontier, stats);
+        let status = layer.run(&sources, &self.trace, &mut self.frontier, stats);
         (self, status)
     }
 
     pub fn exhaust(mut self, schedule: Schedule<'_>, stats: &mut Statistics) -> (Self, Status) {
-        let mut lines = 0;
-        while self.waiting(lines) {
+        while self.waiting() {
             if schedule.solver.query.stop().is_set() {
                 return (self, Status::Interrupted);
             }
-            let (next, status) = self.step(lines, schedule, stats);
+            let (next, status) = self.step(schedule, stats);
             self = next;
             match status {
                 Status::Complete => {}
                 status => return (self, status),
             }
             schedule.solver.query.report(stats.expanded_labels);
-            lines += 1;
         }
         (self, Status::Complete)
     }

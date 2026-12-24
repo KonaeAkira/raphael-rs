@@ -10,16 +10,16 @@ use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
     contour::PooledQualityBound,
     graph::NodeId,
-    layer::{HasEffects, Layer},
+    layer::{LARGE_PENDING_LABELS, Layer, Pending, PendingLabel},
     shared_action::SharedAction,
-    trace::{Entry, ROOT, Trace},
+    trace::{Entry, ROOT, Recorded, Trace},
 };
 use crate::{
     SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Block, Bound, LANES};
+use bound::{Axis, Block, Bound, LANES, Prepared};
 use raphael_sim::{Action, Effects, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
@@ -27,7 +27,6 @@ use std::cmp::Reverse;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
-const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 const CHUNK: usize = 96;
 
 // `Checks::expand` keeps one bit for each action.
@@ -43,9 +42,19 @@ struct Label {
     action: ActionCombo,
 }
 
-impl HasEffects for Label {
+impl PendingLabel for Label {
     fn effects(&self) -> Effects {
         self.state.effects
+    }
+
+    fn action(&self) -> ActionCombo {
+        self.action
+    }
+
+    type Rule = ();
+
+    fn prune(labels: &mut Vec<Self>, depth: u16, (): ()) {
+        prune(labels, depth);
     }
 }
 
@@ -72,7 +81,7 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, a shorter duration wins first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &mut Vec<Label>, depth: u8) {
+fn prune(labels: &mut Vec<Label>, depth: u16) {
     labels.par_sort_unstable_by_key(|x| {
         (
             x.key(),
@@ -93,7 +102,7 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
             group = used;
             best[..=usize::from(depth)].fill(0);
         }
-        let t = usize::from(x.duration - 2 * u16::from(depth));
+        let t = usize::from(x.duration - 2 * depth);
         let q = 1 + u32::from(x.state.quality);
         // `best` holds only `quality`, which is enough to cover a label without
         // `unreliable_quality`. For the others, look for one label that covers both.
@@ -116,10 +125,9 @@ fn prune(labels: &mut Vec<Label>, depth: u8) {
 
 /// Prune the labels and split them into parts of at most `PART`. A part can hold several
 /// small groups, so that a small layer is still expanded in one step.
-fn into_parts(mut layer: Layer<Label>, depth: u8) -> Vec<Vec<Label>> {
-    layer.prune(|labels| prune(labels, depth));
+fn into_parts(layer: Layer<Label>) -> Vec<Vec<Label>> {
     let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.into_groups() {
+    for labels in layer.prune(()).into_groups() {
         match parts.last_mut() {
             Some(part) if part.len() + labels.len() <= PART => part.extend(labels),
             _ => parts.extend(labels.chunks(PART).map(<[Label]>::to_vec)),
@@ -128,30 +136,24 @@ fn into_parts(mut layer: Layer<Label>, depth: u8) -> Vec<Vec<Label>> {
     parts
 }
 
-fn compact_pending(layers: &mut [Layer<Label>; 4], depth: u8, horizon: u8) -> usize {
-    // A later batch cannot revive a dominated label. Each occupied slot
-    // contains a single future depth, even across wraparound.
-    for next in depth + 1..=(depth + 3).min(horizon - 1) {
-        layers[usize::from(next) % 4].prune(|labels| prune(labels, next));
-    }
-    layers.iter().map(Layer::count).sum()
-}
-
 // Worker threads borrow the prepared bounds, never the Query or its callback.
 struct Checks<'a> {
     settings: &'a CheckedSettings,
-    bound: &'a Bound,
+    bound: Prepared<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &[Label], start: u32, remaining: u8) -> Vec<Label> {
+    fn expand(&self, labels: &Recorded<'_, Label>, remaining: u8) -> Vec<Label> {
         let mut out = Vec::new();
         let mut actions = Vec::new();
         let mut blocks = Vec::new();
-        let mut parent = start;
-        for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
+        let mut parent = labels.first();
+        for run in labels
+            .labels()
+            .chunk_by(|a, b| a.state.effects == b.state.effects)
+        {
             let effects = run[0].state.effects;
             actions.clear();
             actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
@@ -276,20 +278,22 @@ impl<'a> HorizonSolver<'a> {
     // Schedule only after enough work to justify the extra
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
-    fn durability_bound(
-        &self,
+    fn durability_bound<'b>(
+        query: &Query<'_>,
+        bound: Prepared<'_>,
+        durability: &'b OnceCell<Option<durability::Table>>,
         incoming: usize,
         stats: &mut Statistics,
-    ) -> Option<&durability::Table> {
-        if self.bound.axis() != Axis::Quality
-            || stats.expanded_labels + incoming <= 4 * self.bound.layer_size()
+    ) -> Option<&'b durability::Table> {
+        if bound.axis() != Axis::Quality
+            || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
             return None;
         }
-        self.durability
+        durability
             .get_or_init(|| {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                durability::Table::build(self.query.settings(), self.query.stop(), stats)
+                durability::Table::build(query.settings(), query.stop(), stats)
             })
             .as_ref()
     }
@@ -341,30 +345,26 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             (oldest_bounds, older_bounds, recent_bounds) =
                 (older_bounds, recent_bounds, self.optional_bounds());
-            if self.bound.prepare(horizon, stop, stats).is_none() {
+            let Some(bound) = self.bound.prepare(horizon, stop, stats) else {
                 return if stop.is_set() {
                     Err(SolverException::Interrupted)
                 } else {
                     Ok(Outcome::Handoff)
                 };
-            }
-            // Combos take one to three lines. A fourth slot lets us take
-            // the input layer before generating its three possible outputs.
-            let mut layers: [Layer<Label>; 4] = Default::default();
+            };
+            let mut pending = Pending::new();
             let mut trace = Trace::new();
-            let mut compact_above = LARGE_PENDING_LABELS;
-            layers[0].push(initial);
+            pending.seed(initial);
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
-            for depth in 0..horizon {
+            for remaining in (1..=horizon).rev() {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                let layer = std::mem::take(&mut layers[usize::from(depth) % 4]);
-                let current = into_parts(layer, depth);
+                let current = into_parts(pending.advance());
                 let count = current.iter().map(Vec::len).sum::<usize>();
-                let durability = self.durability_bound(count, stats);
-                let remaining = horizon - depth;
+                let durability =
+                    Self::durability_bound(query, bound, &self.durability, count, stats);
                 // Bound transient storage even when one layer fans out widely.
                 for input in current {
                     if stop.is_set() {
@@ -372,21 +372,18 @@ impl<'a> HorizonSolver<'a> {
                     }
                     let checks = Checks {
                         settings: &settings,
-                        bound: &self.bound,
+                        bound,
                         quality_bound: query.cached_quality_bound(),
                         durability,
                     };
-                    let Some(start) = trace.record(input.iter().map(Label::entry)) else {
+                    let Some(input) = trace.record(&input, Label::entry) else {
                         return Ok(Outcome::Handoff);
                     };
                     let siblings = input
                         .par_chunks(CHUNK)
-                        .enumerate()
-                        .map(|(i, chunk)| {
-                            checks.expand(chunk, start + (i * CHUNK) as u32, remaining)
-                        })
+                        .map(|chunk| checks.expand(&chunk, remaining))
                         .collect::<Vec<_>>();
-                    stats.expanded_labels += input.len();
+                    stats.expanded_labels += input.labels().len();
                     for out in siblings {
                         stats.generated_labels += out.len();
                         for v in out {
@@ -396,23 +393,20 @@ impl<'a> HorizonSolver<'a> {
                                     best = Some(v);
                                 }
                             } else {
-                                let next = depth + v.action.steps();
-                                layers[usize::from(next) % 4].push(v);
+                                pending.push(v);
                             }
                         }
                     }
-                    if layers.iter().map(Layer::count).sum::<usize>() > compact_above {
+                    if pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(Outcome::Handoff);
                         }
                         if checks.quality_bound.is_none() {
-                            for layer in &mut layers {
-                                layer.retain(|v| quality_bound.may_reach_cap(v.state));
-                            }
+                            pending.retain(|v| quality_bound.may_reach_cap(v.state));
                         }
-                        let pending = compact_pending(&mut layers, depth, horizon);
-                        compact_above = LARGE_PENDING_LABELS.max(2 * pending);
+                        // A later batch cannot revive a dominated label.
+                        pending.prune(());
                     }
                 }
                 query.report(stats.expanded_labels);

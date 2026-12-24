@@ -42,43 +42,41 @@ fn enumerate(
 }
 
 #[test]
-fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
+fn early_compaction_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
-    let mut early: [Vec<Label>; 4] = Default::default();
-    for d in 4u8..=6 {
+    let mut pending = Pending::new();
+    // The layer of depth 3 is taken, so the next one has depth 4.
+    (0..=3).for_each(|_| drop(pending.advance()));
+    let mut late: [Vec<Label>; 3] = Default::default();
+    let actions = [
+        ActionCombo::Single(Action::BasicTouch),
+        ActionCombo::StandardTouch,
+        ActionCombo::AdvancedTouch,
+    ];
+    for ((d, action), late) in (4u16..).zip(actions).zip(&mut late) {
         let make = |cp, quality, extra| Label {
             state: SimulationState {
                 cp,
                 quality,
                 ..SimulationState::new(&s.simulator_settings)
             },
-            duration: 2 * u16::from(d) + extra,
+            duration: 2 * d + extra,
             parent: ROOT,
-            action: ActionCombo::None,
+            action,
         };
-        early[usize::from(d) % 4] = vec![
-            make(9, 4, 0),
-            make(10, 4, 0),
-            make(8, 7, d.into()),
-            make(10, 4, 0),
-        ];
+        *late = vec![make(9, 4, 0), make(10, 4, 0), make(8, 7, d), make(10, 4, 0)];
+        late.iter().for_each(|label| pending.push(*label));
     }
-    let mut late = early.clone();
-    let mut layers = early.map(|labels| {
-        let mut layer = Layer::default();
-        labels.into_iter().for_each(|label| layer.push(label));
-        layer
-    });
-    compact_pending(&mut layers, 3, 7);
-    let mut early = layers.map(|layer| layer.into_groups().concat());
-    for d in 4u8..=6 {
-        let i = usize::from(d) % 4;
-        assert_eq!(early[i].len(), 2);
+    pending.prune(());
+    for (d, mut late) in (4u16..).zip(late) {
+        let early = pending.advance();
+        assert_eq!((early.depth(), early.count()), (d, 2));
+        let mut early = early.prune(()).into_groups().concat();
         // A new prefix dominates both an earlier survivor and its discards.
-        let mut x = late[i][0];
+        let mut x = late[0];
         x.state.cp = 11;
         x.state.quality = 5;
-        for batch in [&mut early[i], &mut late[i]] {
+        for batch in [&mut early, &mut late] {
             batch.push(x);
             prune(batch, d);
         }
@@ -87,8 +85,8 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
                 .map(|v| (v.key(), v.state.cp, v.state.quality, v.duration))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(keys(&early[i]), keys(&late[i]));
-        assert_eq!(early[i].len(), 2);
+        assert_eq!(keys(&early), keys(&late));
+        assert_eq!(early.len(), 2);
     }
 }
 
@@ -175,7 +173,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             .collect();
         labels.extend_from_within(..79);
         let all = labels.clone();
-        prune(&mut labels, depth);
+        prune(&mut labels, depth.into());
         for x in all {
             assert!(labels.iter().any(|y| x.key() == y.key() && y.covers(&x)));
         }
@@ -195,7 +193,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     // The first count fits in one part. The second needs several.
     for count in [1000, 4 * PART as u32] {
-        let mut layer = Layer::default();
+        let mut layer = Layer::new(10);
         let mut whole = Vec::new();
         for i in 0..count {
             let mut state = SimulationState::new(&sim);
@@ -214,7 +212,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         }
         assert_eq!(layer.count(), whole.len());
         prune(&mut whole, 10);
-        let parts = into_parts(layer, 10);
+        let parts = into_parts(layer);
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {
@@ -253,11 +251,11 @@ fn expansion_matches_the_simulator() {
         let query = Query::new(settings, &stop, &|_| {}).unwrap();
         let mut stats = Statistics::default();
         let mut bound = Bound::build(&query, axis, &mut stats).unwrap();
-        bound.prepare(20, &stop, &mut stats).unwrap();
+        let bound = bound.prepare(20, &stop, &mut stats).unwrap();
         let settings = query.settings();
         let checks = Checks {
             settings: &settings,
-            bound: &bound,
+            bound,
             quality_bound: None,
             durability: None,
         };
@@ -308,7 +306,9 @@ fn expansion_matches_the_simulator() {
                     }
                 }
             }
-            let result: Vec<_> = (checks.expand(&labels, 0, remaining).iter())
+            let mut trace = Trace::new();
+            let recorded = trace.record(&labels, Label::entry).unwrap();
+            let result: Vec<_> = (checks.expand(&recorded, remaining).iter())
                 .map(|v| (v.state, v.duration, v.parent, v.action))
                 .collect();
             assert_eq!(result, expected, "{axis:?}, {remaining} steps left");

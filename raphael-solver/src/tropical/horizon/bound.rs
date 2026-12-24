@@ -912,15 +912,31 @@ impl Bound {
         horizon: u8,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Option<()> {
+    ) -> Option<Prepared<'_>> {
         // The first transition spends at least one line. No live successor
         // can ask for the whole horizon.
         self.prices
-            .extend_to(usize::from(horizon - 1), stop, stats, |_| true)
+            .extend_to(usize::from(horizon - 1), stop, stats, |_| true)?;
+        Some(Prepared(self))
+    }
+}
+
+/// A bound that `Bound::prepare` has extended. States can be checked only with this type,
+/// because the check reads past the end of tables that are too short.
+#[derive(Clone, Copy)]
+pub(super) struct Prepared<'a>(&'a Bound);
+
+impl Prepared<'_> {
+    pub(super) fn layer_size(self) -> usize {
+        self.0.layer_size()
     }
 
-    pub(super) fn locate(&self, effects: Effects) -> Option<NodeId> {
-        self.prices.g.find(Node {
+    pub(super) fn axis(self) -> Axis {
+        self.0.axis()
+    }
+
+    pub(super) fn locate(self, effects: Effects) -> Option<NodeId> {
+        self.0.prices.g.find(Node {
             effects,
             after_poor: false,
         })
@@ -928,7 +944,7 @@ impl Bound {
 
     #[inline]
     pub(super) fn may_finish_at_cap(
-        &self,
+        self,
         node: Option<NodeId>,
         state: SimulationState,
         k: u8,
@@ -940,7 +956,8 @@ impl Bound {
         }
         let (normal, poor) = WorstCase::split(state);
         [Some(normal), poor].into_iter().flatten().all(|case| {
-            self.prices
+            self.0
+                .prices
                 .g
                 .find(case.node(state.effects))
                 .is_none_or(|node| self.may_reach(node, state, case.earned(), k))
@@ -950,7 +967,7 @@ impl Bound {
     /// Clear bit `action` in `kept` for each state that the action ends, or that cannot finish
     /// after it. This checks only the newest table, which rejects most states.
     pub(super) fn reject(
-        &self,
+        self,
         run: &mut [Block],
         shared: &SharedAction<NodeId>,
         remaining: u8,
@@ -958,11 +975,11 @@ impl Bound {
     ) {
         let k = usize::from(remaining.saturating_sub(shared.steps));
         let (Some(NodeId(id)), Some(change), Some(table), 1..) =
-            (shared.place, &shared.change, self.prices.tables.last(), k)
+            (shared.place, &shared.change, self.0.prices.tables.last(), k)
         else {
             return;
         };
-        let g = &self.prices.g;
+        let g = &self.0.prices.g;
         let (grid, price) = (g.relaxation, table.price);
         let row = &table.values[k * table.stride + id * grid.rows..][..grid.rows];
         let empty = Node {
@@ -972,9 +989,9 @@ impl Bound {
         .state(0, 0);
         let credit = price.credit(empty, k).0;
         let max_cp = i32::from(g.settings.max_cp());
-        let progress_left = self.progress as i32 - i32::from(change.progress);
+        let progress_left = self.0.progress as i32 - i32::from(change.progress);
         let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
-        let quality_needed = i32::from(self.quality) - i32::from(change.quality);
+        let quality_needed = i32::from(self.0.quality) - i32::from(change.quality);
         let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
         let max_durability_after = i32::from(change.max_durability_after);
         for block in run {
@@ -1007,21 +1024,22 @@ impl Bound {
     }
 
     #[inline(always)]
-    fn may_reach(&self, NodeId(id): NodeId, state: SimulationState, earned: u32, k: u8) -> bool {
+    fn may_reach(self, NodeId(id): NodeId, state: SimulationState, earned: u32, k: u8) -> bool {
         let k = usize::from(k);
         if k > usize::from(MAX_HORIZON) {
             return true;
         }
-        let g = &self.prices.g;
-        let p = (self.progress - usize::from(state.progress))
+        let g = &self.0.prices.g;
+        let p = (self.0.progress - usize::from(state.progress))
             .saturating_sub(usize::from(g.muscle_memory(state.effects)));
         let (demand, reward) = g.relaxation.project(
             p as i32,
-            u32::from(self.quality).saturating_sub(earned) as i32,
+            u32::from(self.0.quality).saturating_sub(earned) as i32,
         );
         let pos = id * g.relaxation.rows + demand as usize;
         let target = reward * UNIT;
-        self.prices
+        self.0
+            .prices
             .tables
             .iter()
             .rev()
