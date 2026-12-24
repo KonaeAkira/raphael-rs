@@ -8,15 +8,17 @@ use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
+use crate::tropical::bound_table::FrozenBound;
 use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
-use crate::tropical::shared_action::SharedAction;
-use crate::tropical::state_block::{StateBlock, durability_units};
+use crate::tropical::number::{Number, durability_units};
+use crate::tropical::state_block::{StateBlock, StatesAfter};
 use crate::tropical::{CheckedSettings, Statistics};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
 use std::num::NonZeroUsize;
 use strip::Strip;
+use wide::i32x8;
 
 const W: usize = 8;
 
@@ -152,12 +154,10 @@ impl Budget {
     fn phase(self, effects: Effects) -> i32 {
         policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.grid.cp_step * self.den)
     }
-    // Integer division is not vectorized. The numerators are below 2^53 here and below
-    // 2^24 in `layer`, so both functions are exact.
     #[inline(always)]
-    fn demand(self, p: i32) -> i32 {
+    fn demand<N: Number>(self, p: N) -> N {
         let column = self.base * self.grid.progress_scale;
-        (f64::from(p.max(0) * 1000 + column - 1) / f64::from(column)) as i32
+        (p.at_least(0) * 1000 + (column - 1)).quotient(column)
     }
 
     /// The part of `state` that depends on the effects.
@@ -175,12 +175,11 @@ impl Budget {
     }
 
     #[inline(always)]
-    fn layer(self, cp: i32, durability: i32, account: Account) -> i32 {
-        let extra = (cp + account.heart_cp) * self.extra;
-        let extra = (extra as f32 / self.refund as f32) as i32;
+    fn layer<N: Number>(self, cp: N, durability: N, account: Account) -> N {
+        let extra = ((cp + account.heart_cp) * self.extra).quotient(self.refund);
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
-        (scaled as f32 / (self.grid.cp_step * self.den) as f32) as i32
+        scaled.quotient(self.grid.cp_step * self.den)
     }
 
     #[inline(always)]
@@ -1414,6 +1413,57 @@ pub(super) struct Place {
     offset: i32,
 }
 
+/// What the table needs besides the states after an action.
+pub(in crate::tropical) struct Frozen<'a> {
+    bound: &'a Bound,
+    place: Place,
+    account: Account,
+    /// The progress that a state without progress needs besides the bonus of Muscle Memory.
+    progress_needed: i32,
+}
+
+impl Bound {
+    /// Return `None` if the table has no row for `effects`.
+    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
+        let g = &self.graph;
+        let place = self.locate(Node {
+            effects,
+            after_poor: false,
+        })?;
+        Some(Frozen {
+            bound: self,
+            place,
+            account: self.table.schedule.budget.account(effects, place.phase),
+            progress_needed: i32::from(g.settings.max_progress())
+                - i32::from(g.muscle_memory(effects)),
+        })
+    }
+}
+
+impl FrozenBound for Frozen<'_> {
+    /// The unit is one point of quality. This is -1 if a state cannot finish.
+    #[inline(always)]
+    fn upper(&self, states: StatesAfter) -> i32x8 {
+        let budget = self.bound.table.schedule.budget;
+        let t = budget.layer(states.cp.at_least(0), states.durability, self.account)
+            + self.place.offset;
+        let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
+        let (t, demand) = (t.to_array(), demand.to_array());
+        let mut upper = [-1; StateBlock::LEN];
+        for (i, earned) in states.quality.to_array().into_iter().enumerate() {
+            let cell = Lookup {
+                row: self.place.row,
+                demand: demand[i] as usize,
+                earned: earned as u32,
+            };
+            if let Some(value) = self.bound.lookup(t[i] as usize, cell) {
+                upper[i] = value as i32;
+            }
+        }
+        i32x8::new(upper)
+    }
+}
+
 impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
@@ -1498,7 +1548,7 @@ impl Bound {
         }
     }
 
-    pub(super) fn locate(&self, node: Node) -> Option<Place> {
+    fn locate(&self, node: Node) -> Option<Place> {
         let NodeId(i) = self.graph.find(node)?;
         let Vertex { row, phase, offset } = self.table.schedule.vertices[i];
         Some(Place {
@@ -1531,57 +1581,6 @@ impl Bound {
             return Some(u32::from(schedule.target));
         }
         self.table.read(t, cell)
-    }
-
-    /// Clear the bit of the action in `kept` for each state that cannot pay for the action, or
-    /// that the action does not finish and leaves with an upper bound below `min_upper`. Write
-    /// the upper bounds of the kept states that it does not finish to `uppers`.
-    pub(super) fn reject(
-        &self,
-        run: &mut [StateBlock],
-        shared: &SharedAction<Place>,
-        min_upper: u16,
-        uppers: &mut [[u16; StateBlock::LEN]],
-    ) {
-        let (Some(place), Some(change)) = (shared.place(), shared.change()) else {
-            return;
-        };
-        let g = &self.graph;
-        let budget = self.table.schedule.budget;
-        let account = budget.account(change.effects, place.phase);
-        let max_cp = i32::from(g.settings.max_cp());
-        let max_durability_after = i32::from(change.max_durability_after);
-        let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
-        let progress_left = i32::from(g.settings.max_progress()) - i32::from(change.progress);
-        let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
-        for (block, uppers) in run.iter_mut().zip(uppers) {
-            let mut t = [0; StateBlock::LEN];
-            let mut demand = [0; StateBlock::LEN];
-            for i in 0..StateBlock::LEN {
-                let cp = (block.cp[i] + cp_change).clamp(0, max_cp);
-                let durability =
-                    (block.durability[i] + durability_change).clamp(0, max_durability_after);
-                t[i] = budget.layer(cp, durability, account) + place.offset;
-                demand[i] = budget.demand(progress_needed - block.progress[i]);
-            }
-            let mut upper = [-1; StateBlock::LEN];
-            for i in 0..StateBlock::LEN {
-                let cell = Lookup {
-                    row: place.row,
-                    demand: demand[i] as usize,
-                    earned: (block.quality[i] + i32::from(change.quality)) as u32,
-                };
-                if let Some(bound) = self.lookup(t[i] as usize, cell) {
-                    upper[i] = bound as i32;
-                }
-            }
-            *uppers = upper.map(|upper| upper.clamp(0, i32::from(u16::MAX)) as u16);
-            for (i, upper) in upper.into_iter().enumerate() {
-                let kept = (block.cp[i] + cp_change >= 0)
-                    & ((block.progress[i] >= progress_left) | (upper >= i32::from(min_upper)));
-                block.kept[i] &= !(u64::from(!kept) << shared.index());
-            }
-        }
     }
 
     #[cfg(test)]

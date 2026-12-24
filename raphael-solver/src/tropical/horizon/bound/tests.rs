@@ -2,6 +2,7 @@ use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{horizon::Label, tests::settings};
+use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
@@ -606,7 +607,7 @@ fn projection_matches_integer_division() {
 
 // `Bound::build` only gives Heart and Soul a price for large crafts.
 #[test]
-fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
+fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
     let mut rng = StdRng::seed_from_u64(0);
     let mut s = settings(&[]);
     s.simulator_settings.allowed_actions = ActionMask::all();
@@ -659,23 +660,23 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
                     action: None,
                 });
                 let actions: Vec<_> =
-                    SharedAction::all(&checked, state.effects, run.len(), |e| layer.locate(e))
-                        .collect();
+                    SharedAction::all(&checked, state.effects, run.len(), layer).collect();
                 for shared in &actions {
-                    if shared.place().is_none() {
+                    if shared.frozen().is_none() {
                         continue;
                     }
                     let after = layer.after(shared.steps()).unwrap();
                     let mut blocks = Vec::new();
                     StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
-                    layer.reject(&mut blocks, shared);
-                    for (label, kept) in run.iter().zip(blocks[0].kept) {
+                    let change = shared.change().unwrap();
+                    let states = blocks[0].after(change, sim.max_cp.into());
+                    let upper = shared.frozen().unwrap().upper(states);
+                    for (label, upper) in run.iter().zip(upper.to_array()) {
                         if let Ok(child) = use_action_combo(&s, label.state, shared.action())
                             && !child.is_final(&sim)
                         {
                             let expected = after.may_finish_at_cap(child.into());
-                            let kept = kept >> shared.index() & 1 == 1;
-                            assert_eq!(kept, expected, "{axis:?} {:?}", shared.action());
+                            assert_eq!(upper >= 0, expected, "{axis:?} {:?}", shared.action());
                             live += usize::from(expected);
                             total += 1;
                         }

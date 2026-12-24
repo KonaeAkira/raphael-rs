@@ -233,7 +233,9 @@ impl LayerExpansion<'_> {
             if self.stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let batches = self.expansion.block(self.quality_bound, self.mode, &block);
+            let batches = self
+                .expansion
+                .block(self.quality_bound, self.mode, &block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
             let live = frontier.collect(self.expansion, trace, &batches, stats)?;
             if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {

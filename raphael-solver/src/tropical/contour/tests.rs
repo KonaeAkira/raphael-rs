@@ -317,7 +317,7 @@ fn expansion_matches_the_simulator() {
         }
         let mut trace = Trace::new();
         let recorded = trace.record(&labels, Label::entry).unwrap();
-        let result = expansion.block(quality_bound, SearchMode::Proposal, &recorded);
+        let result = (expansion.block(quality_bound, SearchMode::Proposal, &recorded)).unwrap();
         let result: Vec<_> = (result.concat().iter())
             .map(|v| (v.state(), v.parent, v.action.unwrap(), v.upper))
             .collect();

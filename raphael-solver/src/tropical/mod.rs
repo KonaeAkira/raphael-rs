@@ -1,11 +1,13 @@
 //! Try full quality at successive fixed lengths, then resolve any remaining
 //! query with Contour's all-length search.
 mod algebra;
+mod bound_table;
 mod contour;
 mod graph;
 mod horizon;
 mod label_list;
 mod layer;
+mod number;
 mod query;
 mod shared_action;
 mod state_block;

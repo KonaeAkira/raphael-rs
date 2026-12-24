@@ -9,12 +9,12 @@ mod length_table;
 
 use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+    bound_table::{self, Finished, Rule},
     contour::PooledQualityBound,
     graph::{BoundError, NodeId},
     label_list::append,
     layer::{Layer, Pending, PendingLabel},
     shared_action::SharedAction,
-    state_block::StateBlock,
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -22,8 +22,8 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, LayerBound};
-use raphael_sim::{Action, Effects, SimulationState};
+use bound::{Axis, Bound, Frozen, LayerBound};
+use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -49,8 +49,8 @@ struct Label {
 }
 
 impl PendingLabel for Label {
-    fn effects(&self) -> Effects {
-        self.state.effects
+    fn state(&self) -> SimulationState {
+        self.state
     }
 
     fn action(&self) -> Option<ActionCombo> {
@@ -157,34 +157,24 @@ struct Checks<'a> {
 }
 
 impl Checks<'_> {
-    fn expand(&self, labels: &Recorded<'_, Label>) -> Vec<Label> {
-        let mut out = Vec::new();
-        let mut actions = Vec::new();
-        let mut blocks = Vec::new();
-        let mut parent = labels.first();
-        for run in labels
-            .labels()
-            .chunk_by(|a, b| a.state.effects == b.state.effects)
-        {
-            let effects = run[0].state.effects;
-            actions.clear();
-            actions.extend(SharedAction::all(self.settings, effects, run.len(), |e| {
-                self.bound.locate(e)
-            }));
-            StateBlock::fill(&mut blocks, run, |v| v.state, &actions);
-            for shared in &actions {
-                self.bound.reject(&mut blocks, shared);
-            }
-            for (v, kept) in run.iter().zip(StateBlock::kept_actions(&blocks)) {
-                out.extend(kept.filter_map(|i| self.child(v, parent, &actions[i])));
-                parent += 1;
-            }
-        }
-        out
+    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
+        // An unfinished child cannot finish if its bound is negative. A finished child is too
+        // short.
+        let rule = Rule {
+            min_upper: 0,
+            finished: Finished::Drop,
+        };
+        bound_table::expand(
+            self.settings,
+            labels,
+            self.bound,
+            rule,
+            |v, parent, shared, _| self.child(v, parent, shared),
+        )
     }
 
     #[inline]
-    fn child(&self, v: &Label, parent: u32, shared: &SharedAction<NodeId>) -> Option<Label> {
+    fn child(&self, v: &Label, parent: u32, shared: &SharedAction<Frozen<'_>>) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let bound = self.bound.after(shared.steps())?;
         let child = shared.apply(self.settings, v.state)?;
@@ -398,7 +388,7 @@ impl<'a> HorizonSolver<'a> {
                     let siblings = input
                         .par_chunks(CHUNK)
                         .map(|chunk| checks.expand(&chunk))
-                        .collect::<Vec<_>>();
+                        .collect::<Result<Vec<_>, _>>()?;
                     stats.expanded_labels += input.labels().len();
                     for out in siblings {
                         stats.generated_labels += out.len();

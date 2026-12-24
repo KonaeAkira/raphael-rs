@@ -13,12 +13,15 @@ use super::{
 use crate::AtomicFlag;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
+    bound_table::{BoundTable, FrozenBound},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
-    shared_action::{Located, SharedAction},
-    state_block::{StateBlock, durability_units},
+    number::{Number, durability_units},
+    shared_action::Child,
+    state_block::StatesAfter,
 };
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive, slice::from_ref};
+use wide::i32x8;
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
@@ -78,7 +81,7 @@ impl Grid {
             specialist: sim.is_action_allowed::<HeartAndSoul>()
                 || sim.is_action_allowed::<QuickInnovation>(),
         };
-        let (demand, _) = grid.project(sim.max_progress.into(), sim.max_quality.into());
+        let (demand, _) = grid.project(i32::from(sim.max_progress), sim.max_quality.into());
         grid.rows = (demand as usize + 1).next_multiple_of(W);
         grid
     }
@@ -87,15 +90,13 @@ impl Grid {
     // of rounded gains covers the rounded sum. The other coordinate is
     // an integer reward, with prices applied only after this projection.
     #[inline(always)]
-    fn project(self, progress: i32, quality: i32) -> (i32, i32) {
+    fn project<N: Number>(self, progress: N, quality: N) -> (N, N) {
         let (amount, reward) = match self.axis {
             Axis::Progress => (progress, quality),
             Axis::Quality => (quality, progress),
         };
-        // Integer division is not vectorized. The numerator is below 2^24, so this is exact.
         let base = self.base as i32;
-        let demand = (amount * 20 + base - 1) as f32 / base as f32;
-        (demand as i32, reward)
+        ((amount * 20 + (base - 1)).quotient(base), reward)
     }
 }
 
@@ -931,71 +932,60 @@ impl<'a> LayerBound<'a> {
             steps_left: self.remaining.checked_sub(steps.get())?,
         })
     }
+}
 
-    pub(super) fn locate(self, effects: Effects) -> Option<NodeId> {
-        self.bound.prices.g.find(Node {
-            effects,
-            after_poor: false,
-        })
-    }
+/// What the newest price table needs besides the states after an action.
+pub(super) struct Frozen<'a> {
+    bound: &'a Bound,
+    node: NodeId,
+    price: Prices,
+    credit: i32,
+    /// The progress that a state without progress needs besides the bonus of Muscle Memory.
+    progress_needed: i32,
+    row: &'a [MaxPlus<i32>],
+}
 
-    /// Clear the bit of the action in `kept` for each state that the action ends, or that cannot
-    /// finish after it. This checks only the newest table, which rejects most states.
-    pub(super) fn reject(self, run: &mut [StateBlock], shared: &SharedAction<NodeId>) {
-        let (Some(child), Some(change), Some(table)) = (
-            self.after(shared.steps()),
-            shared.change(),
-            self.bound.prices.tables.last(),
-        ) else {
-            return;
-        };
-        let (Some(node), k @ 1..) = (change.place, usize::from(child.steps_left)) else {
-            return;
+/// This checks only the newest table, which rejects most states.
+impl<'a> BoundTable for LayerBound<'a> {
+    type Frozen = Frozen<'a>;
+
+    fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Frozen<'a>> {
+        let k @ 1.. = usize::from(self.after(steps)?.steps_left) else {
+            return None;
         };
         let g = &self.bound.prices.g;
-        let (grid, price) = (g.relaxation, table.price);
-        let row = table.values.row(k, node);
-        let empty = Node {
-            effects: change.effects,
+        let table = self.bound.prices.tables.last()?;
+        let place = Node {
+            effects,
             after_poor: false,
-        }
-        .state(0, 0);
-        let credit = table.credit(empty, k).0;
-        let max_cp = i32::from(g.settings.max_cp());
-        let progress_left = self.bound.progress as i32 - i32::from(change.progress);
-        let progress_needed = progress_left - i32::from(g.muscle_memory(change.effects));
-        let quality_needed = i32::from(self.bound.quality) - i32::from(change.quality);
-        let (cp_change, durability_change) = (i32::from(change.cp), i32::from(change.durability));
-        let max_durability_after = i32::from(change.max_durability_after);
-        for block in run {
-            // `||` or `&&` in these loops would stop the compiler from vectorizing them.
-            let mut demand = [0; StateBlock::LEN];
-            let mut surplus = [0; StateBlock::LEN];
-            let mut slack = [0; StateBlock::LEN];
-            for i in 0..StateBlock::LEN {
-                let cp = block.cp[i] + cp_change;
-                slack[i] = cp.min(progress_left - 1 - block.progress[i]);
-                let durability =
-                    (block.durability[i] + durability_change).clamp(0, max_durability_after);
-                let progress = (progress_needed - block.progress[i]).max(0);
-                let quality = (quality_needed - block.quality[i]).max(0);
-                let reward;
-                (demand[i], reward) = grid.project(progress, quality);
-                surplus[i] =
-                    credit + cp.min(max_cp) * price.cp + durability_units(durability) * price.dur
-                        - reward * UNIT;
-            }
-            // This is a loop because the compiler does not always inline `array::map` here.
-            let mut cells = [0; StateBlock::LEN];
-            for (cell, demand) in cells.iter_mut().zip(demand) {
-                *cell = row[demand as usize].0;
-            }
-            for i in 0..StateBlock::LEN {
-                // The sum is negative for an unreachable cell, which holds about `NEG`.
-                let rejected = slack[i].min(cells[i] + surplus[i]) < 0;
-                block.kept[i] &= !(u64::from(rejected) << shared.index());
-            }
-        }
+        };
+        let node = g.find(place)?;
+        Some(Frozen {
+            bound: self.bound,
+            node,
+            price: table.price,
+            credit: table.credit(place.state(0, 0), k).0,
+            progress_needed: self.bound.progress as i32 - i32::from(g.muscle_memory(effects)),
+            row: table.values.row(k, node),
+        })
+    }
+}
+
+impl FrozenBound for Frozen<'_> {
+    /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
+    #[inline(always)]
+    fn upper(&self, states: StatesAfter) -> i32x8 {
+        let quality = i32x8::splat(self.bound.quality.into());
+        let (demand, reward) = self.bound.prices.g.relaxation.project(
+            (i32x8::splat(self.progress_needed) - states.progress).at_least(0),
+            (quality - states.quality).at_least(0),
+        );
+        let cells = demand.to_array().map(|demand| self.row[demand as usize].0);
+        // The sum is negative for an unreachable cell, which holds about `NEG`.
+        i32x8::new(cells) - reward * UNIT
+            + states.cp * self.price.cp
+            + durability_units(states.durability) * self.price.dur
+            + self.credit
     }
 }
 
@@ -1011,11 +1001,11 @@ impl ChildBound<'_> {
         self.steps_left == 0
     }
 
-    /// If `child` has a place, `LayerBound::reject` has already checked the newest table.
+    /// If `child` has frozen values, `bound_table::expand` has already checked the newest table.
     #[inline]
-    pub(super) fn may_finish_at_cap(self, child: Located<NodeId>) -> bool {
+    pub(super) fn may_finish_at_cap(self, child: Child<'_, Frozen<'_>>) -> bool {
         let state = child.state();
-        if let Some(node) = child.place() {
+        if let Some(&Frozen { node, .. }) = child.frozen() {
             debug_assert_eq!(state.unreliable_quality, 0);
             let earned = u32::from(state.quality);
             let Some((newest, older)) = self.bound.prices.tables.split_last() else {

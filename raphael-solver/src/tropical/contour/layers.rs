@@ -247,6 +247,7 @@ fn groups_give_the_same_sources_as_one_sort() {
 #[test]
 fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
     use super::LabelFields;
+    use crate::tropical::layer::PendingLabel;
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};

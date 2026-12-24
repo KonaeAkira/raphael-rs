@@ -309,7 +309,7 @@ fn expansion_matches_the_simulator() {
                 }
                 let mut trace = Trace::new();
                 let recorded = trace.record(&labels, Label::entry).unwrap();
-                let result: Vec<_> = (checks.expand(&recorded).iter())
+                let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.duration, v.parent, v.action.unwrap()))
                     .collect();
                 assert_eq!(result, expected, "{axis:?}, {remaining} steps left");

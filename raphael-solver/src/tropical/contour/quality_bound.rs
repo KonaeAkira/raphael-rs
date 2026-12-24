@@ -1,11 +1,12 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     CheckedSettings, Effects, Query, SimulationState, Statistics,
-    bound::{self, Place},
+    bound::{self, Frozen},
 };
 use crate::SolverException;
-use crate::tropical::{graph::Node, shared_action::SharedAction, state_block::StateBlock};
+use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
+use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
@@ -98,25 +99,6 @@ impl PooledQualityBound {
         }
     }
 
-    pub(super) fn locate(&self, effects: Effects) -> Option<Place> {
-        self.table.as_ref()?.locate(Node {
-            effects,
-            after_poor: false,
-        })
-    }
-
-    pub(super) fn reject(
-        &self,
-        run: &mut [StateBlock],
-        shared: &SharedAction<Place>,
-        min_upper: u16,
-        uppers: &mut [[u16; StateBlock::LEN]],
-    ) {
-        if let Some(bound) = &self.table {
-            bound.reject(run, shared, min_upper, uppers);
-        }
-    }
-
     pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
         !self.ceiling().below_cap()
     }
@@ -124,5 +106,13 @@ impl PooledQualityBound {
     #[inline]
     pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
         self.upper(state) >= Some(u32::from(self.ceiling.target))
+    }
+}
+
+impl<'a> BoundTable for &'a PooledQualityBound {
+    type Frozen = Frozen<'a>;
+
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
+        self.table.as_ref()?.freeze(effects)
     }
 }

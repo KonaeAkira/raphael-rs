@@ -1,4 +1,4 @@
-use super::CheckedSettings;
+use super::{CheckedSettings, bound_table::BoundTable};
 use std::num::NonZeroU8;
 
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
@@ -9,7 +9,6 @@ const MIN_SHARED_RUN: usize = 6;
 const PLENTY: u16 = 10_000;
 
 pub(super) struct SharedAction<P> {
-    index: usize,
     action: ActionCombo,
     steps: NonZeroU8,
     duration: u16,
@@ -22,41 +21,39 @@ pub(super) struct StateChange<P> {
     pub progress: u16,
     pub quality: u16,
     pub effects: Effects,
-    /// The place of `effects` in the table of a bound.
-    pub place: Option<P>,
+    /// What the table of a bound needs besides the states.
+    pub frozen: Option<P>,
     min_durability_before: u16,
     pub max_durability_after: u16,
 }
 
-/// A state and, if it is known, the place of its effects in the table of a bound.
-#[derive(Clone, Copy)]
-pub(super) struct Located<P> {
+/// A state after an action and, if they are known, the frozen values of the action.
+pub(super) struct Child<'a, P> {
     state: SimulationState,
-    place: Option<P>,
+    frozen: Option<&'a P>,
 }
 
-impl<P: Copy> Located<P> {
+impl<'a, P> Child<'a, P> {
     pub fn state(&self) -> SimulationState {
         self.state
     }
 
-    pub fn place(&self) -> Option<P> {
-        self.place
+    pub fn frozen(&self) -> Option<&'a P> {
+        self.frozen
     }
 }
 
-impl<P> From<SimulationState> for Located<P> {
+impl<P> From<SimulationState> for Child<'_, P> {
     fn from(state: SimulationState) -> Self {
-        Self { state, place: None }
+        Self {
+            state,
+            frozen: None,
+        }
     }
 }
 
-impl<P: Copy> SharedAction<P> {
+impl<P> SharedAction<P> {
     /// Position in the iterator that `all` returns.
-    pub fn index(&self) -> usize {
-        self.index
-    }
-
     pub fn action(&self) -> ActionCombo {
         self.action
     }
@@ -73,39 +70,41 @@ impl<P: Copy> SharedAction<P> {
         self.change.as_ref()
     }
 
-    pub fn place(&self) -> Option<P> {
-        self.change()?.place
+    pub fn frozen(&self) -> Option<&P> {
+        self.change()?.frozen.as_ref()
     }
 
     pub fn all(
         settings: &CheckedSettings,
         effects: Effects,
         run: usize,
-        locate: impl Fn(Effects) -> Option<P>,
+        table: impl BoundTable<Frozen = P>,
     ) -> impl Iterator<Item = Self> {
         let has_unreliable_quality = settings.simulator_settings.adversarial;
         let share = run >= MIN_SHARED_RUN && !has_unreliable_quality;
-        let changes = FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
+        FULL_SEARCH_ACTIONS.into_iter().filter_map(move |action| {
+            let steps = NonZeroU8::new(action.steps())?;
             let change = if share {
-                StateChange::find(settings, effects, action, &locate).ok()?
+                let freeze = |effects| table.freeze(effects, steps);
+                StateChange::find(settings, effects, action, freeze).ok()?
             } else {
                 None
             };
-            Some((action, NonZeroU8::new(action.steps())?, change))
-        });
-        changes
-            .enumerate()
-            .map(|(index, (action, steps, change))| Self {
-                index,
+            Some(Self {
                 action,
                 steps,
                 duration: u16::from(action.duration()),
                 change,
             })
+        })
     }
 
     #[inline]
-    pub fn apply(&self, settings: &CheckedSettings, state: SimulationState) -> Option<Located<P>> {
+    pub fn apply(
+        &self,
+        settings: &CheckedSettings,
+        state: SimulationState,
+    ) -> Option<Child<'_, P>> {
         let sim = &settings.simulator_settings;
         if let Some(change) = &self.change {
             let cp = state.cp.checked_add_signed(change.cp)?;
@@ -121,15 +120,15 @@ impl<P: Copy> SharedAction<P> {
                     effects: change.effects,
                 };
                 debug_assert_eq!(use_action_combo(settings, state, self.action), Ok(result));
-                return Some(Located {
+                return Some(Child {
                     state: result,
-                    place: change.place,
+                    frozen: change.frozen.as_ref(),
                 });
             }
         }
         use_action_combo(settings, state, self.action)
             .ok()
-            .map(Located::from)
+            .map(Child::from)
     }
 }
 
@@ -138,7 +137,7 @@ impl<P> StateChange<P> {
         settings: &CheckedSettings,
         effects: Effects,
         action: ActionCombo,
-        locate: impl Fn(Effects) -> Option<P>,
+        freeze: impl Fn(Effects) -> Option<P>,
     ) -> Result<Option<Self>, ActionError> {
         let max_durability = settings.simulator_settings.max_durability;
         let mut roomy = **settings;
@@ -180,7 +179,7 @@ impl<P> StateChange<P> {
             progress: after.progress,
             quality: after.quality,
             effects: after.effects,
-            place: locate(after.effects),
+            frozen: freeze(after.effects),
             min_durability_before: durability_cost + 1,
             max_durability_after: after_full.durability,
         }))
@@ -191,8 +190,28 @@ impl<P> StateChange<P> {
 mod tests {
     use super::*;
     use crate::SolverSettings;
+    use crate::tropical::{bound_table::FrozenBound, state_block::StatesAfter};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{ActionMask, Settings, StellarSteadyHand};
+    use std::convert::Infallible;
+    use wide::i32x8;
+
+    #[derive(Clone, Copy)]
+    struct NoTable;
+
+    impl BoundTable for NoTable {
+        type Frozen = Infallible;
+
+        fn freeze(self, _: Effects, _: NonZeroU8) -> Option<Infallible> {
+            None
+        }
+    }
+
+    impl FrozenBound for Infallible {
+        fn upper(&self, _: StatesAfter) -> i32x8 {
+            match *self {}
+        }
+    }
 
     fn random_settings(rng: &mut StdRng) -> CheckedSettings {
         let mut sim = Settings {
@@ -247,7 +266,7 @@ mod tests {
             let mut effects = Effects::initial(sim);
             for _ in 0..20 {
                 let actions: Vec<_> =
-                    SharedAction::all(&settings, effects, MIN_SHARED_RUN, Some).collect();
+                    SharedAction::all(&settings, effects, MIN_SHARED_RUN, NoTable).collect();
                 let mut states: Vec<_> = (0..10)
                     .map(|_| random_state(&mut rng, &settings, effects))
                     .collect();

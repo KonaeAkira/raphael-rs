@@ -75,8 +75,15 @@ const _: () = assert!(size_of::<Label>() >= 24);
 const _: () = assert!(size_of::<Entry>() >= 1);
 
 impl PendingLabel for Label {
-    fn effects(&self) -> Effects {
-        self.effects
+    fn state(&self) -> SimulationState {
+        SimulationState {
+            cp: self.cp,
+            durability: self.durability,
+            progress: self.progress,
+            quality: self.quality,
+            unreliable_quality: self.unreliable_quality,
+            effects: self.effects,
+        }
     }
 
     fn action(&self) -> Option<ActionCombo> {
@@ -125,17 +132,6 @@ impl From<LabelFields> for Label {
 impl Label {
     fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
-    }
-
-    fn state(&self) -> SimulationState {
-        SimulationState {
-            cp: self.cp,
-            durability: self.durability,
-            progress: self.progress,
-            quality: self.quality,
-            unreliable_quality: self.unreliable_quality,
-            effects: self.effects,
-        }
     }
 
     // The final quality of any suffix is min(quality + b, best_quality + a), where

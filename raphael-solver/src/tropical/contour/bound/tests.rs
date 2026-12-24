@@ -553,7 +553,7 @@ fn budget_and_demand_match_integer_division() {
                     let column = u32::from(sim.base_progress) * progress_scale as u32;
                     for progress in 0..=u16::MAX {
                         let expected = (u32::from(progress) * 1000).div_ceil(column);
-                        assert_eq!(budget.demand(progress.into()), expected as i32);
+                        assert_eq!(budget.demand(i32::from(progress)), expected as i32);
                     }
                 }
             }

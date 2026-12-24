@@ -2,10 +2,10 @@
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
 use std::collections::TryReserveError;
 
-use raphael_sim::Effects;
+use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 
-use super::label_list::LabelList;
+use super::label_list::{LabelList, append};
 use crate::actions::ActionCombo;
 
 const GROUPS: usize = 16;
@@ -21,8 +21,13 @@ const SMALL_LAYER: usize = 1 << 15;
 /// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 
-pub(super) trait PendingLabel {
-    fn effects(&self) -> Effects;
+pub(super) trait PendingLabel: Copy {
+    fn state(&self) -> SimulationState;
+
+    fn effects(&self) -> Effects {
+        self.state().effects
+    }
+
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
@@ -111,7 +116,9 @@ impl<L: PendingLabel + Send> Layer<L> {
                 L::prune(pruned, depth, rule);
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group.
-                pruned.shrink_to_fit();
+                let mut kept = Vec::new();
+                append(&mut kept, pruned)?;
+                *pruned = kept;
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();
