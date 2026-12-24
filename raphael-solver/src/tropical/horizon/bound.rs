@@ -1,5 +1,6 @@
 //! The relaxation keeps exact macro length and the last progress action.
 //! CP, spent durability and the opportunity cost of a repair get separate prices.
+//! So does each use of Heart and Soul, which the relaxation allows repeatedly.
 //!
 //! Any legal suffix maps to a walk covering both credited deficits.
 //! Taking the minimum across all tested prices tightens the bound.
@@ -52,11 +53,14 @@ struct Grid {
     base: usize,
     mm: usize,
     specialist: bool,
+    /// Whether states record that Heart and Soul was used. If not, a price
+    /// charges each use.
+    exact_heart: bool,
     stellar: bool,
 }
 
 impl Grid {
-    fn new(sim: &Settings, axis: Axis) -> Self {
+    fn new(sim: &Settings, axis: Axis, exact_heart: bool) -> Self {
         let base = match axis {
             Axis::Progress => sim.base_progress,
             Axis::Quality => sim.base_quality,
@@ -64,6 +68,7 @@ impl Grid {
         Self {
             axis,
             base: 3 * usize::from(base),
+            exact_heart,
             mm: usize::from(crate::utils::maximum_muscle_memory_utilization(sim)) + 1,
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
@@ -83,7 +88,9 @@ impl Grid {
     }
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
-            e.set_heart_and_soul_available(true);
+            if !self.exact_heart {
+                e.set_heart_and_soul_available(true);
+            }
             e.set_quick_innovation_available(true);
         }
         // The remaining count gates only activation. Renewing a charge
@@ -113,21 +120,24 @@ struct Edge {
     synthesis: bool,
     cp: i32,
     dur: i32,
+    /// Uses of Heart and Soul.
+    heart: i32,
     reward: i32,
 }
 
-// Powers are signed balances of CP, five-point durability units and ticks.
-type Term = Monomial<3>;
+// Powers are signed balances of CP, five-point durability units, ticks and
+// uses of Heart and Soul.
+type Term = Monomial<4>;
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
 
 impl Edge {
     fn term(&self) -> Term {
-        Term::new(self.reward, [-self.cp, -self.dur, 0])
+        Term::new(self.reward, [-self.cp, -self.dur, 0, -self.heart])
     }
 }
 
-fn optional_perfection() -> Binomial<3> {
+fn optional_perfection() -> Binomial<4> {
     Term::ONE + D.powi(4) / T
 }
 
@@ -136,7 +146,8 @@ fn budget(state: SimulationState, k: usize) -> Term {
     // restore durability on that last action.
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
     let cap = i32::from(state.durability / 5) + 1 + ticks as i32;
-    Term::new(0, [i32::from(state.cp), cap, 0])
+    let heart = i32::from(state.effects.heart_and_soul_available());
+    Term::new(0, [i32::from(state.cp), cap, 0, heart])
 }
 
 struct Graph {
@@ -147,8 +158,13 @@ struct Graph {
     grid: Grid,
 }
 impl Graph {
-    fn compile(settings: CheckedSettings, axis: Axis, stop: &AtomicFlag) -> Option<Self> {
-        let grid = Grid::new(&settings.simulator_settings, axis);
+    fn compile(
+        settings: CheckedSettings,
+        axis: Axis,
+        exact_heart: bool,
+        stop: &AtomicFlag,
+    ) -> Option<Self> {
+        let grid = Grid::new(&settings.simulator_settings, axis, exact_heart);
         let (demand, _) =
             grid.project(usize::from(settings.max_progress()), settings.max_quality());
         let rows = (demand + 1).next_multiple_of(W);
@@ -215,6 +231,10 @@ impl Graph {
                     synthesis: after.progress > 0,
                     cp: i32::from(CP) - i32::from(after.cp),
                     dur: i32::from((DUR - after.durability) / 5),
+                    heart: i32::from(
+                        effects.heart_and_soul_available()
+                            && !after.effects.heart_and_soul_available(),
+                    ),
                     reward,
                 };
                 row.push(e);
@@ -231,9 +251,29 @@ impl Graph {
                 }
             }
             row.sort_unstable_by_key(|e| {
-                (e.child, e.steps, e.gain, e.cp, e.dur, e.reward, e.synthesis)
+                (
+                    e.child,
+                    e.steps,
+                    e.gain,
+                    e.cp,
+                    e.dur,
+                    e.heart,
+                    e.reward,
+                    e.synthesis,
+                )
             });
-            row.dedup_by_key(|e| (e.child, e.steps, e.gain, e.cp, e.dur, e.reward, e.synthesis));
+            row.dedup_by_key(|e| {
+                (
+                    e.child,
+                    e.steps,
+                    e.gain,
+                    e.cp,
+                    e.dur,
+                    e.heart,
+                    e.reward,
+                    e.synthesis,
+                )
+            });
             edges.push(row);
         }
         Some(Self {
@@ -255,10 +295,11 @@ struct Prices {
     cp: i32,
     dur: i32,
     tick: i32,
+    heart: i32,
 }
 impl Prices {
-    fn coordinates(self) -> [i32; 3] {
-        [self.cp, self.dur, self.tick]
+    fn coordinates(self) -> [i32; 4] {
+        [self.cp, self.dur, self.tick, self.heart]
     }
 
     fn value(self, term: Term) -> MaxPlus<i32> {
@@ -283,12 +324,12 @@ impl Prices {
     }
 }
 // Each witness gives an affine lower bound on the convex relaxed reward.
-// Optimize the accumulated cuts exactly in three dimensions. The fourth
+// Optimize the accumulated cuts exactly in four dimensions. The fifth
 // coordinate, the objective value, is recovered by choosing an active cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord)]
 struct Cut {
     q: i64,
-    g: [i64; 3],
+    g: [i64; 4],
 }
 impl From<Term> for Cut {
     fn from(term: Term) -> Self {
@@ -305,18 +346,24 @@ impl Cut {
             g: std::array::from_fn(|i| self.g[i] - b.g[i]),
         }
     }
-    fn eval(self, x: [i64; 3], den: i64) -> i64 {
+    fn eval(self, x: [i64; 4], den: i64) -> i64 {
         self.q * den + dot(self.g, x)
     }
 }
-fn dot(a: [i64; 3], b: [i64; 3]) -> i64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+fn dot(a: [i64; 4], b: [i64; 4]) -> i64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 }
-fn cross(a: [i64; 3], b: [i64; 3]) -> [i64; 3] {
+// The vector orthogonal to three others: dot(cross(a, b, c), d) = det(a, b, c, d).
+fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
+    let minor = |i: usize, j: usize, k: usize| {
+        a[i] * (b[j] * c[k] - b[k] * c[j]) - a[j] * (b[i] * c[k] - b[k] * c[i])
+            + a[k] * (b[i] * c[j] - b[j] * c[i])
+    };
     [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
+        -minor(1, 2, 3),
+        minor(0, 2, 3),
+        -minor(0, 1, 3),
+        minor(0, 1, 2),
     ]
 }
 
@@ -325,82 +372,101 @@ struct PriceDomain {
     inequalities: Vec<Cut>,
 }
 impl PriceDomain {
-    fn new(sim: &Settings) -> Self {
-        let mut p = vec![[-1, 0, 0], [0, -1, 0], [0, 0, -1]];
+    fn new(sim: &Settings, exact_heart: bool) -> Self {
+        let mut p = vec![[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, -1]];
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
         let units = i64::from(sim.max_durability / 5).saturating_sub(1).max(0);
         if sim.is_action_allowed::<MasterMend>() {
-            p.push([-i64::from(MasterMend::CP_COST), units.min(6), -1]);
+            p.push([-i64::from(MasterMend::CP_COST), units.min(6), -1, 0]);
         }
         if sim.is_action_allowed::<Manipulation>() {
-            p.push([-i64::from(Manipulation::CP_COST), 8, -1]);
+            p.push([-i64::from(Manipulation::CP_COST), 8, -1, 0]);
         }
         if sim.is_action_allowed::<ImmaculateMend>() {
-            p.push([-i64::from(ImmaculateMend::CP_COST), units, -1]);
+            p.push([-i64::from(ImmaculateMend::CP_COST), units, -1, 0]);
+        }
+        if exact_heart {
+            p.push([0, 0, 0, 1]);
         }
         Self {
             inequalities: p.into_iter().map(|g| Cut { q: 0, g }).collect(),
         }
     }
 
-    fn prices(&self, x: [i64; 3], den: i64) -> Option<Prices> {
+    fn prices(&self, x: [i64; 4], den: i64) -> Option<Prices> {
         let round = |v: i64| i32::try_from((v * i64::from(UNIT) + den / 2) / den).ok();
         let cp = round(x[0])?;
         let dur = round(x[1])?;
         let mut tick = round(x[2])?;
-        if cp > 100_000 || dur > 1_000_000 {
+        let heart = round(x[3])?;
+        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 {
             return None;
         }
-        for h in self.inequalities.iter().skip(3) {
-            tick = tick.max(i32::try_from(dot(h.g, [i64::from(cp), i64::from(dur), 0])).ok()?);
+        for h in self.inequalities.iter().skip(4) {
+            tick = tick.max(i32::try_from(dot(h.g, [i64::from(cp), i64::from(dur), 0, 0])).ok()?);
         }
         if tick > 9_000_000 {
             return None;
         }
-        Some(Prices { cp, dur, tick })
+        Some(Prices {
+            cp,
+            dur,
+            tick,
+            heart,
+        })
     }
 
     // Minimize max(0, max(cuts)). Inside the cell of one active cut this
-    // objective is affine. Three independent planes define a vertex.
+    // objective is affine. Four independent planes define a vertex.
     fn lower(&self, cuts: &[Cut]) -> (i64, i64, Option<Prices>) {
         let mut best = (i64::MAX, 1, None);
         let mut faces = self.inequalities.clone();
         for &c in cuts {
             faces.truncate(self.inequalities.len());
             faces.extend(cuts.iter().filter(|&&b| c != b).map(|&b| b.minus(c)));
-            for i in 2..faces.len() {
+            for i in 3..faces.len() {
                 let u = faces[i];
-                for j in 1..i {
+                for j in 2..i {
                     let v = faces[j];
-                    let uv = cross(u.g, v.g);
-                    for &w in &faces[..j] {
-                        let d = dot(uv, w.g);
-                        if d == 0 {
+                    for k in 1..j {
+                        let w = faces[k];
+                        let uvw = cross(u.g, v.g, w.g);
+                        if uvw == [0; 4] {
                             continue;
                         }
-                        let vw = cross(v.g, w.g);
-                        let wu = cross(w.g, u.g);
-                        let x = std::array::from_fn(|t| {
-                            -(vw[t] * u.q + wu[t] * v.q + uv[t] * w.q) * d.signum()
-                        });
-                        let den = d.abs();
-                        if x.iter().any(|&p| p < 0) {
-                            continue;
-                        }
-                        let y = c.eval(x, den);
-                        if y < 0
-                            || i128::from(y) * i128::from(best.1)
-                                >= i128::from(best.0) * i128::from(den)
-                        {
-                            continue;
-                        }
-                        if faces.iter().any(|l| l.eval(x, den) > 0) {
-                            continue;
-                        }
-                        best = (y, den, self.prices(x, den));
-                        if y == 0 {
-                            return best;
+                        for &z in &faces[..k] {
+                            // Solve g·x = -q on the four planes by Cramer's rule.
+                            let d = dot(uvw, z.g);
+                            if d == 0 {
+                                continue;
+                            }
+                            let vwz = cross(v.g, w.g, z.g);
+                            let uwz = cross(u.g, w.g, z.g);
+                            let uvz = cross(u.g, v.g, z.g);
+                            let x = std::array::from_fn(|t| {
+                                (vwz[t] * u.q - uwz[t] * v.q + uvz[t] * w.q - uvw[t] * z.q)
+                                    * d.signum()
+                            });
+                            let den = d.abs();
+                            if x.iter().any(|&p| p < 0) {
+                                continue;
+                            }
+                            debug_assert!([u, v, w, z].iter().all(|f| f.eval(x, den) == 0));
+                            let y = c.eval(x, den);
+                            if y < 0
+                                || i128::from(y) * i128::from(best.1)
+                                    >= i128::from(best.0) * i128::from(den)
+                            {
+                                continue;
+                            }
+                            if faces.iter().any(|l| l.eval(x, den) > 0) {
+                                continue;
+                            }
+                            best = (y, den, self.prices(x, den));
+                            if y == 0 {
+                                return best;
+                            }
                         }
                     }
                 }
@@ -718,11 +784,24 @@ impl Bound {
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let progress = usize::from(sim.max_progress);
-        let g = Graph::compile(settings, axis, stop)?;
+        // The best three prices are where up to four cuts meet, and each table
+        // supplies one cut. Without room for four, merge the states that differ
+        // only in Heart and Soul and charge a price for its use instead.
+        let exact = Graph::compile(settings, axis, true, stop).and_then(|g| {
+            let plan = PricePlan::for_graph(&g)?;
+            (plan.price_limit(usize::from(DEFAULT_HORIZON)) >= 4).then_some((g, plan))
+        });
+        let (g, plan) = match exact {
+            Some(exact) => exact,
+            None => {
+                let g = Graph::compile(settings, axis, false, stop)?;
+                let plan = PricePlan::for_graph(&g)?;
+                (g, plan)
+            }
+        };
         let (p, reward) = g.grid.project(progress, sim.max_quality);
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let plan = PricePlan::for_graph(&g)?;
-        let domain = PriceDomain::new(sim);
+        let domain = PriceDomain::new(sim, g.grid.exact_heart);
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
         let target = reward * UNIT;
