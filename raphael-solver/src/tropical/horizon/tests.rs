@@ -251,70 +251,71 @@ fn expansion_matches_the_simulator() {
         let query = Query::new(settings, &stop, &|_| {}).unwrap();
         let mut stats = Statistics::default();
         let mut bound = Bound::build(&query, axis, &mut stats).unwrap();
-        let layers: Vec<_> = bound.prepare(20, &stop, &mut stats).unwrap().collect();
+        let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
         let settings = query.settings();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
-        for _ in 0..200 {
-            let mut labels = Vec::new();
-            for _ in 0..3 {
-                let mut state = SimulationState::new(&sim);
-                for _ in 0..rng.random_range(0..12) {
-                    let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
-                    if let Ok(child) = use_action_combo(&settings, state, action)
-                        && !child.is_final(&sim)
-                    {
-                        state = child;
+        for remaining in (1..=11).rev() {
+            let bound = layers.next_layer(0).unwrap();
+            for _ in 0..20 {
+                let mut labels = Vec::new();
+                for _ in 0..3 {
+                    let mut state = SimulationState::new(&sim);
+                    for _ in 0..rng.random_range(0..12) {
+                        let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                        if let Ok(child) = use_action_combo(&settings, state, action)
+                            && !child.is_final(&sim)
+                        {
+                            state = child;
+                        }
+                    }
+                    labels.extend((0..rng.random_range(1..=CHUNK / 3)).map(|_| Label {
+                        state: SimulationState {
+                            cp: rng.random_range(0..=sim.max_cp),
+                            durability: rng.random_range(1..=sim.max_durability),
+                            progress: rng.random_range(0..max_progress),
+                            quality: rng.random_range(0..=max_quality * 5 / 4),
+                            ..state
+                        },
+                        duration: 0,
+                        parent: 0,
+                        action: None,
+                    }));
+                }
+                let checks = Checks {
+                    settings: &settings,
+                    bound,
+                    quality_bound: None,
+                    durability: None,
+                };
+                let mut expected = Vec::new();
+                for (i, label) in labels.iter().enumerate() {
+                    for action in FULL_SEARCH_ACTIONS {
+                        let Some(after) = bound.after(action.steps().try_into().unwrap()) else {
+                            continue;
+                        };
+                        let Ok(state) = use_action_combo(&settings, label.state, action) else {
+                            continue;
+                        };
+                        let keep = if after.is_end() {
+                            state.progress >= max_progress && state.quality >= max_quality
+                        } else {
+                            !state.is_final(&sim) && after.may_finish_at_cap(state.into())
+                        };
+                        if keep {
+                            finished += usize::from(after.is_end());
+                            expected.push((state, u16::from(action.duration()), i as u32, action));
+                        }
                     }
                 }
-                labels.extend((0..rng.random_range(1..=CHUNK / 3)).map(|_| Label {
-                    state: SimulationState {
-                        cp: rng.random_range(0..=sim.max_cp),
-                        durability: rng.random_range(1..=sim.max_durability),
-                        progress: rng.random_range(0..max_progress),
-                        quality: rng.random_range(0..=max_quality * 5 / 4),
-                        ..state
-                    },
-                    duration: 0,
-                    parent: 0,
-                    action: None,
-                }));
+                let mut trace = Trace::new();
+                let recorded = trace.record(&labels, Label::entry).unwrap();
+                let result: Vec<_> = (checks.expand(&recorded).iter())
+                    .map(|v| (v.state, v.duration, v.parent, v.action.unwrap()))
+                    .collect();
+                assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
+                kept += result.len();
+                possible += labels.len() * FULL_SEARCH_ACTIONS.len();
             }
-            let remaining = rng.random_range(1..12);
-            let bound = layers[layers.len() - remaining];
-            let checks = Checks {
-                settings: &settings,
-                bound,
-                quality_bound: None,
-                durability: None,
-            };
-            let mut expected = Vec::new();
-            for (i, label) in labels.iter().enumerate() {
-                for action in FULL_SEARCH_ACTIONS {
-                    let Some(after) = bound.after(action.steps().try_into().unwrap()) else {
-                        continue;
-                    };
-                    let Ok(state) = use_action_combo(&settings, label.state, action) else {
-                        continue;
-                    };
-                    let keep = if after.is_end() {
-                        state.progress >= max_progress && state.quality >= max_quality
-                    } else {
-                        !state.is_final(&sim) && after.may_finish_at_cap(state.into())
-                    };
-                    if keep {
-                        finished += usize::from(after.is_end());
-                        expected.push((state, u16::from(action.duration()), i as u32, action));
-                    }
-                }
-            }
-            let mut trace = Trace::new();
-            let recorded = trace.record(&labels, Label::entry).unwrap();
-            let result: Vec<_> = (checks.expand(&recorded).iter())
-                .map(|v| (v.state, v.duration, v.parent, v.action.unwrap()))
-                .collect();
-            assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
-            kept += result.len();
-            possible += labels.len() * FULL_SEARCH_ACTIONS.len();
         }
         assert!(finished > 50, "{finished} finished");
         assert!(

@@ -68,7 +68,7 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
     let mut prices = PriceTables {
         plan: PricePlan::new(203).unwrap(),
         tables: (0..6)
-            .map(|cp| PriceTable::new(&g, 30, 31, price(cp), &mut stats).unwrap())
+            .map(|cp| PriceTable::new(&g, 30, price(cp), &mut stats).unwrap())
             .collect(),
         g,
     };
@@ -77,27 +77,94 @@ fn drop_the_oldest_price_only_when_a_length_needs_its_memory() {
         prices.extend_to(end, &stop, &mut stats, |_| true).unwrap();
         assert!(prices.tables.iter().map(|t| t.price.cp).eq(oldest..6));
         for table in &prices.tables {
-            assert_eq!(table.values.len(), (end + 1) * prices.g.size());
+            assert_eq!(table.values.count(), end + 1);
         }
     }
 }
 
+// `next_layer` must keep every length that the layer reads, and `prepare` must fill the others
+// again.
 #[test]
-fn block_growth_respects_each_price_allowance() {
-    for layers in [31, 46] {
-        for end in 0..layers {
-            let reserve = PriceTable::reservation_layers(end, layers);
-            assert!((end + 1..=layers).contains(&reserve));
+fn freed_lengths_do_not_change_the_bound() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let stop = AtomicFlag::new();
+    for (axis, adversarial) in [
+        (Axis::Progress, false),
+        (Axis::Quality, false),
+        (Axis::Quality, true),
+    ] {
+        let mut s = settings(&[]);
+        s.simulator_settings.allowed_actions = ActionMask::all();
+        s.simulator_settings.max_progress = 1000;
+        s.simulator_settings.max_quality = 1000;
+        s.simulator_settings.adversarial = adversarial;
+        let sim = s.simulator_settings;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let mut freed = Bound::build(&query, axis, &mut stats).unwrap();
+        let mut full = Bound::build(&query, axis, &mut stats).unwrap();
+        let (mut live, mut total) = (0, 0);
+        for horizon in 14..=16 {
+            let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
+            let mut layers = freed.prepare(horizon, &stop, &mut stats).unwrap();
+            let mut left = usize::from(horizon);
+            let prices = &layers.bound.prices;
+            for (table, expected) in prices.tables.iter().zip(&expected.bound.prices.tables) {
+                for (k, id) in
+                    (0..left).flat_map(|k| (0..prices.g.edges.len()).map(move |id| (k, id)))
+                {
+                    let node = NodeId(id);
+                    assert_eq!(table.values.row(k, node), expected.values.row(k, node));
+                }
+            }
+            while let Some(expected) = expected.next_layer(0) {
+                let layer = layers.next_layer(usize::MAX).unwrap();
+                for table in &layer.bound.prices.tables {
+                    assert_eq!(table.values.count(), left);
+                }
+                left -= 1;
+                for _ in 0..100 {
+                    let state = SimulationState {
+                        cp: rng.random_range(0..=sim.max_cp),
+                        durability: rng.random_range(1..=sim.max_durability),
+                        progress: rng.random_range(0..sim.max_progress),
+                        quality: rng.random_range(0..sim.max_quality),
+                        ..SimulationState::new(&sim)
+                    };
+                    let steps = rng.random_range(1..=3).try_into().unwrap();
+                    let (Some(child), Some(expected)) = (layer.after(steps), expected.after(steps))
+                    else {
+                        continue;
+                    };
+                    let keep = |bound: ChildBound<'_>| {
+                        let tables = &bound.bound.prices.tables;
+                        let node = bound
+                            .bound
+                            .prices
+                            .g
+                            .find(WorstCase::split(state).0.node(state.effects));
+                        bound.may_reach(tables, node.unwrap(), state, state.quality.into())
+                    };
+                    assert_eq!(keep(child), keep(expected));
+                    live += usize::from(keep(child));
+                    total += 1;
+                }
+            }
+            assert!(layers.next_layer(usize::MAX).is_none());
         }
-        assert_eq!(PriceTable::reservation_layers(layers, layers), layers + 1);
+        assert!(live > total / 20 && live < total, "{live} of {total}");
     }
-    // All the tables together stay within the plan at every length.
+}
+
+#[test]
+fn tables_of_every_length_fit_in_the_plan() {
     for layers in 31..=800 {
         let plan = PricePlan::new(layers).unwrap();
         for end in 0..=usize::from(plan.extended_horizon(plan.price_limit(30))) {
-            let most = plan.layers_per_price(end);
-            let reserve = PriceTable::reservation_layers(end, most);
-            assert!(plan.price_limit(end) * reserve <= layers, "{layers} {end}");
+            assert!(
+                plan.price_limit(end) * (end + 1) <= layers,
+                "{layers} {end}"
+            );
         }
     }
 }
@@ -110,25 +177,25 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
         tick: 9_000_000,
         ..Prices::default()
     };
-    let mut table = PriceTable::new(&g, 30, 31, price, &mut stats).unwrap();
+    let mut table = PriceTable::new(&g, 30, price, &mut stats).unwrap();
     let stop = AtomicFlag::new();
-    table.extend(&g, 37, 38, &stop, &mut stats).unwrap();
+    table.extend(&g, 37, &stop, &mut stats).unwrap();
     assert_eq!(
-        table.extend(&g, 38, 39, &stop, &mut stats),
+        table.extend(&g, 38, &stop, &mut stats),
         Err(BoundError::Unavailable)
     );
-    assert_eq!(table.values.len(), 38 * g.size());
+    assert_eq!(table.values.count(), 38);
 }
 
 fn scalar_check(table: &PriceTable, g: &Graph) {
-    for index in 0..table.values.len() {
-        let k = index / g.size();
-        let id = (index % g.size()) / g.relaxation.rows;
+    let size = table.values.size();
+    for index in 0..table.values.count() * size {
+        let k = index / size;
+        let id = (index % size) / g.relaxation.rows;
         let p = index % g.relaxation.rows;
         let mut best = if k == 0 && p == 0 { 0 } else { NEG };
         if k > 1 {
-            let MaxPlus(v) =
-                table.values[(k - 1) * g.size() + g.tick[id].0 * g.relaxation.rows + p];
+            let MaxPlus(v) = table.values.row(k - 1, g.tick[id])[p];
             if v > NEG / 2 {
                 best = v + table.price.tick;
             }
@@ -137,9 +204,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
             if k < e.steps || (k == e.steps && !e.synthesis) {
                 return NEG;
             }
-            let MaxPlus(v) = table.values[(k - e.steps) * g.size()
-                + e.child.0 * g.relaxation.rows
-                + p.saturating_sub(e.gain)];
+            let MaxPlus(v) = table.values.row(k - e.steps, e.child)[p.saturating_sub(e.gain)];
             if v < NEG / 2 {
                 return NEG;
             }
@@ -151,7 +216,7 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
         for [normal, poor] in &g.edges[id].either {
             best = best.max(value(normal).min(value(poor)));
         }
-        let MaxPlus(v) = table.values[index];
+        let MaxPlus(v) = table.values.row(k, NodeId(id))[p];
         assert_eq!(best, if v < NEG / 2 { NEG } else { v }, "{k} {id} {p}");
     }
 }
@@ -181,7 +246,7 @@ fn perfection_prices_both_witnesses_in_order_even_at_a_tie() {
         assert_eq!(best.0, UNIT * 100 - 36 - 18 + tick.max(12));
         assert_eq!(best, price.value(path) * price.perfection(state.effects));
 
-        let table = PriceTable::new(&g, 2, 3, price, &mut Statistics::default()).unwrap();
+        let table = PriceTable::new(&g, 2, price, &mut Statistics::default()).unwrap();
         // Two remaining steps allow only one more Manipulation tick.
         let budget = i32::from(state.cp) + 3 * (i32::from(state.durability / 5) + 2);
         for (available, active, bonus) in [
@@ -230,20 +295,26 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
         let mut stats = Statistics::default();
-        let mut delayed = PriceTable::new(&g, 6, 7, x, &mut stats).unwrap();
+        let mut delayed = PriceTable::new(&g, 6, x, &mut stats).unwrap();
         for k in [1, 1, 4, 2, 6] {
-            let used = (delayed.values.len() / g.size()).max(k + 1);
+            let used = delayed.values.count().max(k + 1);
             delayed
-                .extend(&g, k, 7, &AtomicFlag::new(), &mut stats)
+                .extend(&g, k, &AtomicFlag::new(), &mut stats)
                 .unwrap();
-            assert_eq!(delayed.values, table.values[..used * g.size()]);
-            assert_eq!(stats.bound_values, used * g.size());
+            assert_eq!(delayed.values.count(), used);
+            for (k, id) in (0..used).flat_map(|k| (0..g.edges.len()).map(move |id| (k, id))) {
+                assert_eq!(
+                    delayed.values.row(k, NodeId(id)),
+                    table.values.row(k, NodeId(id))
+                );
+            }
+            assert_eq!(stats.bound_values, used * table.values.size());
             assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {
             for p in 0..g.relaxation.rows {
                 let cut = table.witness(&g, root, k, p);
-                assert_eq!(cut.is_some(), table.upper(root, k, p) != NEG);
+                assert_eq!(cut.is_some(), table.upper(root, k, NodeId(0), p) != NEG);
             }
         }
     }
@@ -304,7 +375,7 @@ fn exact_states_allow_one_heart_and_soul() {
             .unwrap()
     };
     let (unused, used) = (find(start), find(after));
-    let reward = |NodeId(id), k: usize| table.values[k * g.size() + id * g.relaxation.rows].0;
+    let reward = |NodeId(id), k: usize| table.values.row(k, NodeId(id))[0].0;
     assert_eq!(reward(used, 5), 0);
     assert!(reward(unused, 3) > 0);
     // Resources are free here, and five steps have room for a second use.
@@ -351,10 +422,9 @@ impl Check<'_> {
                 let NodeId(id) = self.g.find(case.node(state.effects)).unwrap();
                 let missing = u32::from(q).saturating_sub(case.earned()) as u16;
                 let (columns, reward) = self.g.relaxation.project(demand as i32, missing.into());
-                let pos = id * self.g.relaxation.rows + columns as usize;
                 for table in self.tables {
                     assert!(
-                        table.upper(state, k, pos) >= reward * UNIT,
+                        table.upper(state, k, NodeId(id), columns as usize) >= reward * UNIT,
                         "{k} {state:?} {quality} {case:?} {:?}",
                         table.price
                     );
@@ -559,54 +629,56 @@ fn reject_agrees_with_the_table_when_heart_and_soul_has_a_price() {
             quality: sim.max_quality,
             candidate_lengths: 1..=9,
         };
-        let layers = bound
-            .prepare(12, &AtomicFlag::new(), &mut Statistics::default())
-            .unwrap()
-            .collect::<Vec<_>>();
+        let stop = AtomicFlag::new();
+        let mut stats = Statistics::default();
+        let mut layers = bound.prepare(12, &stop, &mut stats).unwrap();
         let (mut live, mut total) = (0, 0);
-        for _ in 0..200 {
-            let mut state = SimulationState::new(&sim);
-            for _ in 0..rng.random_range(0..12) {
-                let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
-                if let Ok(child) = use_action_combo(&s, state, action)
-                    && !child.is_final(&sim)
-                {
-                    state = child;
-                }
-            }
-            let run = [(); StateBlock::LEN].map(|()| Label {
-                state: SimulationState {
-                    cp: rng.random_range(0..=sim.max_cp),
-                    durability: rng.random_range(1..=sim.max_durability),
-                    progress: rng.random_range(0..sim.max_progress),
-                    quality: rng.random_range(0..sim.max_quality),
-                    ..state
-                },
-                duration: 0,
-                parent: 0,
-                action: None,
-            });
-            let layer = *layers[..12 - 3].choose(&mut rng).unwrap();
-            let actions: Vec<_> =
-                SharedAction::all(&checked, state.effects, run.len(), |e| layer.locate(e))
-                    .collect();
-            for shared in &actions {
-                if shared.place().is_none() {
-                    continue;
-                }
-                let after = layer.after(shared.steps()).unwrap();
-                let mut blocks = Vec::new();
-                StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
-                layer.reject(&mut blocks, shared);
-                for (label, kept) in run.iter().zip(blocks[0].kept) {
-                    if let Ok(child) = use_action_combo(&s, label.state, shared.action())
+        // The last three layers have no room for every action.
+        for _ in 0..12 - 3 {
+            let layer = layers.next_layer(0).unwrap();
+            for _ in 0..25 {
+                let mut state = SimulationState::new(&sim);
+                for _ in 0..rng.random_range(0..12) {
+                    let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+                    if let Ok(child) = use_action_combo(&s, state, action)
                         && !child.is_final(&sim)
                     {
-                        let expected = after.may_finish_at_cap(child.into());
-                        let kept = kept >> shared.index() & 1 == 1;
-                        assert_eq!(kept, expected, "{axis:?} {:?}", shared.action());
-                        live += usize::from(expected);
-                        total += 1;
+                        state = child;
+                    }
+                }
+                let run = [(); StateBlock::LEN].map(|()| Label {
+                    state: SimulationState {
+                        cp: rng.random_range(0..=sim.max_cp),
+                        durability: rng.random_range(1..=sim.max_durability),
+                        progress: rng.random_range(0..sim.max_progress),
+                        quality: rng.random_range(0..sim.max_quality),
+                        ..state
+                    },
+                    duration: 0,
+                    parent: 0,
+                    action: None,
+                });
+                let actions: Vec<_> =
+                    SharedAction::all(&checked, state.effects, run.len(), |e| layer.locate(e))
+                        .collect();
+                for shared in &actions {
+                    if shared.place().is_none() {
+                        continue;
+                    }
+                    let after = layer.after(shared.steps()).unwrap();
+                    let mut blocks = Vec::new();
+                    StateBlock::fill(&mut blocks, &run, |v| v.state, &actions);
+                    layer.reject(&mut blocks, shared);
+                    for (label, kept) in run.iter().zip(blocks[0].kept) {
+                        if let Ok(child) = use_action_combo(&s, label.state, shared.action())
+                            && !child.is_final(&sim)
+                        {
+                            let expected = after.may_finish_at_cap(child.into());
+                            let kept = kept >> shared.index() & 1 == 1;
+                            assert_eq!(kept, expected, "{axis:?} {:?}", shared.action());
+                            live += usize::from(expected);
+                            total += 1;
+                        }
                     }
                 }
             }

@@ -2,7 +2,10 @@
 //! Dropping quality removes constraints. For any nonnegative price p a
 //! legal suffix earns at most p*CP + max(sum(progress - p*CP_spent)).
 //! A clipped refund only decreases the CP available on a real path.
-use super::*;
+use super::{
+    length_table::{LengthTable, Shape},
+    *,
+};
 use crate::AtomicFlag;
 use raphael_sim::{Effects, SpecialQualityState};
 use rustc_hash::FxHashMap;
@@ -21,20 +24,21 @@ fn key(s: SimulationState) -> Key {
 #[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
 struct Edge {
     steps: usize,
-    child: usize,
+    /// `None` if the action ends the craft.
+    child: Option<NodeId>,
     gain: u16,
     cp: i32,
 }
 
 pub(super) struct Table {
     target: u16,
-    index: FxHashMap<Key, usize>,
-    values: Vec<i32x4>,
+    index: FxHashMap<Key, NodeId>,
+    values: LengthTable<i32x4>,
     price: i32x4,
 }
 
 struct Graph {
-    index: FxHashMap<Key, usize>,
+    index: FxHashMap<Key, NodeId>,
     rows: Vec<Vec<Edge>>,
 }
 impl Graph {
@@ -46,7 +50,7 @@ impl Graph {
         }
         let mut todo = vec![key(SimulationState::new(sim))];
         let mut index = FxHashMap::default();
-        index.insert(todo[0], 0);
+        index.insert(todo[0], NodeId(0));
         let mut rows = vec![];
         let mut settings = *settings;
         settings.simulator_settings.max_progress = u16::MAX;
@@ -55,7 +59,7 @@ impl Graph {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
             }
-            if todo.len() > 24_000 {
+            if todo.len() > NODE_LIMIT {
                 return Err(BoundError::Unavailable);
             }
             let (durability, effects) = todo[rows.len()];
@@ -79,12 +83,12 @@ impl Graph {
                     continue;
                 };
                 let child = if after.durability == 0 || after.progress == u16::MAX {
-                    usize::MAX
+                    None
                 } else {
-                    *index.entry(key(after)).or_insert_with(|| {
+                    Some(*index.entry(key(after)).or_insert_with(|| {
                         todo.push(key(after));
-                        todo.len() - 1
-                    })
+                        NodeId(todo.len() - 1)
+                    }))
                 };
                 edges.push(Edge {
                     steps: usize::from(via.steps()),
@@ -115,7 +119,7 @@ pub(super) fn progress_upper_bound(
     let Graph { rows, index } = Graph::compile(settings, stop)?;
     let n = rows.len();
     let mut credit = vec![0; n];
-    for ((_, effects), &id) in &index {
+    for ((_, effects), &NodeId(id)) in &index {
         credit[id] = 20 * i32::from(effects.heart_and_soul_available());
     }
     let limit = i32::from(sim.max_cp) + credit[0];
@@ -125,17 +129,13 @@ pub(super) fn progress_upper_bound(
     for (i, row) in rows.into_iter().enumerate() {
         let mut arcs = Vec::with_capacity(row.len());
         for e in row {
-            if e.gain == 0 && (e.child == i || e.child == usize::MAX) {
+            if e.gain == 0 && e.child.is_none_or(|child| child == NodeId(i)) {
                 continue;
             }
             // A refund of at most twenty CP consumes the corresponding
             // credit. Ignoring clipping can only increase available CP.
             let need = credit[i] + e.cp.max(0);
-            let cost = if e.child == usize::MAX {
-                need
-            } else {
-                e.cp + credit[i] - credit[e.child]
-            };
+            let cost = (e.child).map_or(need, |NodeId(child)| e.cp + credit[i] - credit[child]);
             if cost < 0 {
                 return Err(BoundError::Unavailable);
             }
@@ -146,7 +146,9 @@ pub(super) fn progress_upper_bound(
         arcs.sort_unstable();
         arcs.dedup();
         for &(_, cost, child, _) in &arcs {
-            if cost < W && child != usize::MAX {
+            if cost < W
+                && let Some(NodeId(child)) = child
+            {
                 parents[child].push(i);
                 degree[i] += 1;
             }
@@ -186,7 +188,7 @@ pub(super) fn progress_upper_bound(
                     break;
                 }
                 let mut v = u16x8::splat(gain);
-                if child != usize::MAX {
+                if let Some(NodeId(child)) = child {
                     let p = child * stride + W + t - cost;
                     let gains = values[p..].first_chunk::<W>();
                     v = v
@@ -223,30 +225,33 @@ impl Table {
         let base = i32::from(sim.base_progress);
         let price = i32x4::new([0, base / 32, base / 16, base / 8]);
         let n = rows.len();
-        let mut values = vec![i32x4::splat(0); (usize::from(DEFAULT_HORIZON) + 1) * n];
-        for k in 1..=usize::from(DEFAULT_HORIZON) {
+        // One vector for each node.
+        let shape = Shape { nodes: n, width: 1 };
+        let mut values = LengthTable::new(shape).ok_or(BoundError::Unavailable)?;
+        for k in 0..=usize::from(DEFAULT_HORIZON) {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
             }
-            for (i, row) in rows.iter().enumerate() {
-                // Permit stopping early. Real paths can finish on a
-                // durability-breaking synthesis but cannot continue.
-                let mut best = i32x4::splat(0);
-                for e in row {
+            // Permit stopping early. Real paths can finish on a
+            // durability-breaking synthesis but cannot continue.
+            let fill = |past: &LengthTable<_>, NodeId(i), best: &mut [i32x4]| {
+                for e in &rows[i] {
                     if e.steps > k {
                         break;
                     }
                     let mut v = i32x4::splat(i32::from(e.gain)) - price * i32x4::splat(e.cp);
-                    if e.child != usize::MAX {
-                        v += values[(k - e.steps) * n + e.child];
+                    if let Some(child) = e.child {
+                        v += past.row(k - e.steps, child)[0];
                     }
-                    best = best.max(v);
+                    best[0] = best[0].max(v);
                 }
-                values[k * n + i] = best;
-            }
+            };
+            values
+                .add(i32x4::splat(0), fill)
+                .map_err(|_| BoundError::Unavailable)?;
         }
         stats.bound_states += n;
-        stats.bound_values += 4 * values.len();
+        stats.bound_values += 4 * values.count() * values.size();
         Ok(Self {
             target: sim.max_progress,
             index,
@@ -255,20 +260,21 @@ impl Table {
         })
     }
 
-    fn upper(&self, s: SimulationState, k: u8) -> [i32; 4] {
-        if k > DEFAULT_HORIZON {
-            return [i32::MAX; 4];
+    /// One upper bound for each price, or `None` if the table does not cover the state.
+    fn upper(&self, s: SimulationState, k: u8) -> Option<[i32; 4]> {
+        let k = usize::from(k);
+        if k >= self.values.count() {
+            return None;
         }
-        let Some(&i) = self.index.get(&key(s)) else {
-            return [i32::MAX; 4];
-        };
-        let row = self.values[usize::from(k) * self.index.len() + i];
-        (row + self.price * i32x4::splat(i32::from(s.cp))).to_array()
+        let &node = self.index.get(&key(s))?;
+        let cp = i32x4::splat(i32::from(s.cp));
+        Some((self.values.row(k, node)[0] + self.price * cp).to_array())
     }
 
     pub(super) fn allows(&self, s: SimulationState, k: u8) -> bool {
         let missing = i32::from(self.target.saturating_sub(s.progress));
-        self.upper(s, k).into_iter().all(|v| v >= missing)
+        self.upper(s, k)
+            .is_none_or(|upper| upper.into_iter().all(|v| v >= missing))
     }
 }
 
@@ -291,7 +297,7 @@ mod tests {
                 best = best.max(exact(settings, child, k - via.steps(), table));
             }
         }
-        for upper in table.upper(state, k) {
+        for upper in table.upper(state, k).unwrap() {
             assert!(
                 upper >= i32::from(best - state.progress),
                 "{state:?} {k} {best} {upper}"
@@ -365,6 +371,35 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    // Without a price on CP, the bound is exact when no action depends on what the table drops.
+    #[test]
+    fn a_free_price_gives_the_exact_progress_with_enough_cp() {
+        let mut s = settings(&[
+            BasicSynthesis,
+            Veneration,
+            Groundwork,
+            WasteNot,
+            Manipulation,
+            HeartAndSoul,
+            IntensiveSynthesis,
+        ]);
+        s.simulator_settings.max_cp = 1000;
+        s.simulator_settings.max_durability = 25;
+        s.simulator_settings.max_progress = u16::MAX;
+        let checked = CheckedSettings::new(s).unwrap();
+        let stop = AtomicFlag::new();
+        let table = Table::build(checked, &stop, &mut Statistics::default()).unwrap();
+        let state = SimulationState::new(&s.simulator_settings);
+        for k in 0..=7 {
+            let achieved = exact(s, state, k, &table);
+            assert_eq!(
+                table.upper(state, k).unwrap()[0],
+                i32::from(achieved),
+                "{k}"
+            );
         }
     }
 

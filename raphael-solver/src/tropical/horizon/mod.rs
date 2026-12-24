@@ -5,6 +5,7 @@
 //! Withdrawing from a length delegates the entire query to the all-lengths proof.
 mod bound;
 mod durability;
+mod length_table;
 
 use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
@@ -30,6 +31,8 @@ use std::collections::TryReserveError;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
+/// A bound with more nodes is not built.
+const NODE_LIMIT: usize = 24_000;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
@@ -362,7 +365,7 @@ impl<'a> HorizonSolver<'a> {
             let before = stats.expanded_labels;
             let bounds = self.optional_bounds();
             let prepared = BoundError::optional(self.bound.prepare(horizon, stop, stats))?;
-            let Some(layers) = prepared else {
+            let Some(mut layers) = prepared else {
                 return Ok(HorizonResult::Handoff);
             };
             let mut pending = Pending::new();
@@ -370,12 +373,14 @@ impl<'a> HorizonSolver<'a> {
             pending.push(initial)?;
             stats.generated_labels += 1;
             let mut best: Option<Label> = None;
-            for bound in layers {
+            let mut written_bytes = 0;
+            while let Some(bound) = layers.next_layer(written_bytes) {
                 if stop.is_set() {
                     return Err(SolverException::Interrupted);
                 }
                 let current = into_parts(pending.advance())?;
                 let count = current.iter().map(Vec::len).sum::<usize>();
+                written_bytes += count * size_of::<Label>();
                 let durability =
                     Self::durability_bound(query, bound, &self.durability, count, stats)?;
                 // Bound transient storage even when one layer fans out widely.
