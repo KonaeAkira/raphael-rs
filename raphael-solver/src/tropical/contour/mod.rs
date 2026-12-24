@@ -9,7 +9,6 @@ mod layers;
 mod policy;
 mod progress;
 mod quality_bound;
-mod trace;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -27,7 +26,12 @@ use crate::{
 use crate::{
     SolverException,
     actions::ActionCombo,
-    tropical::{Candidate, CheckedSettings, Query, Score, Statistics, best_quality},
+    tropical::{
+        Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+        label_list::LabelList,
+        layer::{EffectsKey, HasEffects, Layer},
+        trace::{Entry, ROOT, Trace},
+    },
     utils::ScopedTimer,
 };
 use expand::SearchMode;
@@ -36,10 +40,6 @@ use layers::{LabelsByDepth, Pending};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
-use trace::Trace;
-
-/// The parent of the first label.
-const ROOT: u32 = u32::MAX;
 
 /// A search holds millions of labels. The fields of the state are stored directly, because
 /// `SimulationState` ends in padding that would make a label 40 bytes.
@@ -61,7 +61,13 @@ const _: () = assert!(size_of::<Label>() == 32);
 
 // The allocation bounds in the depth proof use these lower bounds on stride.
 const _: () = assert!(size_of::<Label>() >= 24);
-const _: () = assert!(size_of::<(u32, ActionCombo)>() >= 1);
+const _: () = assert!(size_of::<Entry>() >= 1);
+
+impl HasEffects for Label {
+    fn effects(&self) -> Effects {
+        self.effects
+    }
+}
 
 impl Label {
     fn new(
@@ -93,6 +99,10 @@ impl Label {
         }
     }
 
+    fn entry(&self) -> Entry {
+        (self.parent, self.action)
+    }
+
     fn state(&self) -> SimulationState {
         SimulationState {
             cp: self.cp,
@@ -119,8 +129,8 @@ impl Label {
                     && a.quality > b.quality
                     && best_quality(a) > best_quality(b))
     }
-    fn key(&self) -> (u64, u16) {
-        (self.effects.into_bits(), self.progress)
+    fn key(&self) -> (EffectsKey, u16) {
+        (EffectsKey::new(self.effects), self.progress)
     }
 }
 

@@ -62,7 +62,13 @@ fn early_compaction_preserves_each_pending_frontier_across_wraparound() {
         ];
     }
     let mut late = early.clone();
-    compact_pending(&mut early, 3, 7);
+    let mut layers = early.map(|labels| {
+        let mut layer = Layer::default();
+        labels.into_iter().for_each(|label| layer.push(label));
+        layer
+    });
+    compact_pending(&mut layers, 3, 7);
+    let mut early = layers.map(|layer| layer.into_groups().concat());
     for d in 4u8..=6 {
         let i = usize::from(d) % 4;
         assert_eq!(early[i].len(), 2);
@@ -179,5 +185,41 @@ fn cp_sweep_matches_pairwise_dominance() {
                     .any(|(j, y)| i != j && x.key() == y.key() && y.covers(x))
             );
         }
+    }
+}
+
+#[test]
+fn parts_keep_the_labels_that_one_prune_keeps() {
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    // The first count fits in one part. The second needs several.
+    for count in [1000, 4 * PART as u32] {
+        let mut layer = Layer::default();
+        let mut whole = Vec::new();
+        for i in 0..count {
+            let mut state = SimulationState::new(&sim);
+            state.progress = (i % 977) as u16;
+            state.effects.set_inner_quiet((i % 11) as u8);
+            state.cp = (i.wrapping_mul(2_654_435_761) >> 20) as u16;
+            state.quality = (i.wrapping_mul(1_640_531_527) >> 20) as u16;
+            let label = Label {
+                state,
+                duration: 20 + (i % 7) as u16,
+                parent: i,
+                action: ActionCombo::None,
+            };
+            layer.push(label);
+            whole.push(label);
+        }
+        assert_eq!(layer.count(), whole.len());
+        prune(&mut whole, 10);
+        let parts = into_parts(layer, 10);
+        assert_eq!(parts.len() == 1, count == 1000);
+        assert!(parts.iter().all(|part| part.len() <= PART));
+        let sorted = |labels: &[Label]| {
+            let mut parents: Vec<_> = labels.iter().map(|label| label.parent).collect();
+            parents.sort_unstable();
+            parents
+        };
+        assert_eq!(sorted(&parts.concat()), sorted(&whole));
     }
 }

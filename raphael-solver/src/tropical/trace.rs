@@ -2,9 +2,14 @@
 //! A retained crossing keeps the same history when its interval resumes.
 use raphael_sim::Action;
 
-use super::{ActionCombo, Candidate, Label, ROOT, Score};
+use super::{Candidate, Score};
+use crate::actions::ActionCombo;
 
-type Entry = (u32, ActionCombo);
+/// The parent of the first label.
+pub(super) const ROOT: u32 = u32::MAX;
+
+/// The parent of a label and the action that led to it.
+pub(super) type Entry = (u32, ActionCombo);
 
 struct TraceLayer {
     /// Index in the trace of `entries[0]`.
@@ -30,9 +35,8 @@ impl Trace {
     }
 
     /// Add a layer and return the index of its first entry.
-    pub fn record(&mut self, layer: &[Label]) -> usize {
+    pub fn record(&mut self, entries: impl ExactSizeIterator<Item = Entry>) -> usize {
         let first = self.len();
-        let entries = layer.iter().map(|label| (label.parent, label.action));
         self.layers.push(TraceLayer {
             first,
             entries: entries.collect(),
@@ -50,10 +54,8 @@ impl Trace {
         entries[index - first]
     }
 
-    fn backwards(&self, end: Label) -> Vec<ActionCombo> {
-        let mut groups = Vec::new();
-        groups.push(end.action);
-        let mut parent = end.parent;
+    fn backwards(&self, (mut parent, last): Entry) -> Vec<ActionCombo> {
+        let mut groups = vec![last];
         while parent != ROOT {
             let (next, action) = self.entry(parent as usize);
             groups.push(action);
@@ -62,7 +64,8 @@ impl Trace {
         groups
     }
 
-    fn actions(mut reversed: Vec<ActionCombo>) -> Vec<Action> {
+    pub fn actions(&self, end: Entry) -> Vec<Action> {
+        let mut reversed = self.backwards(end);
         let mut steps = Vec::new();
         while let Some(group) = reversed.pop() {
             for action in group.actions() {
@@ -72,12 +75,13 @@ impl Trace {
         steps
     }
 
-    pub fn consider(&self, incumbent: &mut Option<Candidate>, target: u16, end: Label, lines: u16) {
-        let score = Score {
-            quality: end.quality,
-            steps: lines,
-            duration: end.duration,
-        };
+    pub fn consider(
+        &self,
+        incumbent: &mut Option<Candidate>,
+        target: u16,
+        score: Score,
+        end: Entry,
+    ) {
         if let Some(best) = incumbent
             && !score.improves(best.score, target)
         {
@@ -85,7 +89,7 @@ impl Trace {
         }
         *incumbent = Some(Candidate {
             score,
-            actions: Self::actions(self.backwards(end)),
+            actions: self.actions(end),
         });
     }
 }
@@ -108,17 +112,12 @@ impl Score {
 
 #[test]
 fn every_entry_is_found_across_layers_and_empty_layers() {
-    use crate::tropical::tests::settings;
-    use raphael_sim::SimulationState;
-
-    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let action = ActionCombo::Single(Action::BasicTouch);
-    let label = |parent: usize| Label::new(state, 3, action, parent as u32, 0);
     let mut trace = Trace::new();
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
-        let layer: Vec<Label> = (count..count + size).map(|i| label(10 * i)).collect();
-        assert_eq!(trace.record(&layer), count);
+        let layer = (count..count + size).map(|i| (10 * i as u32, action));
+        assert_eq!(trace.record(layer.collect::<Vec<_>>().into_iter()), count);
         count += size;
     }
     assert_eq!(trace.len(), count);

@@ -1,60 +1,47 @@
 //! A grouped action consumes one to three lines. After we take depth d,
 //! these lists hold exactly the destinations d+1, d+2 and d+3.
-use super::{Label, expand::Cut, quality_bound::Ceiling};
+use super::{Label, LabelList, Layer, compact, expand::Cut, quality_bound::Ceiling};
 
-/// A list that grows without moving its labels. A growing `Vec` holds its old and its new
-/// buffer while it copies, and then up to half of the new one is unused.
+/// Labels sorted by `Label::key`. Only `into_sources` and `Expanded` create them.
 #[derive(Default)]
-pub(super) struct LabelList {
-    chunks: Vec<Vec<Label>>,
-}
+pub(super) struct SortedLabels(Vec<Label>);
 
-impl LabelList {
-    const FIRST_CHUNK: usize = 16;
-    const LARGEST_CHUNK: usize = 1 << 15;
-
-    pub fn count(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+impl SortedLabels {
+    pub fn len(&self) -> usize {
+        self.0.len()
     }
 
-    pub fn push(&mut self, label: Label) {
-        match self.chunks.last_mut() {
-            Some(chunk) if chunk.len() < chunk.capacity() => chunk.push(label),
-            _ => {
-                let size = self.count().clamp(Self::FIRST_CHUNK, Self::LARGEST_CHUNK);
-                let mut chunk = Vec::with_capacity(size);
-                chunk.push(label);
-                self.chunks.push(chunk);
-            }
-        }
+    pub fn into_vec(self) -> Vec<Label> {
+        self.0
     }
 }
 
-/// Join the lists of one depth, without the labels that `cut` excludes.
-pub(super) fn gather(lists: [LabelList; 2], lines: u16, cut: Cut) -> Vec<Label> {
-    let eligible = |label: &Label| cut.eligible(label.upper, lines);
-    // A new incumbent can exclude most of the labels, so count before allocating.
-    let chunks = lists.iter().flat_map(|list| &list.chunks);
-    let count = chunks.flatten().filter(|label| eligible(label)).count();
-    let mut labels = Vec::with_capacity(count);
-    for chunk in lists.into_iter().flat_map(|list| list.chunks) {
-        labels.extend(chunk.into_iter().filter(eligible));
-    }
-    labels
+/// Return the labels that `cut` allows and no other label dominates.
+pub(super) fn into_sources(
+    mut queued: Layer<Label>,
+    lines: u16,
+    cut: Cut,
+    ceiling: Ceiling,
+) -> SortedLabels {
+    queued.retain(|label| cut.eligible(label.upper, lines));
+    queued.prune(|labels| compact(labels, ceiling));
+    let labels = queued.into_groups().concat();
+    debug_assert!(labels.is_sorted_by_key(Label::key));
+    SortedLabels(labels)
 }
 
 pub(super) struct Pending {
-    now: LabelList,
-    next: LabelList,
-    last: LabelList,
+    now: Layer<Label>,
+    next: Layer<Label>,
+    last: Layer<Label>,
 }
 
 impl Pending {
     pub fn new() -> Self {
         Self {
-            now: LabelList::default(),
-            next: LabelList::default(),
-            last: LabelList::default(),
+            now: Layer::default(),
+            next: Layer::default(),
+            last: Layer::default(),
         }
     }
 
@@ -70,30 +57,31 @@ impl Pending {
         self.now.count() + self.next.count() + self.last.count()
     }
 
-    pub fn advance(self) -> (LabelList, Self) {
+    pub fn advance(self) -> (Layer<Label>, Self) {
         (
             self.now,
             Self {
                 now: self.next,
                 next: self.last,
-                last: LabelList::default(),
+                last: Layer::default(),
             },
         )
     }
 
-    pub fn queue(&mut self, steps: u8, label: Label) {
-        match steps {
+    pub fn queue(&mut self, label: Label) {
+        match label.action.steps() {
             1 => self.now.push(label),
             2 => self.next.push(label),
-            _ => self.last.push(label),
+            3 => self.last.push(label),
+            steps => unreachable!("an action takes one to three lines, not {steps}"),
         }
     }
 }
 
 // A crossing is stored at its absolute depth. A resumed pass takes the
-// list of each depth, and `gather` joins it with the queued labels.
+// list of each depth and adds it to the queued labels.
 pub(super) struct LabelsByDepth {
-    rows: Vec<LabelList>,
+    rows: Vec<LabelList<Label>>,
 }
 
 impl LabelsByDepth {
@@ -117,7 +105,7 @@ impl LabelsByDepth {
         self.rows[depth].push(label);
     }
 
-    pub fn take(&mut self, lines: u16) -> LabelList {
+    pub fn take(&mut self, lines: u16) -> LabelList<Label> {
         self.rows
             .get_mut(usize::from(lines))
             .map(std::mem::take)
@@ -125,10 +113,10 @@ impl LabelsByDepth {
     }
 }
 
-/// Labels already expanded since the last restart, by depth. Each row is sorted by `Label::key`.
+/// Labels already expanded since the last restart, by depth.
 /// `LowerBands` owns this history and drops it at a restart.
 pub(super) struct Expanded {
-    rows: Vec<Vec<Label>>,
+    rows: Vec<SortedLabels>,
     count: usize,
 }
 
@@ -144,7 +132,7 @@ impl Expanded {
         self.count
     }
 
-    fn merge(old: &[Label], new: &[Label]) -> Vec<Label> {
+    fn merge(SortedLabels(old): &SortedLabels, SortedLabels(new): &SortedLabels) -> SortedLabels {
         let mut merged = Vec::with_capacity(old.len() + new.len());
         let mut i = 0;
         for &label in old {
@@ -158,16 +146,15 @@ impl Expanded {
             merged.push(new[i]);
             i += 1;
         }
-        merged
+        SortedLabels(merged)
     }
 
-    /// `sources` must be sorted by `Label::key`.
-    pub fn remove_dominated(&self, lines: u16, sources: &mut Vec<Label>, ceiling: Ceiling) {
-        let Some(old) = self.rows.get(usize::from(lines)) else {
+    pub fn remove_dominated(&self, lines: u16, sources: &mut SortedLabels, ceiling: Ceiling) {
+        let Some(SortedLabels(old)) = self.rows.get(usize::from(lines)) else {
             return;
         };
         let mut run = 0..0;
-        sources.retain(|label| {
+        sources.0.retain(|label| {
             let key = label.key();
             if run.is_empty() || old[run.start].key() != key {
                 let start = run.end + old[run.end..].partition_point(|a| a.key() < key);
@@ -187,11 +174,10 @@ impl Expanded {
         }
     }
 
-    /// `sources` must be sorted by `Label::key`.
-    pub fn add(&mut self, lines: u16, sources: &[Label]) {
+    pub fn add(&mut self, lines: u16, sources: &SortedLabels) {
         let depth = usize::from(lines);
         if self.rows.len() <= depth {
-            self.rows.resize_with(depth + 1, Vec::new);
+            self.rows.resize_with(depth + 1, SortedLabels::default);
         }
         self.count += sources.len();
         let old = std::mem::take(&mut self.rows[depth]);
@@ -208,15 +194,18 @@ impl LabelsByDepth {
 
 #[test]
 fn a_queued_label_waits_for_its_depth() {
+    use super::ActionCombo;
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
-    let action = super::ActionCombo::Single(Action::BasicTouch);
-    let label = Label::new(state, 3, action, 0, 0);
-    for steps in 1..=3 {
+    for (steps, action) in [
+        (1, ActionCombo::Single(Action::BasicTouch)),
+        (2, ActionCombo::StandardTouch),
+        (3, ActionCombo::AdvancedTouch),
+    ] {
         let mut pending = Pending::new();
-        pending.queue(steps, label);
+        pending.queue(Label::new(state, 3, action, 0, 0));
         for step in 1..=steps {
             assert!(pending.waiting());
             let (now, rest) = pending.advance();
@@ -228,31 +217,43 @@ fn a_queued_label_waits_for_its_depth() {
 }
 
 #[test]
-fn gather_keeps_the_eligible_labels_in_order() {
+fn groups_give_the_same_sources_as_one_sort() {
     use crate::tropical::tests::settings;
     use raphael_sim::{Action, SimulationState};
 
-    let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let action = super::ActionCombo::Single(Action::BasicTouch);
-    let label = |parent: usize| Label::new(state, 3, action, parent as u32, (parent % 7) as u16);
-    // The first list fills several chunks of the largest size.
-    let first = 3 * LabelList::LARGEST_CHUNK + 5;
-    let total = first + 20;
-    let mut lists = [LabelList::default(), LabelList::default()];
-    for parent in 0..total {
-        lists[usize::from(parent >= first)].push(label(parent));
+    let ceiling = Ceiling::from_root(1000, Some(1000));
+    let parents = |labels: &[Label]| {
+        let mut parents: Vec<u32> = labels.iter().map(|label| label.parent).collect();
+        parents.sort_unstable();
+        parents
+    };
+    // `Layer` uses several threads only for the second count.
+    for count in [20_000_u32, 100_000] {
+        let mut queued = Layer::default();
+        let mut expected = Vec::new();
+        for i in 0..count {
+            let mut state = start;
+            state.effects.set_inner_quiet((i % 11) as u8);
+            state.effects.set_waste_not((i / 11 % 9) as u8);
+            state.progress = (i * 7 % 5) as u16;
+            state.quality = (i * 7919 % 997) as u16;
+            state.cp = (i.wrapping_mul(104_729) % 101) as u16;
+            let label = Label::new(state, 3, action, i, (i % 7) as u16);
+            queued.push(label);
+            if label.upper >= 4 {
+                expected.push(label);
+            }
+        }
+        let cut = Cut::new(0, 2, 4, 4);
+        let sources = into_sources(queued, 1, cut, ceiling).into_vec();
+        assert!(sources.is_sorted_by_key(Label::key));
+        let eligible = expected.len();
+        compact(&mut expected, ceiling);
+        assert!(sources.len() < eligible / 2);
+        assert_eq!(parents(&sources), parents(&expected));
     }
-    assert_eq!(lists.each_ref().map(LabelList::count), [first, 20]);
-    for list in &lists {
-        let sizes = || list.chunks.iter().map(Vec::capacity);
-        assert!(sizes().all(|size| size <= LabelList::LARGEST_CHUNK));
-        assert!(sizes().sum::<usize>() <= 2 * list.count());
-    }
-    let labels = gather(lists, 1, Cut::new(0, 2, 4, 4));
-    assert_eq!(labels.capacity(), labels.len());
-    let parents: Vec<usize> = labels.iter().map(|label| label.parent as usize).collect();
-    let expected: Vec<usize> = (0..total).filter(|parent| parent % 7 >= 4).collect();
-    assert_eq!(parents, expected);
 }
 
 #[test]
@@ -298,20 +299,22 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                 .map(fields)
                 .collect();
             let total = sources.len();
+            let mut sources = SortedLabels(sources);
             expanded.remove_dominated(3, &mut sources, ceiling);
             expanded.add(3, &sources);
+            let sources = sources.into_vec();
             assert_eq!(sources.iter().map(fields).collect::<Vec<_>>(), expected);
             dropped += total - sources.len();
             before.extend(&sources);
             assert_eq!(expanded.rows[3].len(), before.len());
-            assert!(expanded.rows[3].is_sorted_by_key(Label::key));
+            assert!(expanded.rows[3].0.is_sorted_by_key(Label::key));
         }
         assert_eq!(expanded.count, before.len());
         expanded.free(2);
         assert_eq!(expanded.count, before.len());
         expanded.free(3);
         assert_eq!(expanded.count, 0);
-        assert!(expanded.rows[3].is_empty());
+        assert_eq!(expanded.rows[3].len(), 0);
     }
     assert!(dropped > 0);
 }
