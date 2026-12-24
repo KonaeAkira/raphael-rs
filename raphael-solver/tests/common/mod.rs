@@ -73,7 +73,7 @@ pub fn test_with_settings(
         AtomicFlag::new(),
     );
     let tropical_result = tropical.solve();
-    if matches!(settings.max_quality(), 0 | u16::MAX) {
+    if settings.max_quality() == u16::MAX {
         assert!(matches!(
             tropical_result,
             Err(SolverException::UnsupportedSettings(_))

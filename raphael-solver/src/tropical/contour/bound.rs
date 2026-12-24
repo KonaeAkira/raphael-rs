@@ -46,6 +46,8 @@ struct Repair {
 #[derive(Clone, Copy)]
 struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
+    // A state rounds its durability up. Every cost is a multiple of 5, so this keeps
+    // each real path and can only raise the progress of a final Groundwork.
     num: i32,
     den: i32,
     grid: Grid,
@@ -56,7 +58,7 @@ struct Budget {
 }
 impl Repair {
     fn options(sim: &Settings) -> [Option<Self>; 3] {
-        let units = i32::from(sim.max_durability / 5) - 1;
+        let units = i32::from(sim.max_durability.div_ceil(5)) - 1;
         // Price and overpayment credit must use the same repair capacities.
         [
             sim.is_action_allowed::<MasterMend>().then_some(Self {
@@ -152,8 +154,8 @@ impl Budget {
     }
     #[inline(always)]
     fn state(self, s: SimulationState, phase: i32) -> i32 {
-        let d = i32::from(s.durability / 5)
-            + 1
+        // Equal to `div_ceil(5) + 1`, without a second operation in this hot lookup.
+        let d = i32::from((s.durability + 9) / 5)
             + i32::from(s.effects.manipulation())
             + if s.effects.trained_perfection_available() || s.effects.trained_perfection_active() {
                 4

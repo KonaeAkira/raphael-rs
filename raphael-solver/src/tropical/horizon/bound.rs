@@ -164,8 +164,9 @@ fn optional_perfection() -> Binomial<4> {
 fn budget(state: SimulationState, k: usize) -> Term {
     // The final action can overdraw one unit. Manipulation cannot
     // restore durability on that last action.
+    // `(durability + 9) / 5` equals `durability.div_ceil(5) + 1`.
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
-    let cap = i32::from(state.durability / 5) + 1 + ticks as i32;
+    let cap = i32::from((state.durability + 9) / 5) + ticks as i32;
     let heart = i32::from(state.effects.heart_and_soul_available());
     Term::new(0, [i32::from(state.cp), cap, 0, heart])
 }
@@ -294,7 +295,9 @@ impl PriceDomain {
         let mut p = vec![[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, -1]];
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        let units = i64::from(sim.max_durability / 5).saturating_sub(1).max(0);
+        let units = i64::from(sim.max_durability.div_ceil(5))
+            .saturating_sub(1)
+            .max(0);
         if sim.is_action_allowed::<MasterMend>() {
             p.push([-i64::from(MasterMend::CP_COST), units.min(6), -1, 0]);
         }

@@ -104,7 +104,15 @@ fn both_passes_match_the_simulator_without_a_proposal() {
     // At level 13 the only repair is Master's Mend. Even unrestricted
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
-        for (p, q) in [(1, 1), (100, 100), (101, 1), (150, 250), (201, 1)] {
+        for (p, q) in [
+            (1, 0),
+            (1, 1),
+            (100, 100),
+            (101, 1),
+            (150, 250),
+            (201, 0),
+            (201, 1),
+        ] {
             for (backload_progress, adversarial) in
                 [(false, false), (false, true), (true, false), (true, true)]
             {
@@ -141,7 +149,7 @@ fn adversarial_search_matches_the_simulator() {
         StellarSteadyHand,
     ];
     for (max_cp, max_durability) in [(60, 30), (75, 40), (96, 40)] {
-        for max_quality in [450, 700, 1000, 5000] {
+        for max_quality in [0, 450, 700, 1000, 5000] {
             for base_quality in [100, 137] {
                 compare(Settings {
                     job_level: 100,
@@ -159,6 +167,52 @@ fn adversarial_search_matches_the_simulator() {
             }
         }
     }
+}
+
+// Groundwork loses half its progress when it costs more than the durability left, so
+// rounding the durability of the search would change these results.
+#[test]
+fn any_durability_matches_the_simulator() {
+    use Action::*;
+    let actions = [
+        BasicSynthesis,
+        BasicTouch,
+        Groundwork,
+        WasteNot,
+        MasterMend,
+        Manipulation,
+        ImmaculateMend,
+        TrainedPerfection,
+    ];
+    let mut changed = 0;
+    for max_durability in [1, 4, 11, 18, 19, 23, 32, 36] {
+        for max_cp in [18, 88, 130] {
+            for (max_progress, max_quality) in [(180, 0), (181, 100), (360, 200), (481, 300)] {
+                let sim = Settings {
+                    job_level: 100,
+                    max_cp,
+                    max_durability,
+                    max_progress,
+                    max_quality,
+                    base_progress: 100,
+                    base_quality: 100,
+                    allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                    adversarial: false,
+                    backload_progress: false,
+                    stellar_steady_hand_charges: 0,
+                };
+                compare(sim);
+                let rounded = Settings {
+                    max_durability: max_durability.next_multiple_of(5),
+                    ..sim
+                };
+                let best =
+                    |sim| enumerate(&sim, SimulationState::new(&sim), &mut FxHashMap::default());
+                changed += usize::from(best(sim) != best(rounded));
+            }
+        }
+    }
+    assert!(changed > 0);
 }
 
 #[test]
