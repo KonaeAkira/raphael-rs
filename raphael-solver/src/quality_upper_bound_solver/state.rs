@@ -25,7 +25,7 @@ impl ReducedState {
         // The +5 extra durability is to account for the possibility of a 10-durability action being used at the end while at 5 durability, resulting in -5 durability.
         // A final value of -10 durability isn't considered because the last action has to be a Progress-increasing action, and the only Progress action with more than 10 durability cost is Groundwork.
         // However, Groundwork has its efficiency halved when there is not enough durability to cover the full cost, which makes CarefulSynthesis a better option.
-        let mut refunded_durability = state.durability / 5 + 1;
+        let mut refunded_durability = state.durability.div_ceil(5) + 1;
 
         // Assume Manipulation effect can be used to its full potential (each tick restores 5 durability).
         refunded_durability += u16::from(state.effects.manipulation());

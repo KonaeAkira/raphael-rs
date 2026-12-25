@@ -405,7 +405,10 @@ fn lookup_slot<'alloc>(
 ) -> Option<&'alloc ParetoFront> {
     let data = TemplateData::new(state.effects, state.compressed_unreliable_quality);
     let record = templates.get(&data)?;
-    let index = usize::from(state.cp.checked_sub(min_solved_cp)? / 2);
+    let cp = record
+        .required_cp_for_max
+        .map_or(state.cp, |required_cp| state.cp.min(required_cp));
+    let index = usize::from(cp.checked_sub(min_solved_cp)? / 2);
     *record.slots.get(index)?
 }
 
@@ -413,7 +416,8 @@ fn lookup_slot<'alloc>(
 fn durability_cost(settings: &Settings) -> u16 {
     let mut cost = 100;
     if settings.is_action_allowed::<MasterMend>() {
-        let cost_per_five = MasterMend::CP_COST / std::cmp::min(6, settings.max_durability / 5 - 1);
+        let cost_per_five =
+            MasterMend::CP_COST / std::cmp::min(6, settings.max_durability.div_ceil(5) - 1);
         cost = std::cmp::min(cost, cost_per_five);
     }
     if settings.is_action_allowed::<Manipulation>() {
@@ -421,7 +425,7 @@ fn durability_cost(settings: &Settings) -> u16 {
         cost = std::cmp::min(cost, cost_per_five);
     }
     if settings.is_action_allowed::<ImmaculateMend>() {
-        let cost_per_five = ImmaculateMend::CP_COST / (settings.max_durability / 5 - 1);
+        let cost_per_five = ImmaculateMend::CP_COST / (settings.max_durability.div_ceil(5) - 1);
         cost = std::cmp::min(cost, cost_per_five);
     }
     cost
