@@ -20,15 +20,14 @@ fn check_consistency(solver_settings: SolverSettings) {
         &allocator,
     );
     solver.precompute().unwrap();
-    let solver_shard = solver.create_shard();
     for state in generate_random_states(solver_settings, 1_000_000)
         .filter(|state| state.effects.combo() == Combo::None)
     {
-        let state_upper_bound = solver_shard.quality_upper_bound(state).unwrap();
+        let state_upper_bound = solver.quality_upper_bound(state).unwrap();
         for action in FULL_SEARCH_ACTIONS {
             let child_upper_bound = match use_action_combo(&solver_settings, state, action) {
                 Ok(child) => match child.is_final(&solver_settings.simulator_settings) {
-                    false => solver_shard.quality_upper_bound(child).unwrap(),
+                    false => solver.quality_upper_bound(child).unwrap(),
                     true if child.progress >= solver_settings.max_progress() => {
                         Some(std::cmp::min(solver_settings.max_quality(), child.quality))
                     }
@@ -105,7 +104,7 @@ fn tricks_of_the_trade_reduced_cp_headroom() {
     );
     solver.precompute().unwrap();
     // This must not error (state must already be precomputed).
-    solver.create_shard().quality_upper_bound(state).unwrap();
+    solver.quality_upper_bound(state).unwrap();
 }
 
 /// TricksOfTheTrade can skip over the CP value at which the child template becomes maximal.
@@ -169,5 +168,5 @@ fn durability_not_multiple_of_five() {
     );
     solver.precompute().unwrap();
     // This must not error (state must already be precomputed).
-    solver.create_shard().quality_upper_bound(state).unwrap();
+    solver.quality_upper_bound(state).unwrap();
 }

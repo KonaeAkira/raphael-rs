@@ -38,11 +38,6 @@ pub struct StepLbSolver<'alloc> {
     precomputed_budget: Option<u8>,
 }
 
-pub struct StepLbSolverShard<'main, 'alloc> {
-    context: &'main StepLbSolverContext<'alloc>,
-    shared_states: &'main SolvedStates<'alloc>,
-}
-
 impl<'alloc> StepLbSolver<'alloc> {
     pub fn new(
         mut settings: SolverSettings,
@@ -68,16 +63,9 @@ impl<'alloc> StepLbSolver<'alloc> {
         }
     }
 
-    pub fn create_shard<'main>(&'main self) -> StepLbSolverShard<'main, 'alloc> {
-        StepLbSolverShard {
-            context: &self.context,
-            shared_states: &self.solved_states,
-        }
-    }
-
     pub fn precompute(&mut self) -> Result<(), SolverException> {
         let initial_state = SimulationState::new(&self.context.settings.simulator_settings);
-        let initial_step_lb = self.step_lower_bound(initial_state, 0)?;
+        let initial_step_lb = self.solve_step_lower_bound(initial_state, 0)?;
         self.precomputed_budget = Some(initial_step_lb);
         Ok(())
     }
@@ -102,7 +90,8 @@ impl<'alloc> StepLbSolver<'alloc> {
         Ok(())
     }
 
-    pub fn step_lower_bound(
+    /// Solves any states that are missing.
+    pub fn solve_step_lower_bound(
         &mut self,
         state: SimulationState,
         hint: u8,
@@ -151,21 +140,8 @@ impl<'alloc> StepLbSolver<'alloc> {
         Ok(quality.map(|quality| state.quality.saturating_add(quality)))
     }
 
-    pub fn runtime_stats(&self) -> StepLbSolverStats {
-        StepLbSolverStats {
-            states: self.solved_states.len(),
-            values: self
-                .solved_states
-                .values()
-                .map(|curve| curve.num_values(&self.context.scale))
-                .sum(),
-        }
-    }
-}
-
-impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
     /// This function never solves any states. It only looks up already-solved states. In case a
-    /// state is missing from the shared solved states, the current step budget is returned.
+    /// state is missing from the solved states, the current step budget is returned.
     pub fn step_lower_bound(
         &self,
         mut state: SimulationState,
@@ -190,7 +166,7 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
         let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
         loop {
             let reduced_state = ReducedState::from_state(state, step_budget);
-            let Some(curve) = self.shared_states.get(&reduced_state) else {
+            let Some(curve) = self.solved_states.get(&reduced_state) else {
                 return Ok(step_budget.get());
             };
             let quality_ub = curve
@@ -205,6 +181,17 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
                 Some(new_step_budget) => step_budget = new_step_budget,
                 None => return Ok(u8::MAX),
             }
+        }
+    }
+
+    pub fn runtime_stats(&self) -> StepLbSolverStats {
+        StepLbSolverStats {
+            states: self.solved_states.len(),
+            values: self
+                .solved_states
+                .values()
+                .map(|curve| curve.num_values(&self.context.scale))
+                .sum(),
         }
     }
 }

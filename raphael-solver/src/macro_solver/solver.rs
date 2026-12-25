@@ -5,8 +5,8 @@ use rayon::prelude::*;
 use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
-use crate::quality_upper_bound_solver::{QualityUbSolverShard, QualityUbSolverStats};
-use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats};
+use crate::quality_upper_bound_solver::QualityUbSolverStats;
+use crate::step_lower_bound_solver::StepLbSolverStats;
 use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
 use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
@@ -30,7 +30,7 @@ impl Solution {
 }
 
 /// Chunks per thread for the main search loop node expansion and filtering.
-/// A lower number reduces the number of worker shards but deteriorates load balancing.
+/// A lower number reduces the number of workers but deteriorates load balancing.
 const CHUNKS_PER_THREAD: usize = 16;
 
 type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
@@ -91,9 +91,7 @@ impl<'a> MacroSolver<'a> {
         // The StepLbSolver is only queried when a state has the potential to reach max_quality.
         // If the quality upper-bound of the initial state is less than max_quality, then no
         // subsequent state can reach max_quality, which in turn means the StepLbSolver is not needed.
-        let initial_state_quality_ub = quality_ub_solver
-            .create_shard()
-            .quality_upper_bound(initial_state)?;
+        let initial_state_quality_ub = quality_ub_solver.quality_upper_bound(initial_state)?;
         let Some(initial_state_quality_ub) = initial_state_quality_ub else {
             self.last_solve_runtime_stats.quality_ub_stats = quality_ub_solver.runtime_stats();
             return Err(SolverException::NoSolution);
@@ -105,7 +103,7 @@ impl<'a> MacroSolver<'a> {
 
         let timer = ScopedTimer::new("Search");
         let actions = self
-            .do_solve(&mut quality_ub_solver, &mut step_lb_solver, initial_state)?
+            .do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state)?
             .actions();
         drop(timer);
 
@@ -116,7 +114,7 @@ impl<'a> MacroSolver<'a> {
 
     fn do_solve<'alloc>(
         &mut self,
-        quality_ub_solver: &mut QualityUbSolver<'alloc>,
+        quality_ub_solver: &QualityUbSolver<'alloc>,
         step_lb_solver: &mut StepLbSolver<'alloc>,
         state: SimulationState,
     ) -> Result<Solution, SolverException> {
@@ -143,8 +141,8 @@ impl<'a> MacroSolver<'a> {
 
             let create_worker_data = || WorkerData {
                 settings: &self.settings,
-                quality_ub_solver_shard: quality_ub_solver.create_shard(),
-                step_lb_solver_shard: step_lb_solver.create_shard(),
+                quality_ub_solver,
+                step_lb_solver,
                 search_queue: &search_queue,
                 min_accepted_score,
                 candidate_states: Vec::new(),
@@ -225,8 +223,8 @@ struct WorkerResult {
 
 struct WorkerData<'main, 'alloc> {
     settings: &'main SolverSettings,
-    quality_ub_solver_shard: QualityUbSolverShard<'main, 'alloc>,
-    step_lb_solver_shard: StepLbSolverShard<'main, 'alloc>,
+    quality_ub_solver: &'main QualityUbSolver<'alloc>,
+    step_lb_solver: &'main StepLbSolver<'alloc>,
     search_queue: &'main SearchQueue,
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
@@ -285,7 +283,7 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
             if let Ok(state) = use_action_combo(self.settings, state, action) {
                 if !state.is_final(&self.settings.simulator_settings) {
                     let Some(quality_upper_bound) =
-                        self.quality_ub_solver_shard.quality_upper_bound(state)?
+                        self.quality_ub_solver.quality_upper_bound(state)?
                     else {
                         continue;
                     };
@@ -304,7 +302,7 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
                     let steps_lower_bound = match quality_upper_bound >= self.settings.max_quality()
                     {
                         true => self
-                            .step_lb_solver_shard
+                            .step_lb_solver
                             .step_lower_bound(state, step_lb_hint)?
                             .saturating_add(score.current_steps + action.steps()),
                         false => score.current_steps + action.steps(),

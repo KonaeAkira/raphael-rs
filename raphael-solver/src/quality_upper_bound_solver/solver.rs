@@ -48,11 +48,6 @@ pub struct QualityUbSolver<'alloc> {
     stats: QualityUbSolverStats,
 }
 
-pub struct QualityUbSolverShard<'main, 'alloc> {
-    context: &'main QualityUbSolverContext<'alloc>,
-    templates: &'main FxHashMap<TemplateData, TemplateRecord<'alloc>>,
-}
-
 impl<'alloc> QualityUbSolver<'alloc> {
     pub fn new(
         mut settings: SolverSettings,
@@ -93,13 +88,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
             },
             templates: FxHashMap::default(),
             stats: QualityUbSolverStats::default(),
-        }
-    }
-
-    pub fn create_shard<'main>(&'main self) -> QualityUbSolverShard<'main, 'alloc> {
-        QualityUbSolverShard {
-            context: &self.context,
-            templates: &self.templates,
         }
     }
 
@@ -163,7 +151,13 @@ impl<'alloc> QualityUbSolver<'alloc> {
     }
 
     fn lookup_slot(&self, state: &ReducedState) -> Option<QualityCurve<'alloc>> {
-        lookup_slot(&self.templates, self.min_solved_cp(), state)
+        let data = TemplateData::new(state.effects, state.compressed_unreliable_quality);
+        let record = self.templates.get(&data)?;
+        let cp = record
+            .required_cp_for_max
+            .map_or(state.cp, |required_cp| state.cp.min(required_cp));
+        let index = usize::from(cp.checked_sub(self.min_solved_cp())? / 2);
+        *record.slots.get(index)?
     }
 
     pub fn precompute(&mut self) -> Result<(), SolverException> {
@@ -328,16 +322,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
             })
     }
 
-    pub fn runtime_stats(&self) -> QualityUbSolverStats {
-        self.stats
-    }
-}
-
-impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
-    fn lookup_shared(&self, state: &ReducedState) -> Option<QualityCurve<'alloc>> {
-        lookup_slot(self.templates, 2 * self.context.durability_cost, state)
-    }
-
     /// Returns `None` if it can be shown that `state` cannot reach max Progress.
     /// May still return `Some(...)` even when it is impossible to reach max Progress.
     pub fn quality_upper_bound(
@@ -367,7 +351,7 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
                 cp: required_cp_for_max,
                 ..reduced_state
             };
-            if let Some(curve) = self.lookup_shared(&reduced_state)
+            if let Some(curve) = self.lookup_slot(&reduced_state)
                 && let Some(quality) =
                     curve.get(self.context.settings.max_progress(), &self.context.scale)
                 && quality.saturating_add(state.quality) >= self.context.settings.max_quality()
@@ -382,7 +366,7 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
             }
         }
 
-        let curve = self.lookup_shared(&reduced_state).ok_or_else(|| {
+        let curve = self.lookup_slot(&reduced_state).ok_or_else(|| {
             internal_error!(
                 "State missing from QualityUbSolver precompute.",
                 self.context.settings,
@@ -397,20 +381,10 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
             )
         }))
     }
-}
 
-fn lookup_slot<'alloc>(
-    templates: &FxHashMap<TemplateData, TemplateRecord<'alloc>>,
-    min_solved_cp: u16,
-    state: &ReducedState,
-) -> Option<QualityCurve<'alloc>> {
-    let data = TemplateData::new(state.effects, state.compressed_unreliable_quality);
-    let record = templates.get(&data)?;
-    let cp = record
-        .required_cp_for_max
-        .map_or(state.cp, |required_cp| state.cp.min(required_cp));
-    let index = usize::from(cp.checked_sub(min_solved_cp)? / 2);
-    *record.slots.get(index)?
+    pub fn runtime_stats(&self) -> QualityUbSolverStats {
+        self.stats
+    }
 }
 
 /// Calculates the CP cost to "magically" restore 5 durability
