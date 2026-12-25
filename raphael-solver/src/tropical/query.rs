@@ -10,11 +10,33 @@ use crate::{AtomicFlag, SolverException, SolverSettings};
 pub(super) struct CheckedSettings(SolverSettings);
 
 impl CheckedSettings {
-    pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
+    pub(super) fn new(mut settings: SolverSettings) -> Result<Self, SolverException> {
         check_supported(settings)?;
+        let sim = &mut settings.simulator_settings;
+        if !sim.is_action_allowed::<StellarSteadyHand>() {
+            sim.stellar_steady_hand_charges = 0;
+        }
         Ok(Self(settings))
     }
+
+    /// Lower the CP and the durability to what `steps` steps cannot use up. Every macro of at
+    /// most `steps` steps has the same result as before.
+    pub(super) fn for_steps(mut self, steps: u8) -> Self {
+        let sim = &mut self.0.simulator_settings;
+        sim.max_cp = sim.max_cp.min(u16::from(steps) * MAX_STEP_CP);
+        sim.max_durability = (sim.max_durability).min((u16::from(steps) + 1) * MAX_STEP_DURABILITY);
+        self
+    }
 }
+
+/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`. The result
+/// is wrong above this.
+const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
+// The error message and the documentation give this number.
+const _: () = assert!(MAX_BASE_QUALITY == 14_316);
+/// The most CP and durability that one step can use.
+const MAX_STEP_CP: u16 = 250;
+const MAX_STEP_DURABILITY: u16 = 20;
 
 impl Deref for CheckedSettings {
     type Target = SolverSettings;
@@ -119,6 +141,57 @@ impl<'a> Query<'a> {
 }
 
 #[test]
+fn no_action_uses_more_than_the_most_of_each_step() {
+    use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
+    let mut settings = crate::tropical::tests::settings(&[]);
+    let sim = &mut settings.simulator_settings;
+    sim.allowed_actions = raphael_sim::ActionMask::all();
+    sim.max_cp = 1000;
+    sim.max_durability = 1000;
+    let start = SimulationState::new(sim);
+    let mut later = start;
+    later.effects = later
+        .effects
+        .with_combo(raphael_sim::Combo::None)
+        .with_inner_quiet(10)
+        .with_heart_and_soul_active(true);
+    let mut used = 0;
+    for action in FULL_SEARCH_ACTIONS {
+        for before in [start, later] {
+            if let Ok(after) = use_action_combo(&settings, before, action) {
+                let steps = u16::from(action.steps());
+                assert!(before.cp - after.cp <= steps * MAX_STEP_CP, "{action:?}");
+                let durability = before.durability - after.durability;
+                assert!(durability <= steps * MAX_STEP_DURABILITY, "{action:?}");
+                used += 1;
+            }
+        }
+    }
+    assert!(used > FULL_SEARCH_ACTIONS.len());
+}
+
+#[test]
+fn lowered_settings_give_the_same_macro_results() {
+    let mut settings = crate::tropical::tests::settings(&[]);
+    let sim = &mut settings.simulator_settings;
+    sim.allowed_actions = raphael_sim::ActionMask::all();
+    (sim.max_cp, sim.max_durability, sim.max_quality) = (u16::MAX, u16::MAX, u16::MAX);
+    let settings = CheckedSettings::new(settings).unwrap();
+    for action in [Action::PreparatoryTouch, Action::ImmaculateMend] {
+        for steps in [1, 7, 60] {
+            let actions = vec![action; steps.into()];
+            let [before, after] = [settings, settings.for_steps(steps)].map(|settings| {
+                let sim = &settings.simulator_settings;
+                let state = SimulationState::from_macro(sim, &actions).unwrap();
+                assert!(!state.is_final(sim));
+                (state.progress, state.quality, state.effects)
+            });
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[test]
 fn zero_target_matches_enumeration() {
     use super::horizon::tests::{check_enumeration, enumeration_settings};
     let stop = AtomicFlag::new();
@@ -154,23 +227,16 @@ pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> 
 
 fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
     let sim = &settings.simulator_settings;
-    let requirement = if sim.max_quality == u16::MAX {
-        "a target quality of at most 65534 above the initial quality"
-    } else if sim.max_progress == 0 {
+    let requirement = if sim.max_progress == 0 {
         "a recipe that needs progress"
     } else if !(1..=100).contains(&sim.job_level) {
         "a job level from 1 to 100"
-    } else if !(1..=2000).contains(&sim.base_progress) {
-        "a base progress from 1 to 2000"
-    } else if !(1..=2000).contains(&sim.base_quality) {
-        "a base quality from 1 to 2000"
-    } else if sim.max_cp > 2000 {
-        "at most 2000 CP"
-    } else if !(1..=100).contains(&sim.max_durability) {
-        "a durability from 1 to 100"
-    } else if sim.stellar_steady_hand_charges != 0 && !sim.is_action_allowed::<StellarSteadyHand>()
-    {
-        "Stellar Steady Hand to be allowed when it has charges"
+    } else if sim.base_progress == 0 {
+        "a base progress of at least 1"
+    } else if !(1..=MAX_BASE_QUALITY).contains(&sim.base_quality) {
+        "a base quality from 1 to 14316"
+    } else if sim.max_durability == 0 {
+        "a durability of at least 1"
     } else {
         return Ok(());
     };

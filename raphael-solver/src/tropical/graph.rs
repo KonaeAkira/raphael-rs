@@ -222,8 +222,6 @@ pub(super) enum GraphError {
     Interrupted,
     /// More than `Relaxation::NODE_LIMIT` nodes.
     TooLarge,
-    /// The progress of an action does not fit.
-    Unrepresentable,
 }
 
 /// Why a search has no bound of some kind.
@@ -250,7 +248,7 @@ impl From<GraphError> for BoundError {
     fn from(error: GraphError) -> Self {
         match error {
             GraphError::Interrupted => Self::Interrupted,
-            GraphError::TooLarge | GraphError::Unrepresentable => Self::Unavailable,
+            GraphError::TooLarge => Self::Unavailable,
         }
     }
 }
@@ -276,6 +274,7 @@ impl<R: Relaxation> Graph<R> {
         let mm = crate::utils::maximum_muscle_memory_utilization(&sim.simulator_settings) + 1;
         let start = Node::initial(&sim.simulator_settings);
         sim.simulator_settings.max_cp = CP + 20;
+        sim.simulator_settings.max_durability = DUR;
         sim.simulator_settings.max_progress = u16::MAX;
         let mut graph = Self {
             relaxation,
@@ -295,27 +294,22 @@ impl<R: Relaxation> Graph<R> {
             }
             let tick = graph.insert(node.tick_down());
             graph.tick.push(tick);
-            let row = graph.row(&sim, node)?;
+            let row = graph.row(&sim, node);
             graph.edges.push(row);
         }
         Ok(graph)
     }
 
     /// The moves of every action out of `node`.
-    fn row(&mut self, sim: &SolverSettings, node: Node) -> Result<Moves<R::Edge>, GraphError> {
+    fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
+        let tick = self.insert(node.tick_down());
         let mut row = Moves::new();
         for action in FULL_SEARCH_ACTIONS {
-            if covered_by_tick(action) {
-                continue;
-            }
             // Trained Eye reads accumulated quality. Its opener guard can
             // survive only Heart and Soul and Quick Innovation, both worth zero.
             let Ok(after) = use_action_combo(sim, node.state(CP, DUR), action) else {
                 continue;
             };
-            if after.progress == u16::MAX {
-                return Err(GraphError::Unrepresentable);
-            }
             let step = Step {
                 action,
                 cp: i32::from(CP) - i32::from(after.cp),
@@ -323,19 +317,34 @@ impl<R: Relaxation> Graph<R> {
                 progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
+            // A step without an action leads to the same node for free. Each bound pays for
+            // repairs and Trained Perfection separately.
+            if action.steps() == 1
+                && step.cp >= 0
+                && step.progress == 0
+                && let Outcomes::Single(Outcome { child, quality: 0 }) = Node::outcomes(after)
+                && self.find(child) == Some(tick)
+            {
+                continue;
+            }
             self.push(&mut row, step, after);
             // A final action may consume five durability beyond the
             // remaining budget. Underfunded Groundwork loses half its gain.
             if action == ActionCombo::Single(Action::Groundwork) && node.effects.waste_not() == 0 {
                 let short = Step {
                     dur: 2,
-                    progress: step.progress / 2,
+                    // A saturated gain completes every craft, but its half may be too low.
+                    progress: if after.progress == u16::MAX {
+                        step.progress
+                    } else {
+                        step.progress / 2
+                    },
                     ..step
                 };
                 self.push(&mut row, short, after);
             }
         }
-        Ok(row)
+        row
     }
 
     /// Add the outcomes of the action that led to `after` to `row`.
@@ -383,21 +392,6 @@ impl<R: Relaxation> Graph<R> {
             0
         }
     }
-}
-
-// A free tick covers these actions. Each bound pays for repairs and Trained
-// Perfection separately.
-fn covered_by_tick(action: ActionCombo) -> bool {
-    matches!(
-        action,
-        ActionCombo::Single(
-            Action::MasterMend
-                | Action::ImmaculateMend
-                | Action::Manipulation
-                | Action::TrainedPerfection
-                | Action::Observe
-        )
-    )
 }
 
 #[cfg(test)]

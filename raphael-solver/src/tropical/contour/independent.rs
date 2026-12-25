@@ -75,7 +75,9 @@ fn compare(sim: Settings) {
         for use_table in [false, true] {
             let query = Query::new(settings, &stop, &|_| {}).unwrap();
             let query = if use_table {
-                assert!(query.quality_bound(&mut stats).unwrap().has_table());
+                // The table does not support the largest budgets.
+                let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
+                assert!(query.quality_bound(&mut stats).unwrap().has_table() || !supported);
                 query
             } else {
                 query.without_table()
@@ -255,6 +257,140 @@ fn opener_and_four_charges_retain_their_raw_scores() {
     compare(sim);
 }
 
+// Without Basic Synthesis, the optimum needs a short Groundwork whose full gain saturates.
+#[test]
+fn a_short_groundwork_can_complete_a_saturated_craft() {
+    use Action::*;
+    let actions = [BasicTouch, MuscleMemory, Groundwork];
+    compare(Settings {
+        job_level: 100,
+        max_cp: 45,
+        max_durability: 19,
+        max_progress: u16::MAX,
+        max_quality: 40_085,
+        base_progress: 52_042,
+        base_quality: 10_834,
+        allowed_actions: actions
+            .into_iter()
+            .fold(ActionMask::none(), ActionMask::add),
+        adversarial: false,
+        backload_progress: false,
+        stellar_steady_hand_charges: 0,
+    });
+}
+
+#[test]
+fn saturated_gains_match_the_simulator() {
+    use Action::*;
+    let actions = [
+        MuscleMemory,
+        Veneration,
+        Groundwork,
+        BasicSynthesis,
+        BasicTouch,
+        PreparatoryTouch,
+        Innovation,
+        MasterMend,
+    ];
+    for (base_progress, base_quality) in [
+        (u16::MAX, 14_316),
+        (9999, 9999),
+        (7300, 300),
+        (300, 9999_u16),
+    ] {
+        for max_durability in [15, 20, 40] {
+            for max_progress in [
+                base_progress.saturating_mul(5),
+                35_000,
+                u16::MAX - 1,
+                u16::MAX,
+            ] {
+                for (max_cp, max_quality) in [(24, 0), (80, 30_000), (110, u16::MAX)] {
+                    compare(Settings {
+                        job_level: 100,
+                        max_cp,
+                        max_durability,
+                        max_progress,
+                        max_quality,
+                        base_progress,
+                        base_quality,
+                        allowed_actions: actions.iter().fold(ActionMask::none(), |m, &a| m.add(a)),
+                        backload_progress: false,
+                        adversarial: false,
+                        stellar_steady_hand_charges: 0,
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn any_cp_and_durability_match_the_simulator() {
+    use Action::*;
+    let mask = |actions: &[Action]| actions.iter().fold(ActionMask::none(), |m, &a| m.add(a));
+    let sim = Settings {
+        job_level: 100,
+        max_cp: 0,
+        max_durability: 25,
+        max_progress: 205,
+        max_quality: 700,
+        base_progress: 100,
+        base_quality: 100,
+        allowed_actions: ActionMask::none(),
+        backload_progress: false,
+        adversarial: false,
+        stellar_steady_hand_charges: 0,
+    };
+    for max_cp in [2001, 6720, 6721, u16::MAX - 10, u16::MAX] {
+        compare(Settings {
+            max_cp,
+            allowed_actions: mask(&[
+                BasicSynthesis,
+                BasicTouch,
+                PreparatoryTouch,
+                HeartAndSoul,
+                TricksOfTheTrade,
+            ]),
+            ..sim
+        });
+    }
+    for max_durability in [105, 1219, 1221, 10_001, u16::MAX] {
+        for max_cp in [54, 130] {
+            compare(Settings {
+                max_cp,
+                max_durability,
+                allowed_actions: mask(&[
+                    BasicSynthesis,
+                    Groundwork,
+                    BasicTouch,
+                    MasterMend,
+                    ImmaculateMend,
+                ]),
+                ..sim
+            });
+        }
+    }
+}
+
+#[test]
+fn charges_without_the_action_change_nothing() {
+    let sim = Settings {
+        job_level: 13,
+        max_cp: 50,
+        max_durability: 30,
+        max_progress: 150,
+        max_quality: 250,
+        base_progress: 100,
+        base_quality: 100,
+        allowed_actions: ActionMask::regular(),
+        backload_progress: false,
+        adversarial: false,
+        stellar_steady_hand_charges: 3,
+    };
+    compare(sim);
+}
+
 #[test]
 fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let mut s = SolverSettings {
@@ -285,4 +421,26 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     stop.set();
     assert_eq!(run(s, &mut stats), Err(SolverException::Interrupted));
     assert_eq!(stats.bound_values, 0);
+}
+
+#[test]
+fn a_macro_too_long_for_its_duration_is_an_error() {
+    // Each use of Basic Synthesis adds 1 progress.
+    let mut settings =
+        crate::tropical::tests::settings(&[Action::BasicSynthesis, Action::ImmaculateMend]);
+    let sim = &mut settings.simulator_settings;
+    (sim.max_cp, sim.max_durability) = (4 * 112, u16::MAX);
+    (sim.max_progress, sim.max_quality) = (22_000, 0);
+    (sim.base_progress, sim.base_quality) = (1, 1);
+    let stop = AtomicFlag::new();
+    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let mut stats = Statistics::default();
+    let result = ContourSolver::new(&query, &mut stats)
+        .unwrap()
+        .exhaustive(None)
+        .finish(&mut stats);
+    assert_eq!(
+        result.err(),
+        Some(SolverException::SearchQueueCapacityExceeded)
+    );
 }

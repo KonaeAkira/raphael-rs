@@ -515,7 +515,7 @@ fn budget_and_demand_match_integer_division() {
                 .into_iter()
                 .flat_map(|q| policy::WIDTHS.map(|w| (q, w)))
             {
-                sim.base_progress = rng.random_range(1..=2000);
+                sim.base_progress = rng.random_range(1..=9999);
                 let grid = Grid {
                     cp_step,
                     progress_scale,

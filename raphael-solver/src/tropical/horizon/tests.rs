@@ -248,11 +248,10 @@ fn expansion_matches_the_simulator() {
             allow_non_max_quality_solutions: false,
         };
         let stop = AtomicFlag::new();
-        let query = Query::new(settings, &stop, &|_| {}).unwrap();
+        let settings = HorizonSettings::new(CheckedSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(&query, axis, &mut stats).unwrap();
+        let mut bound = Bound::build(settings, axis, &stop, &mut stats).unwrap();
         let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
-        let settings = query.settings();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
         for remaining in (1..=11).rev() {
             let bound = layers.next_layer(0).unwrap();
@@ -282,7 +281,7 @@ fn expansion_matches_the_simulator() {
                     }));
                 }
                 let checks = Checks {
-                    settings: &settings,
+                    settings,
                     bound,
                     quality_bound: None,
                     durability: None,

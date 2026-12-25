@@ -6,7 +6,6 @@ use super::{
     length_table::{LengthTable, Shape},
     *,
 };
-use crate::AtomicFlag;
 use raphael_sim::{Effects, SpecialQualityState};
 use rustc_hash::FxHashMap;
 use wide::i32x4;
@@ -170,6 +169,9 @@ pub(super) fn progress_upper_bound(
     let limit = limit as usize;
     let stride = (limit + 1).next_multiple_of(W) + W;
     let len = n.checked_mul(stride).ok_or(BoundError::Unavailable)?;
+    if len > MAXIMUM_TABLE_BYTES / size_of::<u16>() {
+        return Err(BoundError::Unavailable);
+    }
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
@@ -214,11 +216,11 @@ pub(super) fn progress_upper_bound(
 
 impl Table {
     pub(super) fn build(
-        settings: CheckedSettings,
+        settings: HorizonSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
-        let Graph { rows, index } = Graph::compile(settings, stop)?;
+        let Graph { rows, index } = Graph::compile(*settings, stop)?;
         let sim = &settings.simulator_settings;
         // Policy only. Include free CP and prices up to one base
         // progress per eight CP. Any nonnegative vector is safe.
@@ -346,7 +348,7 @@ mod tests {
             s.simulator_settings.max_durability = 25;
             s.simulator_settings.max_progress = 900;
             let t = Table::build(
-                CheckedSettings::new(s).unwrap(),
+                HorizonSettings::new(CheckedSettings::new(s).unwrap()),
                 &stop,
                 &mut Statistics::default(),
             )
@@ -391,7 +393,12 @@ mod tests {
         s.simulator_settings.max_progress = u16::MAX;
         let checked = CheckedSettings::new(s).unwrap();
         let stop = AtomicFlag::new();
-        let table = Table::build(checked, &stop, &mut Statistics::default()).unwrap();
+        let table = Table::build(
+            HorizonSettings::new(checked),
+            &stop,
+            &mut Statistics::default(),
+        )
+        .unwrap();
         let state = SimulationState::new(&s.simulator_settings);
         for k in 0..=7 {
             let achieved = exact(s, state, k, &table);

@@ -115,10 +115,11 @@ impl<L: PendingLabel + Send> Layer<L> {
                 *pruned = std::mem::take(group).into_vec()?;
                 L::prune(pruned, depth, rule);
                 // `prune` often removes more than half of the labels. Free that memory before the
-                // same thread copies the next group.
+                // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
-                append(&mut kept, pruned)?;
-                *pruned = kept;
+                if pruned.len() < pruned.capacity() && append(&mut kept, pruned).is_ok() {
+                    *pruned = kept;
+                }
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();

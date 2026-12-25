@@ -46,10 +46,10 @@ impl Number for i32x8 {
     }
 }
 
-/// `durability.div_ceil(5)`.
+/// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
 #[inline(always)]
 pub(super) fn durability_units<N: Number>(durability: N) -> N {
-    ((durability + 4) * 205) >> 10
+    ((durability + 4) * 26215) >> 17
 }
 
 #[cfg(test)]
@@ -59,9 +59,10 @@ mod tests {
 
     #[test]
     fn durability_units_round_up() {
-        for durability in 0..=100_i32 {
+        for durability in 0..=i32::from(u16::MAX) {
             let expected = (durability as u32).div_ceil(5) as i32;
-            assert_eq!(durability_units(durability), expected);
+            let units = durability_units(durability);
+            assert!(units == expected || (durability >= 43_688 && units == expected + 1));
         }
     }
 

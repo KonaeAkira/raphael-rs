@@ -53,7 +53,6 @@ impl<P> From<SimulationState> for Child<'_, P> {
 }
 
 impl<P> SharedAction<P> {
-    /// Position in the iterator that `all` returns.
     pub fn action(&self) -> ActionCombo {
         self.action
     }
@@ -107,12 +106,13 @@ impl<P> SharedAction<P> {
     ) -> Option<Child<'_, P>> {
         let sim = &settings.simulator_settings;
         if let Some(change) = &self.change {
-            let cp = state.cp.checked_add_signed(change.cp)?;
+            let cp = i32::from(state.cp) + i32::from(change.cp);
+            let cp = u16::try_from(cp.min(sim.max_cp.into())).ok()?;
             let progress = state.progress.saturating_add(change.progress);
             if state.durability >= change.min_durability_before && progress < sim.max_progress {
                 let durability = state.durability.saturating_add_signed(change.durability);
                 let result = SimulationState {
-                    cp: cp.min(sim.max_cp),
+                    cp,
                     durability: durability.min(change.max_durability_after),
                     progress,
                     quality: state.quality.saturating_add(change.quality),
@@ -154,7 +154,8 @@ impl<P> StateChange<P> {
         };
         let after = use_action_combo(&roomy, before, action)?;
         let adds_missing_quality = action == ActionCombo::Single(Action::TrainedEye);
-        if adds_missing_quality {
+        // Immaculate Mend restores only `PLENTY` here, which is too little for a larger maximum.
+        if adds_missing_quality || max_durability > PLENTY {
             return Ok(None);
         }
         roomy.simulator_settings.max_durability = max_durability;
@@ -214,13 +215,15 @@ mod tests {
     }
 
     fn random_settings(rng: &mut StdRng) -> CheckedSettings {
+        let largest_durability = *[100, u16::MAX].choose(rng).unwrap();
+        let max_durability = rng.random_range(1..=largest_durability);
         let mut sim = Settings {
-            max_cp: rng.random_range(0..=2000),
-            max_durability: rng.random_range(1..=100),
+            max_cp: rng.random_range(0..=u16::MAX),
+            max_durability,
             max_progress: *[3000, u16::MAX].choose(rng).unwrap(),
             max_quality: rng.random_range(0..u16::MAX),
-            base_progress: rng.random_range(1..=2000),
-            base_quality: rng.random_range(1..=2000),
+            base_progress: rng.random_range(1..=u16::MAX),
+            base_quality: rng.random_range(1..=14_316),
             job_level: *[1, 10, 11, 60, 90, 100, 100, 100].choose(rng).unwrap(),
             allowed_actions: ActionMask::all(),
             adversarial: rng.random_ratio(1, 10),

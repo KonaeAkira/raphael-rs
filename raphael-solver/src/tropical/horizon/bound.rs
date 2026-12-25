@@ -7,7 +7,8 @@
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
 use super::{
-    CheckedSettings, DEFAULT_HORIZON, MAX_HORIZON, Query, Statistics,
+    CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, MAXIMUM_TABLE_BYTES,
+    Statistics,
     length_table::{LengthTable, Shape},
 };
 use crate::AtomicFlag;
@@ -25,9 +26,16 @@ use wide::i32x8;
 
 const NEG: i32 = -1_000_000_000;
 const UNIT: i32 = 64;
+/// A credit of this size keeps the value of an impossible cell negative.
+const LARGEST_CREDIT: i32 = -NEG / 4;
 const W: usize = 4;
+/// The final action can overdraw this many units of durability.
+const OVERDRAWN_UNITS: i32 = 1;
+/// The most units that one use of Manipulation restores.
+const MANIPULATION_UNITS: i32 = 8;
+/// The most units that Trained Perfection saves.
+const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
-const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const TOLERANCE: i64 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -167,7 +175,7 @@ impl Edge {
 }
 
 fn optional_perfection() -> Binomial<4> {
-    Term::ONE + D.powi(4) / T
+    Term::ONE + D.powi(PERFECTION_UNITS) / T
 }
 
 fn perfection_index(effects: Effects) -> usize {
@@ -176,11 +184,9 @@ fn perfection_index(effects: Effects) -> usize {
 }
 
 fn budget(state: SimulationState, k: usize) -> Term {
-    // The final action can overdraw one unit. Manipulation cannot
-    // restore durability on that last action.
-    // `(durability + 9) / 5` equals `durability.div_ceil(5) + 1`.
+    // Manipulation cannot restore durability on the last action.
     let ticks = usize::from(state.effects.manipulation()).min(k.saturating_sub(1));
-    let cap = i32::from((state.durability + 9) / 5) + ticks as i32;
+    let cap = durability_units(i32::from(state.durability)) + OVERDRAWN_UNITS + ticks as i32;
     let heart = i32::from(state.effects.heart_and_soul_available());
     Term::new(0, [i32::from(state.cp), cap, 0, heart])
 }
@@ -244,7 +250,7 @@ impl Prices {
 
     fn perfection(self, effects: Effects) -> MaxPlus<i32> {
         if effects.trained_perfection_active() {
-            self.value(D.powi(4))
+            self.value(D.powi(PERFECTION_UNITS))
         } else if effects.trained_perfection_available() {
             // Spending the unused ability consumes one credited tick.
             optional_perfection().eval(self.coordinates(), UNIT)
@@ -300,6 +306,8 @@ fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
 struct PriceDomain {
     // Require each inequality g·p <= 0.
     inequalities: Vec<PriceCut>,
+    /// The most CP and durability units that `PriceTable::credit` counts.
+    largest_budget: [i64; 2],
 }
 impl PriceDomain {
     fn new(sim: &Settings, exact_heart: bool) -> Self {
@@ -313,7 +321,12 @@ impl PriceDomain {
             p.push([-i64::from(MasterMend::CP_COST), units.min(6), -1, 0]);
         }
         if sim.is_action_allowed::<Manipulation>() {
-            p.push([-i64::from(Manipulation::CP_COST), 8, -1, 0]);
+            p.push([
+                -i64::from(Manipulation::CP_COST),
+                MANIPULATION_UNITS.into(),
+                -1,
+                0,
+            ]);
         }
         if sim.is_action_allowed::<ImmaculateMend>() {
             p.push([-i64::from(ImmaculateMend::CP_COST), units, -1, 0]);
@@ -323,6 +336,15 @@ impl PriceDomain {
         }
         Self {
             inequalities: p.into_iter().map(|g| PriceCut { q: 0, g }).collect(),
+            largest_budget: [
+                sim.max_cp.into(),
+                i64::from(
+                    durability_units(i32::from(sim.max_durability))
+                        + OVERDRAWN_UNITS
+                        + MANIPULATION_UNITS
+                        + PERFECTION_UNITS,
+                ),
+            ],
         }
     }
 
@@ -333,6 +355,10 @@ impl PriceDomain {
         let mut tick = round(x[2])?;
         let heart = round(x[3])?;
         if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 {
+            return None;
+        }
+        let [max_cp, max_units] = self.largest_budget;
+        if i64::from(cp) * max_cp + i64::from(dur) * max_units > i64::from(LARGEST_CREDIT) {
             return None;
         }
         for h in self.inequalities.iter().skip(4) {
@@ -646,8 +672,7 @@ impl PriceTable {
     }
 
     fn credit(&self, state: SimulationState, k: usize) -> MaxPlus<i32> {
-        // At the domain limits, CP contributes at most 2000 * 100_000
-        // and durability at most (20 + 1 + 8 + 4) * 1_000_000.
+        // `PriceDomain::prices` limits the part for CP and durability to `LARGEST_CREDIT`.
         self.price.value(budget(state, k)) * self.perfection[perfection_index(state.effects)]
     }
 
@@ -731,18 +756,17 @@ impl Bound {
     }
 
     pub(super) fn build(
-        query: &Query<'_>,
+        settings: HorizonSettings,
         axis: Axis,
+        stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
-        let settings = query.settings();
-        let stop = query.stop();
         let sim = &settings.simulator_settings;
         let progress = usize::from(sim.max_progress);
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
-        let exact = match Graph::compile(settings, axis, true, stop) {
+        let exact = match Graph::compile(*settings, axis, true, stop) {
             Err(GraphError::Interrupted) => return Err(BoundError::Interrupted),
             graph => graph.ok().and_then(|g| {
                 let plan = PricePlan::for_graph(&g)?;
@@ -752,7 +776,7 @@ impl Bound {
         let (g, plan) = match exact {
             Some(exact) => exact,
             None => {
-                let g = Graph::compile(settings, axis, false, stop)?;
+                let g = Graph::compile(*settings, axis, false, stop)?;
                 let plan = PricePlan::for_graph(&g).ok_or(BoundError::Unavailable)?;
                 (g, plan)
             }

@@ -311,7 +311,6 @@ impl Graph {
             Ok(graph) => graph,
             Err(GraphError::Interrupted) => return Err(SolverException::Interrupted),
             Err(GraphError::TooLarge) => return Ok(Err(Refusal::GraphTooLarge)),
-            Err(GraphError::Unrepresentable) => return Ok(Err(Refusal::Unrepresentable)),
         };
         // A tick is a free edge here.
         let ticks = std::mem::take(&mut graph.tick);

@@ -112,13 +112,9 @@ The CLI example above reaches 96 of 120 quality in four lines. Set
 Either search can request the shared bound, so `Tropical / Pooled Bound`
 runs at most once per solve.
 
-The Tropical solver requires level 1–100, base progress
-and quality gains of 1–2,000, at most 2,000 CP and durability in multiples
-of five from 5 to 100. Required progress must be positive. The remaining
-quality target after initial quality must be 1–65,534. Positive Stellar
-Steady Hand charges require the action to be available. Unsupported settings
-return an error. Use the stock solver for those settings, including an
-already satisfied quality target.
+The Tropical solver requires level 1–100, a base quality gain of 1–14,316, and
+positive base progress, required progress and durability. Other settings return
+an error.
 
 For a native release build with checked arithmetic, debug assertions and
 panic unwinding, set the following Cargo overrides for that invocation.

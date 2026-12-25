@@ -9,6 +9,10 @@ use super::{
 use crate::SolverException;
 use std::ops::ControlFlow::{self, Break};
 
+/// The duration of a macro with more steps might not fit in a `u16`. No action takes more
+/// than 3 seconds.
+const MAX_STEPS: u16 = u16::MAX / 3;
+
 #[derive(Clone, Copy)]
 pub(super) struct Pass<'a> {
     pub solver: &'a ContourSolver<'a>,
@@ -42,6 +46,10 @@ impl SearchState {
         self.frontier.drop_unused(cut);
         let mut queued = self.frontier.pending.advance();
         let depth = queued.depth();
+        // The longest action combo has 3 steps.
+        if depth > MAX_STEPS - 3 {
+            return Err(SolverException::SearchQueueCapacityExceeded);
+        }
         for chunk in self.saved.take(depth).chunks {
             for label in chunk {
                 queued.push(label)?;

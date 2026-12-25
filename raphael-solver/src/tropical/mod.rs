@@ -64,9 +64,8 @@ impl<'a> TropicalSolver<'a> {
     /// length can settle the optimum, and an independent progress bound can
     /// exclude every finish. Resolve all other requests over all lengths.
     ///
-    /// Requires job level 1..=100, base gains 1..=2000,
-    /// positive progress, quality up to 65534, CP up to 2000 and durability from
-    /// 1 to 100. Charges require Stellar Steady Hand.
+    /// Requires job level 1..=100, positive base progress, base quality 1..=14316,
+    /// positive progress and positive durability.
     ///
     /// The solution callback receives only the final macro after replay.
     ///
@@ -76,7 +75,7 @@ impl<'a> TropicalSolver<'a> {
     /// - [SolverException::NoSolution] if no macro meets the settings.
     /// - [SolverException::Interrupted] for cancellation.
     /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
-    ///   than a `u32` can index.
+    ///   than a `u32` can index, or goes past 21,842 steps.
     /// - [SolverException::OutOfMemory] if there is no memory left for the search.
     /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {

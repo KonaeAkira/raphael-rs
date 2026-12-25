@@ -16,6 +16,17 @@ fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
 }
 
 #[test]
+fn a_tick_covers_repairs_and_active_great_strides() {
+    let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
+    // Enough for Master's Mend to restore durability to more than a node starts with.
+    s.simulator_settings.max_durability = 1000;
+    let g = graph(s, Axis::Progress, false);
+    // The start, a node without effects and a node with Great Strides.
+    let moves: Vec<_> = g.edges.iter().map(|row| row.single.len()).collect();
+    assert_eq!(moves, [1, 1, 0]);
+}
+
+#[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
     assert!(PricePlan::new(30).is_none());
     for (layers, prices, last) in [
@@ -44,9 +55,9 @@ fn continue_after_every_initial_length_is_excluded() {
     let stop = AtomicFlag::new();
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let bound = Bound::build(&query, Axis::Progress, &mut stats).unwrap();
+        let bound = Bound::build(checked, Axis::Progress, &stop, &mut stats).unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -100,10 +111,10 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.max_quality = 1000;
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut freed = Bound::build(&query, axis, &mut stats).unwrap();
-        let mut full = Bound::build(&query, axis, &mut stats).unwrap();
+        let mut freed = Bound::build(checked, axis, &stop, &mut stats).unwrap();
+        let mut full = Bound::build(checked, axis, &stop, &mut stats).unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in 14..=16 {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
@@ -319,6 +330,20 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             }
         }
     }
+}
+
+#[test]
+fn prices_keep_the_largest_credit() {
+    let mut s = settings(&[]);
+    s.simulator_settings.max_cp = 15_000;
+    let domain = PriceDomain::new(&s.simulator_settings, false);
+    let largest = i64::from(LARGEST_CREDIT) / 15_000;
+    assert!(domain.prices([largest, 0, 0, 0], i64::from(UNIT)).is_some());
+    assert!(
+        domain
+            .prices([largest + 1, 0, 0, 0], i64::from(UNIT))
+            .is_none()
+    );
 }
 
 #[test]

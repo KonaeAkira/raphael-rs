@@ -142,7 +142,8 @@ impl SimulationState {
 
         if A::INCREASES_STEP_COUNT {
             if state.effects.manipulation() != 0 {
-                state.durability = std::cmp::min(settings.max_durability, state.durability + 5);
+                state.durability =
+                    std::cmp::min(settings.max_durability, state.durability.saturating_add(5));
             }
             state.effects = state.effects.tick_down();
         }

@@ -18,7 +18,7 @@ use super::{
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
-    SolverException,
+    AtomicFlag, SolverException,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
@@ -28,14 +28,35 @@ use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
+use std::ops::Deref;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 /// A bound with more nodes is not built.
 const NODE_LIMIT: usize = 24_000;
+const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
+
+/// The settings with only the CP and durability that `MAX_HORIZON` steps can use. The search
+/// and the bounds that it builds must agree on them.
+#[derive(Clone, Copy)]
+struct HorizonSettings(CheckedSettings);
+
+impl HorizonSettings {
+    fn new(settings: CheckedSettings) -> Self {
+        Self(settings.for_steps(MAX_HORIZON))
+    }
+}
+
+impl Deref for HorizonSettings {
+    type Target = CheckedSettings;
+
+    fn deref(&self) -> &CheckedSettings {
+        &self.0
+    }
+}
 
 const PART: usize = CHUNK * 512;
 
@@ -150,7 +171,7 @@ fn into_parts(layer: Layer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
 struct Checks<'a> {
-    settings: &'a CheckedSettings,
+    settings: HorizonSettings,
     bound: LayerBound<'a>,
     quality_bound: Option<&'a PooledQualityBound>,
     durability: Option<&'a durability::Table>,
@@ -165,7 +186,7 @@ impl Checks<'_> {
             finished: Finished::Drop,
         };
         bound_table::expand(
-            self.settings,
+            &self.settings,
             labels,
             self.bound,
             rule,
@@ -177,7 +198,7 @@ impl Checks<'_> {
     fn child(&self, v: &Label, parent: u32, shared: &SharedAction<Frozen<'_>>) -> Option<Label> {
         let sim = &self.settings.simulator_settings;
         let bound = self.bound.after(shared.steps())?;
-        let child = shared.apply(self.settings, v.state)?;
+        let child = shared.apply(&self.settings, v.state)?;
         let state = child.state();
         let keep = if state.is_final(sim) {
             bound.is_end() && state.progress >= sim.max_progress && state.quality >= sim.max_quality
@@ -240,6 +261,7 @@ pub(super) enum HorizonResult {
 
 pub(super) struct HorizonSolver<'a> {
     query: &'a Query<'a>,
+    settings: HorizonSettings,
     bound: Bound,
     durability: OnceCell<Option<durability::Table>>,
 }
@@ -251,11 +273,12 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<HorizonResult, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon");
         let settings = query.settings();
+        let horizon_settings = HorizonSettings::new(settings);
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let axis = Axis::select(sim);
         let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
-        let bound = BoundError::optional(Bound::build(query, axis, stats))?;
+        let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
         drop(timer);
         // If no length up to the default horizon can finish, the required
         // progress may be out of reach at every length.
@@ -275,6 +298,7 @@ impl<'a> HorizonSolver<'a> {
         };
         let mut solver = Self {
             query,
+            settings: horizon_settings,
             bound,
             durability: OnceCell::new(),
         };
@@ -291,7 +315,8 @@ impl<'a> HorizonSolver<'a> {
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
-        query: &Query<'_>,
+        settings: HorizonSettings,
+        stop: &AtomicFlag,
         bound: LayerBound<'_>,
         durability: &'b OnceCell<Option<durability::Table>>,
         incoming: usize,
@@ -306,7 +331,7 @@ impl<'a> HorizonSolver<'a> {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
-                let built = durability::Table::build(query.settings(), query.stop(), stats);
+                let built = durability::Table::build(settings, stop, stats);
                 let built = BoundError::optional(built)?;
                 durability.get_or_init(|| built)
             }
@@ -322,7 +347,7 @@ impl<'a> HorizonSolver<'a> {
 
     fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
         let query = self.query;
-        let settings = query.settings();
+        let settings = self.settings;
         let stop = query.stop();
         let sim = &settings.simulator_settings;
         let initial = Label {
@@ -372,14 +397,14 @@ impl<'a> HorizonSolver<'a> {
                 let count = current.iter().map(Vec::len).sum::<usize>();
                 written_bytes += count * size_of::<Label>();
                 let durability =
-                    Self::durability_bound(query, bound, &self.durability, count, stats)?;
+                    Self::durability_bound(settings, stop, bound, &self.durability, count, stats)?;
                 // Bound transient storage even when one layer fans out widely.
                 for input in current {
                     if stop.is_set() {
                         return Err(SolverException::Interrupted);
                     }
                     let checks = Checks {
-                        settings: &settings,
+                        settings,
                         bound,
                         quality_bound: query.cached_quality_bound(),
                         durability,
