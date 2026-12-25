@@ -1,6 +1,8 @@
 //! An upper bound on the reward over all lengths, from prices alone.
 //!
 //! States that differ only in the turns left of Waste Not, Innovation or Veneration form a class.
+//! In adversarial mode every touch counts as Normal. States after a Poor touch are then never
+//! reached, and states that differ only in whether Poor can hit are in the same class.
 //! The monomial of a state counts the resources that it still holds. The term of a move is the
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
@@ -50,8 +52,12 @@ struct Key {
 
 impl Key {
     fn new(node: Node) -> Self {
-        let e = node.effects;
+        let mut e = node.effects;
         let bit = |turns, i| u8::from(turns > 0) << i;
+        // The guard only decides whether Poor can hit.
+        if e.quality_actions_allowed() {
+            e.set_special_quality_state(SpecialQualityState::Normal);
+        }
         Self {
             rest: e.with_waste_not(0).with_innovation(0).with_veneration(0),
             active: bit(e.waste_not(), 0) | bit(e.innovation(), 1) | bit(e.veneration(), 2),
@@ -101,16 +107,22 @@ impl Partition {
     }
 
     /// The moves of all nodes, each with its class.
+    ///
+    /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
+    /// therefore gives an upper bound. Only Poor leads to the nodes with `after_poor`, so their
+    /// moves are left out.
     fn moves(&self, g: &Graph) -> impl Iterator<Item = (usize, Move)> {
         let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
-        rows.flat_map(move |((&(class, before), row), &tick)| {
+        let rows = rows.zip(g.nodes()).filter(|(_, node)| !node.after_poor);
+        rows.flat_map(move |(((&(class, before), row), &tick), _)| {
             let before = before.powi(-1);
             let to = move |NodeId(id): NodeId, term: Holdings| {
                 let (child, after) = self.nodes[id];
                 let term = term * before * after;
                 (class, Move { child, term })
             };
-            let moves = row.single.iter().map(move |e| {
+            let normal = row.either.iter().map(|[normal, _]| normal);
+            let moves = row.single.iter().chain(normal).map(move |e| {
                 let uses = |limited| i32::from(e.limited == Some(limited));
                 let powers = [
                     -e.cp,
@@ -178,11 +190,7 @@ pub(super) struct Classes<'a> {
 }
 
 impl<'a> Classes<'a> {
-    /// Return `None` if a touch can have two outcomes.
-    pub(super) fn new(g: &'a Graph) -> Option<Self> {
-        if g.edges.iter().any(|row| !row.either.is_empty()) {
-            return None;
-        }
+    pub(super) fn new(g: &'a Graph) -> Self {
         let partition = Partition::new(g.nodes());
         let keys = &partition.keys;
         let free = |child| Move {
@@ -223,10 +231,10 @@ impl<'a> Classes<'a> {
             let weaker = key.weaker().filter_map(|key| partition.ids.get(&key));
             moves.extend(weaker.map(|&child| free(child)));
         }
-        Some(Self {
+        Self {
             sim: &g.settings.simulator_settings,
             moves,
-        })
+        }
     }
 
     /// Whether some prices show that no macro covers `demand` and gains `reward`.

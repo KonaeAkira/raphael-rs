@@ -844,10 +844,7 @@ impl Bound {
             // The first price is enough for easy crafts. For the others, check whether any length
             // that Horizon tries can reach the cap before building more tables. If none can,
             // Contour solves the craft.
-            if prices.tables.len() == 1
-                && Classes::new(&prices.g)
-                    .is_some_and(|classes| classes.exclude(demand, reward, stop))
-            {
+            if prices.tables.len() == 1 && Classes::new(&prices.g).exclude(demand, reward, stop) {
                 return Err(BoundError::Unavailable);
             }
         }

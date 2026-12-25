@@ -34,6 +34,7 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
     sim.max_durability = 5 * rng.random_range(2..=8);
     sim.max_progress = rng.random_range(50..=600);
     sim.max_quality = 60_000;
+    sim.adversarial = rng.random();
     if actions.contains(&Action::StellarSteadyHand) {
         sim.stellar_steady_hand_charges = rng.random_range(1..=2);
     }
@@ -65,7 +66,7 @@ fn no_quality_of_a_legal_macro_is_excluded() {
     let mut rng = StdRng::seed_from_u64(0);
     let stop = AtomicFlag::new();
     let (mut checked, mut excluded) = (0, 0);
-    for _ in 0..60 {
+    for _ in 0..120 {
         let s = random_settings(&mut rng);
         let sim = &s.simulator_settings;
         let Some(quality) = best_quality(&s, SimulationState::new(sim), 6) else {
@@ -77,7 +78,7 @@ fn no_quality_of_a_legal_macro_is_excluded() {
             (Axis::Quality, false),
         ] {
             let g = graph(s, axis, exact_heart);
-            let classes = Classes::new(&g).unwrap();
+            let classes = Classes::new(&g);
             let exclude = |quality: u16| {
                 let progress = i32::from(sim.max_progress);
                 let (demand, reward) = g.relaxation.project(progress, quality.into());
@@ -89,9 +90,39 @@ fn no_quality_of_a_legal_macro_is_excluded() {
         }
     }
     assert!(
-        checked > 60 && excluded > checked / 2,
+        checked > 120 && excluded > checked / 2,
         "{excluded} of {checked}"
     );
+}
+
+#[test]
+fn adversarial_mode_has_the_moves_of_normal_mode() {
+    // `ACTIONS` has no touch combos. If only the first touch of a combo can be Poor, the combo has
+    // one outcome and gains less than in normal mode.
+    let mut rng = StdRng::seed_from_u64(2);
+    let mut pairs = 0;
+    for i in 0..40 {
+        let mut s = random_settings(&mut rng);
+        let axis = [Axis::Progress, Axis::Quality][i % 2];
+        let [normal, adversarial] = [false, true].map(|adversarial| {
+            s.simulator_settings.adversarial = adversarial;
+            let g = graph(s, axis, true);
+            pairs += g.edges.iter().map(|row| row.either.len()).sum::<usize>();
+            let keys = Partition::new(g.nodes()).keys;
+            let moves = Classes::new(&g).moves.into_iter().map(|moves| {
+                let moves = moves.into_iter().map(|m| (keys[m.child], m.term));
+                moves.collect::<Vec<_>>()
+            });
+            std::iter::zip(keys.clone(), moves).collect::<FxHashMap<_, _>>()
+        });
+        assert_eq!(normal.len(), adversarial.len());
+        for (key, moves) in &normal {
+            let others = &adversarial[key];
+            assert_eq!(moves.len(), others.len(), "{s:?}");
+            assert!(moves.iter().all(|m| others.contains(m)), "{s:?}");
+        }
+    }
+    assert!(pairs > 1000, "{pairs}");
 }
 
 #[test]
@@ -100,7 +131,7 @@ fn fewer_moves_do_not_lower_the_value() {
     let (mut finite, mut fewer) = (0, 0);
     for _ in 0..40 {
         let g = graph(random_settings(&mut rng), Axis::Progress, false);
-        let kept = Classes::new(&g).unwrap();
+        let kept = Classes::new(&g);
         let mut moves = vec![Vec::new(); kept.moves.len()];
         for (class, m) in Partition::new(g.nodes()).moves(&g) {
             moves[class].push(m);
@@ -192,7 +223,7 @@ fn the_last_action_can_overdraw_durability() {
         });
     assert!(end.durability == 0 && end.progress > 0);
     let g = graph(s, Axis::Quality, false);
-    let classes = Classes::new(&g).unwrap();
+    let classes = Classes::new(&g);
     let exclude = |progress| classes.exclude(0, progress, &AtomicFlag::new());
     assert!(!exclude(end.progress.into()));
     assert!(exclude(i32::from(end.progress) + 1));
@@ -233,20 +264,20 @@ fn small_crafts_have_the_expected_bound() {
             stellar_steady_hand_charges: actions.contains(&StellarSteadyHand).into(),
             ..s.simulator_settings
         };
-        let g = graph(s, Axis::Progress, false);
-        let classes = Classes::new(&g).unwrap();
-        let exclude = |quality| {
-            let (demand, reward) = g.relaxation.project(121, quality);
-            classes.exclude(demand, reward, &AtomicFlag::new())
-        };
-        assert!(!exclude(quality), "{actions:?}");
-        assert!(exclude(quality + 1), "{actions:?}");
+        // The bound counts every touch as Normal, so it is the same in adversarial mode.
+        for adversarial in [false, true] {
+            s.simulator_settings.adversarial = adversarial;
+            let g = graph(s, Axis::Progress, false);
+            let classes = Classes::new(&g);
+            let exclude = |quality| {
+                let (demand, reward) = g.relaxation.project(121, quality);
+                classes.exclude(demand, reward, &AtomicFlag::new())
+            };
+            assert!(!exclude(quality), "adversarial: {adversarial}, {actions:?}");
+            assert!(
+                exclude(quality + 1),
+                "adversarial: {adversarial}, {actions:?}"
+            );
+        }
     }
-}
-
-#[test]
-fn a_touch_with_two_outcomes_has_no_classes() {
-    let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
-    s.simulator_settings.adversarial = true;
-    assert!(Classes::new(&graph(s, Axis::Progress, false)).is_none());
 }
