@@ -239,13 +239,13 @@ fn a_scale_covers_every_quality_up_to_its_target() {
     }
 }
 
-fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
+fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: bool) {
     let stop = AtomicFlag::new();
     let mut settings = crate::tropical::tests::settings(&[]);
     let sim = &mut settings.simulator_settings;
     sim.max_cp = 120;
     sim.max_durability = 40;
-    sim.max_progress = 5000;
+    sim.max_progress = max_progress;
     sim.max_quality = 6000;
     sim.base_progress = 250;
     sim.base_quality = 250;
@@ -313,7 +313,7 @@ fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
 
 #[test]
 fn a_block_stores_the_maximum_of_its_layers() {
-    check_blocks(ActionMask::regular(), false);
+    check_blocks(ActionMask::regular(), 5000, false);
 }
 
 // The longest delay here belongs to Preparatory Touch when Poor can hit it. The combo
@@ -329,7 +329,7 @@ fn blocks_keep_the_layers_that_only_a_pair_reads() {
         WasteNot,
     ];
     let mask = actions.iter().fold(ActionMask::none(), |m, &a| m.add(a));
-    check_blocks(mask, true);
+    check_blocks(mask, 2000, true);
 }
 
 mod priced_examples {
@@ -606,19 +606,22 @@ fn budget_and_demand_match_integer_division() {
 }
 
 #[test]
-fn a_craft_that_cannot_finish_has_no_bound_at_any_target() {
+fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
     use Action::*;
     let stop = AtomicFlag::new();
     for target in [1000, u16::MAX - 1, u16::MAX] {
         for adversarial in [false, true] {
             let mut s = settings(&[BasicTouch, PreparatoryTouch, Innovation, BasicSynthesis]);
             let sim = &mut s.simulator_settings;
-            // The durability allows four actions, and the craft needs five. The table lets
-            // CP pay for durability, so the CP must be too low for a fifth action.
-            (sim.max_progress, sim.max_cp) = (600, 90);
+            // The craft needs five actions, and each takes 10 durability. The table lets CP pay
+            // for durability, so the CP must be too low for that.
+            (sim.max_progress, sim.max_cp, sim.max_durability) = (600, 90, 50);
             (sim.max_quality, sim.base_quality) = (target, 1446);
             sim.adversarial = adversarial;
-            let state = SimulationState::new(sim);
+            let state = SimulationState {
+                durability: 40,
+                ..SimulationState::new(sim)
+            };
             let settings = CheckedSettings::new(s).unwrap();
             let bound = Bound::construct(settings, &stop, &mut Statistics::default())
                 .unwrap()

@@ -116,15 +116,23 @@ fn a_rejected_root_cannot_supply_crossings() {
 fn a_craft_that_cannot_finish_is_not_searched() {
     let stop = AtomicFlag::new();
     for target in [0, 100, u16::MAX] {
-        let mut stats = Statistics::default();
-        let mut settings = synthesis_only();
-        let sim = &mut settings.simulator_settings;
-        // The durability allows two of the three actions that the craft needs.
-        (sim.max_progress, sim.max_quality) = (300, target);
-        let query = Query::new(settings, &stop, &|_| {}).unwrap();
-        let result = ContourSolver::solve(&query, &mut stats);
-        assert_eq!(result.err(), Some(SolverException::NoSolution));
-        assert_eq!(stats.expanded_labels, 0);
+        // The durability allows two of the three actions that the craft needs. `strips` shows this
+        // before the table is filled.
+        let mut short = synthesis_only();
+        short.simulator_settings.max_progress = 300;
+        // The craft needs two actions. The last value of `from_root` allows both, but `of_macro`
+        // shows that too little is left for the second one.
+        let mut second = crate::tropical::tests::settings(&[Action::PrudentSynthesis]);
+        let sim = &mut second.simulator_settings;
+        (sim.max_cp, sim.max_durability, sim.max_progress) = (36, 5, 360);
+        for mut settings in [short, second] {
+            let mut stats = Statistics::default();
+            settings.simulator_settings.max_quality = target;
+            let query = Query::new(settings, &stop, &|_| {}).unwrap();
+            let result = ContourSolver::solve(&query, &mut stats);
+            assert_eq!(result.err(), Some(SolverException::NoSolution));
+            assert_eq!(stats.expanded_labels, 0);
+        }
     }
 }
 

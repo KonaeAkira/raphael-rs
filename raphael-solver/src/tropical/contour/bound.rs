@@ -28,8 +28,8 @@ use wide::i32x8;
 
 const W: usize = 8;
 
-/// Why a table was not built. Cancellation is a `SolverException` instead,
-/// because no other table should be tried after it.
+/// Why a table was not built. Cancellation and a craft that cannot finish are a
+/// `SolverException` instead, because no other table should be tried after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
     /// More than `GRAPH_LIMIT` effect states.

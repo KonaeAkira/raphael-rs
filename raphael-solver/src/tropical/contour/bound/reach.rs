@@ -202,11 +202,29 @@ impl Values {
     }
 }
 
-/// The most progress with each budget up to the budget of the root. `u16::MAX` means that much
-/// or more.
+/// An upper limit on progress. `u16::MAX` means that there is no limit.
+///
+/// The type makes formal verification easier, because only `within` interprets the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Most(u16);
+
+impl Most {
+    /// The part of `target` that the limit allows.
+    fn within(self, target: usize) -> usize {
+        match self.0 {
+            u16::MAX => target,
+            value => target.min(value.into()),
+        }
+    }
+}
+
+/// The most progress with each budget up to the budget of the root.
 struct Reach {
-    from_root: Vec<u16>,
-    from_any: Vec<u16>,
+    from_root: Vec<Most>,
+    from_any: Vec<Most>,
+    /// The most progress of a macro. The last value of `from_root` can be higher, because
+    /// `Walk::ToState` ignores `Arc::start`.
+    of_macro: Most,
 }
 
 impl Reach {
@@ -219,8 +237,11 @@ impl Reach {
         };
         merged.fill(Walk::ToState, &mut table, stop)?;
         let start = table.position(0, 0);
-        let from_root = table.values[start..=start + h].to_vec();
+        let from_root = (table.values[start..=start + h].iter())
+            .map(|&value| Most(value))
+            .collect();
         merged.fill(Walk::FromState, &mut table, stop)?;
+        let of_macro = Most(table.values[start + h]);
         let mut from_any = vec![0; h + 1];
         for row in table.rows() {
             for (most, &value) in from_any.iter_mut().zip(row) {
@@ -229,7 +250,8 @@ impl Reach {
         }
         Ok(Ok(Self {
             from_root,
-            from_any,
+            from_any: from_any.into_iter().map(Most).collect(),
+            of_macro,
         }))
     }
 
@@ -237,17 +259,19 @@ impl Reach {
     /// `target` minus the most progress made before it. It cannot finish if it needs more than
     /// the most progress that is still possible.
     fn strip(&self, t: usize, target: usize) -> Strip {
-        let limit = |value| match value {
-            u16::MAX => target,
-            value => target.min(value.into()),
-        };
-        let made = limit(self.from_root[self.from_root.len() - 1 - t]);
-        Strip::covering(target - made, limit(self.from_any[t]))
+        let made = self.from_root[self.from_root.len() - 1 - t];
+        Strip::covering(
+            target - made.within(target),
+            self.from_any[t].within(target),
+        )
     }
 }
 
 /// The columns of each layer up to the budget of the root, which must be the first row. The first
 /// column never decreases from one layer to the next.
+///
+/// Return `NoSolution` if `Reach` shows that no macro makes the progress of `target`. The limits of
+/// `Reach` can be too high, so the table can still show this for other crafts.
 pub(super) fn strips(
     rows: &[Row],
     target: usize,
@@ -257,6 +281,9 @@ pub(super) fn strips(
         Ok(reach) => reach,
         Err(reason) => return Ok(Err(reason)),
     };
+    if reach.of_macro.within(target) < target {
+        return Err(SolverException::NoSolution);
+    }
     let strips: Vec<_> = (0..reach.from_any.len())
         .map(|t| reach.strip(t, target))
         .collect();
@@ -348,15 +375,17 @@ mod tests {
                 })
                 .collect();
             let from_root = reference(&rows, Walk::ToState);
-            let from_root: Vec<_> = from_root.iter().map(|row| row[0]).collect();
+            let from_root: Vec<_> = from_root.iter().map(|row| Most(row[0])).collect();
             let from_any = reference(&rows, Walk::FromState);
+            let of_macro = Most(from_any[h as usize][0]);
             let from_any: Vec<_> = (from_any.iter())
-                .map(|row| *row.iter().max().unwrap())
+                .map(|row| Most(*row.iter().max().unwrap()))
                 .collect();
 
             let exact = reach(&rows);
             assert_eq!(exact.from_root, from_root);
             assert_eq!(exact.from_any, from_any);
+            assert_eq!(exact.of_macro, of_macro);
 
             for row in &mut rows {
                 row.group = group(rng.random_range(0..3));
@@ -364,6 +393,7 @@ mod tests {
             let merged = reach(&rows);
             assert!(merged.from_root.iter().zip(from_root).all(|(&a, b)| a >= b));
             assert!(merged.from_any.iter().zip(from_any).all(|(&a, b)| a >= b));
+            assert!(merged.of_macro >= of_macro);
         }
     }
 
@@ -377,7 +407,8 @@ mod tests {
         });
         let stop = AtomicFlag::new();
         let mut rng = StdRng::seed_from_u64(2);
-        for _ in 0..20 {
+        let mut tables = 0;
+        for _ in 0..40 {
             let mut chosen: Vec<_> = actions.choose_multiple(&mut rng, 10).copied().collect();
             chosen.push(Action::BasicSynthesis);
             let mut settings = settings(&chosen);
@@ -394,7 +425,11 @@ mod tests {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
             };
-            let mut plan = graph.plan(grid, &stop).unwrap().unwrap();
+            let mut plan = match graph.plan(grid, &stop) {
+                Err(SolverException::NoSolution) => continue,
+                plan => plan.unwrap().unwrap(),
+            };
+            tables += 1;
             let limit = reach(&plan.rows).from_any;
 
             let target = plan
@@ -409,17 +444,19 @@ mod tests {
             for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
                 for row in table.values[layer[0]..layer[1]].chunks(every_column.width()) {
                     let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
-                    assert!(last.is_none_or(|column| column <= limit.into()));
+                    assert!(last.is_none_or(|column| column <= limit.within(every_column.width())));
                 }
             }
         }
+        assert!(tables > 0);
     }
 
     #[test]
     fn a_strip_covers_the_columns_between_the_two_limits() {
         let reach = Reach {
-            from_root: vec![0, 8, 24, 40],
-            from_any: vec![0, 40, 48, 72],
+            from_root: [0, 8, 24, 40].map(Most).to_vec(),
+            from_any: [0, 40, 48, 72].map(Most).to_vec(),
+            of_macro: Most(72),
         };
         let strips = [0, 1, 2, 3].map(|t| {
             let strip = reach.strip(t, 50);
@@ -445,10 +482,21 @@ mod tests {
     #[test]
     fn an_action_before_a_state_can_need_more_budget_than_the_walk_used() {
         let reach = reach(&[row(10, vec![arc(0, 50, 2, 10)])]);
-        assert_eq!(reach.from_root[..5], [0, 0, 50, 50, 100]);
-        assert_eq!(reach.from_any[9..], [0, 50]);
+        assert_eq!(reach.from_root[..5], [0, 0, 50, 50, 100].map(Most));
+        assert_eq!(reach.from_any[9..], [0, 50].map(Most));
+        assert_eq!(reach.of_macro, Most(50));
         // One action uses 2 of the 10 units and lowers the demand from 70 to 20.
         assert!(reach.strip(8, 70).contains(20));
+    }
+
+    #[test]
+    fn a_craft_without_enough_budget_has_no_solution() {
+        // Five actions fit in the budget.
+        let rows = [row(10, vec![arc(0, 50, 2, 2)])];
+        let stop = AtomicFlag::new();
+        assert!(matches!(strips(&rows, 250, &stop), Ok(Ok(_))));
+        let result = strips(&rows, 251, &stop);
+        assert!(matches!(result, Err(SolverException::NoSolution)));
     }
 
     #[test]
@@ -461,6 +509,7 @@ mod tests {
     fn cancellation_abandons_strip_construction() {
         let stop = AtomicFlag::new();
         stop.set();
-        assert!(strips(&[row(419, Vec::new())], 112, &stop).is_err());
+        let result = strips(&[row(419, Vec::new())], 112, &stop);
+        assert!(matches!(result, Err(SolverException::Interrupted)));
     }
 }

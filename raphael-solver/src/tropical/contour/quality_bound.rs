@@ -24,7 +24,7 @@ impl Ceiling {
     /// which means that the craft cannot finish.
     ///
     /// A missing table has its own function, `without_table`. This makes formal verification
-    /// easier, because only `from_root` can report that there is no solution.
+    /// easier, because `without_table` cannot report that there is no solution.
     pub(super) fn from_root(target: u16, bound: Option<u32>) -> Option<Self> {
         let upper = bound?.min(u32::from(target)) as u16;
         Some(Self { target, upper })
