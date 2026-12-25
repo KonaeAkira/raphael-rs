@@ -87,12 +87,8 @@ fn rinascita_3700_3280() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 6205,
-                processed_nodes: 521,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 8547,
-                values: 152814,
+                inserted_nodes: 10879,
+                processed_nodes: 873,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 963412,
@@ -140,12 +136,8 @@ fn pactmaker_3240_3130() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 48373,
-                processed_nodes: 4898,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 8547,
-                values: 141002,
+                inserted_nodes: 102625,
+                processed_nodes: 6368,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 823612,
@@ -195,12 +187,8 @@ fn pactmaker_3240_3130_heart_and_soul() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 8506,
-                processed_nodes: 624,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 16999,
-                values: 253941,
+                inserted_nodes: 14547,
+                processed_nodes: 797,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 1698560,
@@ -248,12 +236,8 @@ fn diadochos_4021_3660() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 8972,
-                processed_nodes: 1739,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 8547,
-                values: 213586,
+                inserted_nodes: 35609,
+                processed_nodes: 2480,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 893512,
@@ -301,12 +285,8 @@ fn indagator_3858_4057() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 27833,
-                processed_nodes: 3555,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 8547,
-                values: 175793,
+                inserted_nodes: 72757,
+                processed_nodes: 5759,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 977392,
@@ -354,12 +334,8 @@ fn rarefied_tacos_de_carne_asada_4785_4758() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 472514,
-                processed_nodes: 71570,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 575141,
+                inserted_nodes: 513904,
+                processed_nodes: 80989,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 953132,
@@ -409,12 +385,8 @@ fn stuffed_peppers_2() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 48864,
+                inserted_nodes: 57806,
                 processed_nodes: 2788,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 395149,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 727756,
@@ -466,12 +438,8 @@ fn stuffed_peppers_2_heart_and_soul() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 222339,
+                inserted_nodes: 280143,
                 processed_nodes: 12015,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 56663,
-                values: 746108,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 1547822,
@@ -523,12 +491,8 @@ fn stuffed_peppers_2_quick_innovation() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 49844,
+                inserted_nodes: 58760,
                 processed_nodes: 2788,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 395149,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 1477118,
@@ -576,12 +540,8 @@ fn rakaznar_lapidary_hammer_4462_4391() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 3744,
+                inserted_nodes: 5229,
                 processed_nodes: 261,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 721027,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 752797,
@@ -629,12 +589,8 @@ fn black_star_4048_3997() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 156237,
+                inserted_nodes: 187691,
                 processed_nodes: 10239,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 4743,
-                values: 27865,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 448696,
@@ -682,12 +638,8 @@ fn claro_walnut_lumber_4900_4800() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 532902,
+                inserted_nodes: 644883,
                 processed_nodes: 28651,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 13237,
-                values: 42788,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 632781,
@@ -735,12 +687,8 @@ fn rakaznar_lapidary_hammer_4900_4800() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 5958,
+                inserted_nodes: 6811,
                 processed_nodes: 362,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 589527,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 654141,
@@ -788,12 +736,8 @@ fn rarefied_tacos_de_carne_asada_4966_4817() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 15958,
+                inserted_nodes: 18041,
                 processed_nodes: 930,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 28453,
-                values: 570875,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 620202,
@@ -841,12 +785,8 @@ fn archeo_kingdom_broadsword_4966_4914() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 281367,
+                inserted_nodes: 340286,
                 processed_nodes: 15518,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 24649,
-                values: 697358,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 871417,
@@ -894,12 +834,8 @@ fn hardened_survey_plank_5558_5216() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1365024,
-                processed_nodes: 177022,
-            },
-            finish_solver_stats: FinishSolverStats {
-                states: 5689,
-                values: 62908,
+                inserted_nodes: 3670266,
+                processed_nodes: 180907,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states_on_main: 1000719,
