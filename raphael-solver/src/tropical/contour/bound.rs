@@ -32,7 +32,7 @@ const W: usize = 8;
 /// `SolverException` instead, because no other table should be tried after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refusal {
-    /// More than `GRAPH_LIMIT` effect states.
+    /// More effect states than the limit.
     GraphTooLarge,
     /// More than `TABLE_CELLS` cells.
     TableTooLarge,
@@ -237,7 +237,6 @@ impl Specialists {
 
 impl Relaxation for Specialists {
     type Edge = Edge;
-    const NODE_LIMIT: usize = policy::GRAPH_LIMIT;
 
     fn key(self, mut e: Effects) -> Effects {
         if let Self::Priced {
@@ -304,8 +303,9 @@ impl Graph {
         settings: CheckedSettings,
         stop: &AtomicFlag,
         specialists: Specialists,
+        node_limit: usize,
     ) -> Result<Result<Self, Refusal>, SolverException> {
-        let mut graph = match Self::build(specialists, settings, stop) {
+        let mut graph = match Self::build(specialists, settings, node_limit, stop) {
             Ok(graph) => graph,
             Err(GraphError::Interrupted) => return Err(SolverException::Interrupted),
             Err(GraphError::TooLarge) => return Ok(Err(Refusal::GraphTooLarge)),
@@ -1077,7 +1077,7 @@ impl Layout {
 
     // Blocks of several layers are allocated together with the window and
     // the layer being filled.
-    fn fitting(&self) -> Option<FittingLayout<'_>> {
+    fn cells(&self) -> usize {
         let mut cells = self.stored();
         if !self.blocks.store_each_layer() {
             cells = self
@@ -1087,7 +1087,11 @@ impl Layout {
                 .fold(cells, usize::saturating_add)
                 .saturating_add(self.widest());
         }
-        (cells <= policy::TABLE_CELLS).then_some(FittingLayout(self))
+        cells
+    }
+
+    fn fitting(&self) -> Option<FittingLayout<'_>> {
+        (self.cells() <= policy::TABLE_CELLS).then_some(FittingLayout(self))
     }
 }
 
@@ -1209,6 +1213,33 @@ impl Graph {
         Table::build(plan.with_blocks(layers.try_into().ok()?)?, stop)
             .ok()?
             .ok()
+    }
+
+    /// The most nodes with which the smallest table of the exact graph is likely to fit.
+    /// `self` prices the specialist actions. Both graphs need nearly the same number of cells for
+    /// each node (within 6% in measurements).
+    fn exact_node_limit(
+        &self,
+        progress_scale: i32,
+        stop: &AtomicFlag,
+    ) -> Result<usize, SolverException> {
+        let [.., cp_step] = policy::QUANTA;
+        let grid = Grid {
+            cp_step,
+            progress_scale,
+        };
+        let plan = match self.plan(grid, stop)? {
+            Ok(plan) => plan,
+            Err(Refusal::TableTooLarge) => return Ok(0),
+            Err(_) => return Ok(policy::GRAPH_LIMIT),
+        };
+        let layers = NonZeroUsize::new((policy::BLOCK_CP / cp_step) as usize);
+        let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
+            return Ok(0);
+        };
+        let nodes = policy::TABLE_CELLS as u64 * self.nodes().len() as u64
+            / plan.layout.cells().max(1) as u64;
+        Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
     }
 
     // Try single layers at every CP step before blocks. Blocks at 1 CP give a
@@ -1573,23 +1604,30 @@ impl Bound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Result<Self, Refusal>, SolverException> {
-        let priced = Specialists::priced(&settings.simulator_settings);
+        let priced = Specialists::priced(&settings.simulator_settings)
+            .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
+            .transpose()?;
         // In measurements, wider columns cost more labels than pricing did.
         let exact_widths = if priced.is_some() {
             1
         } else {
             policy::WIDTHS.len()
         };
+        let node_limit = match &priced {
+            Some(Ok(graph)) => graph.exact_node_limit(policy::WIDTHS[exact_widths - 1], stop)?,
+            _ => policy::GRAPH_LIMIT,
+        };
+        let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit)?;
         let choices = [
-            (Some(Specialists::Exact), &policy::WIDTHS[..exact_widths]),
+            (Some(exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
         let mut refusal = Refusal::TableTooLarge;
-        for (specialists, widths) in choices {
-            let Some(specialists) = specialists else {
+        for (graph, widths) in choices {
+            let Some(graph) = graph else {
                 continue;
             };
-            let graph = match Graph::compile(settings, stop, specialists)? {
+            let graph = match graph {
                 Ok(graph) => graph,
                 Err(reason) => {
                     refusal = reason;
@@ -1612,9 +1650,14 @@ impl Bound {
         progress_scale: i32,
         stats: &mut Statistics,
     ) -> Option<Self> {
-        let graph = Graph::compile(query.settings(), query.stop(), Specialists::Exact)
-            .ok()?
-            .ok()?;
+        let graph = Graph::compile(
+            query.settings(),
+            query.stop(),
+            Specialists::Exact,
+            policy::GRAPH_LIMIT,
+        )
+        .ok()?
+        .ok()?;
         let table = graph.try_grid(
             Grid {
                 cp_step: 2,

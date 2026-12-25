@@ -256,6 +256,7 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         CheckedSettings::new(settings).unwrap(),
         &stop,
         Specialists::Exact,
+        policy::GRAPH_LIMIT,
     )
     .unwrap()
     .unwrap();
@@ -351,15 +352,23 @@ mod priced_examples {
         sim.stellar_steady_hand_charges = 3;
         for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
             settings.simulator_settings.max_progress = max_progress;
-            let bound = Bound::construct(
-                CheckedSettings::new(settings).unwrap(),
-                &stop,
-                &mut Statistics::default(),
-            )
-            .unwrap()
-            .unwrap();
+            let settings = CheckedSettings::new(settings).unwrap();
+            let bound = Bound::construct(settings, &stop, &mut Statistics::default())
+                .unwrap()
+                .unwrap();
             assert_eq!(bound.graph.relaxation, expected);
             assert!(bound.table.blocks.layers.get() > 1);
+
+            let compile = |specialists, node_limit| {
+                Graph::compile(settings, &stop, specialists, node_limit).unwrap()
+            };
+            let limit = compile(priced, policy::GRAPH_LIMIT)
+                .unwrap()
+                .exact_node_limit(policy::WIDTHS[0], &stop)
+                .unwrap();
+            assert!(compile(Specialists::Exact, policy::GRAPH_LIMIT).is_ok());
+            let fits = compile(Specialists::Exact, limit).is_ok();
+            assert_eq!(fits, expected == Specialists::Exact);
         }
     }
 
@@ -401,9 +410,14 @@ mod priced_examples {
                 progress_scale,
             };
             for layers in [1, 3, 6] {
-                let graph = Graph::compile(CheckedSettings::new(settings).unwrap(), &stop, priced)
-                    .unwrap()
-                    .unwrap();
+                let graph = Graph::compile(
+                    CheckedSettings::new(settings).unwrap(),
+                    &stop,
+                    priced,
+                    policy::GRAPH_LIMIT,
+                )
+                .unwrap()
+                .unwrap();
                 let table = graph.try_grid(grid, layers, &stop).unwrap();
                 let table = graph.finish(table, &mut Statistics::default());
                 for (&s, &score) in &best {

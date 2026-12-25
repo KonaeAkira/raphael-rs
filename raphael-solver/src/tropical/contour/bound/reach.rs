@@ -418,7 +418,7 @@ mod tests {
             sim.max_progress = rng.random_range(100..=1500);
             sim.adversarial = rng.random();
             let settings = CheckedSettings::new(settings).unwrap();
-            let graph = Graph::compile(settings, &stop, Specialists::Exact)
+            let graph = Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT)
                 .unwrap()
                 .unwrap();
             let grid = Grid {

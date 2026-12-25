@@ -132,7 +132,6 @@ impl Grid {
 
 impl Relaxation for Grid {
     type Edge = Edge;
-    const NODE_LIMIT: usize = super::NODE_LIMIT;
 
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
@@ -243,7 +242,7 @@ impl Graph {
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
         let grid = Grid::new(&settings.simulator_settings, axis, exact_heart);
-        let mut graph = Self::build(grid, settings, stop)?;
+        let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
                 e.child,
