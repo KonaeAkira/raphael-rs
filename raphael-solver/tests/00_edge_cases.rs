@@ -231,8 +231,8 @@ fn large_progress_quality_increase() {
                 processed_nodes: 19,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 2403440,
-                values: 8887585,
+                states: 2402993,
+                values: 8886078,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 1140,

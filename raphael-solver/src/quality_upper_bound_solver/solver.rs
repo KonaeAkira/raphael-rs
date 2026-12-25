@@ -124,7 +124,9 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 effects: template_data.effects,
             };
             let mut push_successor = |new_state: ReducedState| {
-                for cuq in 0..=new_state.compressed_unreliable_quality {
+                // Need to cover `cuq - 1` as well because of rounding.
+                let cuq = new_state.compressed_unreliable_quality;
+                for cuq in cuq.saturating_sub(1)..=cuq {
                     let new_template_data = TemplateData::new(new_state.effects, cuq);
                     let known_cp = max_instantiated_cp
                         .get(&new_template_data)
