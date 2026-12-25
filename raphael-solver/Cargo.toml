@@ -17,7 +17,6 @@ log = { workspace = true }
 serde = { workspace = true, optional = true }
 web-time = { workspace = true }
 wide = "0.8.2"
-nunny = "0.2.2"
 strum = "0.27"
 smallvec = { version = "1.15.1", features = ["const_generics", "union"] }
 bump-scope = "2.2.0"

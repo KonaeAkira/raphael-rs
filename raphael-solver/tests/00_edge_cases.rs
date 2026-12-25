@@ -88,7 +88,7 @@ fn unsolvable() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 62567,
-                values: 278354,
+                values: 270695,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -136,7 +136,7 @@ fn zero_quality() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 47358,
-                values: 179238,
+                values: 174900,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -179,16 +179,16 @@ fn max_quality() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 118979,
-                processed_nodes: 7027,
+                inserted_nodes: 135594,
+                processed_nodes: 8174,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 417942,
-                values: 2282420,
+                states: 416500,
+                values: 2188755,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 70212,
-                values: 451616,
+                values: 434314,
             },
         }
     "#]];
@@ -231,12 +231,12 @@ fn large_progress_quality_increase() {
                 processed_nodes: 19,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 2402993,
-                values: 8886078,
+                states: 2242423,
+                values: 7724331,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 1140,
-                values: 3796,
+                values: 3769,
             },
         }
     "#]];
@@ -324,16 +324,16 @@ fn issue_216_steplbsolver_crash() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 458060,
-                processed_nodes: 21747,
+                inserted_nodes: 465823,
+                processed_nodes: 22140,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 318684,
-                values: 1268614,
+                states: 318011,
+                values: 1238748,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 60874,
-                values: 263684,
+                values: 256212,
             },
         }
     "#]];
@@ -440,11 +440,11 @@ fn daring_touch_interrupted_combo() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 36036,
-                values: 46970,
+                values: 46722,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 5478,
-                values: 11681,
+                values: 11508,
             },
         }
     "#]];
@@ -498,12 +498,12 @@ fn low_level_steplbsolver_crash() {
                 processed_nodes: 3,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1112,
-                values: 2552,
+                states: 1074,
+                values: 1874,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 0,
-                values: 0,
+                states: 23,
+                values: 40,
             },
         }
     "#]];
@@ -540,16 +540,16 @@ fn solution_must_reach_target_quality() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 3677,
-                processed_nodes: 3128,
+                inserted_nodes: 7301,
+                processed_nodes: 5949,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1024274,
-                values: 22053927,
+                states: 1024266,
+                values: 20795551,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 1187301,
-                values: 12272021,
+                values: 11812664,
             },
         }
     "#]];
@@ -590,16 +590,16 @@ fn high_max_stellar_steady_hand_charges() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 52592848,
-                processed_nodes: 14909227,
+                inserted_nodes: 52660942,
+                processed_nodes: 14951597,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 15175788,
-                values: 227257396,
+                values: 215451643,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 20178990,
-                values: 331189213,
+                values: 314418129,
             },
         }
     "#]];
@@ -639,12 +639,12 @@ fn standalone_observe_required_to_finish() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1179,
-                processed_nodes: 696,
+                inserted_nodes: 1313,
+                processed_nodes: 748,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 20240,
-                values: 51179,
+                values: 50972,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -700,16 +700,16 @@ fn muscle_memory_progress_rounding() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1834,
-                processed_nodes: 1415,
+                inserted_nodes: 6353,
+                processed_nodes: 4965,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 868800,
-                values: 19599198,
+                states: 868766,
+                values: 17175882,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 637691,
-                values: 10060772,
+                values: 9302604,
             },
         }
     "#]];

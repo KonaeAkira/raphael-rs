@@ -4,7 +4,7 @@ use crate::{
     SolverException, SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     macros::internal_error,
-    utils::{self, ParetoFrontBuilder, ParetoValue, compute_iq_quality_lut},
+    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder, compute_iq_quality_lut},
 };
 
 use bump_scope::{BumpPool, BumpPoolGuard};
@@ -14,8 +14,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::state::ReducedState;
 
-pub type ParetoFront = nunny::Slice<ParetoValue>;
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, &'alloc ParetoFront>;
+pub type SolvedStates<'alloc> = FxHashMap<ReducedState, QualityCurve<'alloc>>;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StepLbSolverStats {
@@ -30,6 +29,7 @@ struct StepLbSolverContext<'alloc> {
     interrupt_signal: utils::AtomicFlag,
     iq_quality_lut: [u16; 11],
     largest_progress_increase: u16,
+    scale: ProgressScale,
 }
 
 pub struct StepLbSolver<'alloc> {
@@ -61,6 +61,7 @@ impl<'alloc> StepLbSolver<'alloc> {
                 largest_progress_increase: utils::maximum_muscle_memory_utilization(
                     &settings.simulator_settings,
                 ),
+                scale: ProgressScale::new(&settings),
             },
             solved_states: SolvedStates::default(),
             precomputed_budget: None,
@@ -141,20 +142,23 @@ impl<'alloc> StepLbSolver<'alloc> {
             state.effects.set_muscle_memory(0);
         }
         let reduced_state = ReducedState::from_state(state, step_budget);
-        let pareto_front = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
+        let curve = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
             solution
         } else {
             solve_state_parallel(reduced_state, &self.context, &mut self.solved_states)?
         };
-        let idx = pareto_front.partition_point(|value| value.progress < required_progress);
-        let quality_ub = pareto_front.get(idx).map(|v| state.quality + v.quality);
-        Ok(quality_ub)
+        let quality = curve.get(required_progress, &self.context.scale);
+        Ok(quality.map(|quality| state.quality.saturating_add(quality)))
     }
 
     pub fn runtime_stats(&self) -> StepLbSolverStats {
         StepLbSolverStats {
             states: self.solved_states.len(),
-            values: self.solved_states.values().map(|value| value.len()).sum(),
+            values: self
+                .solved_states
+                .values()
+                .map(|curve| curve.num_values(&self.context.scale))
+                .sum(),
         }
     }
 }
@@ -186,13 +190,12 @@ impl<'main, 'alloc> StepLbSolverShard<'main, 'alloc> {
         let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
         loop {
             let reduced_state = ReducedState::from_state(state, step_budget);
-            let Some(pareto_front) = self.shared_states.get(&reduced_state) else {
+            let Some(curve) = self.shared_states.get(&reduced_state) else {
                 return Ok(step_budget.get());
             };
-            let idx = pareto_front.partition_point(|value| value.progress < required_progress);
-            let quality_ub = pareto_front
-                .get(idx)
-                .map(|value| state.quality.saturating_add(value.quality));
+            let quality_ub = curve
+                .get(required_progress, &self.context.scale)
+                .map(|quality| state.quality.saturating_add(quality));
             if quality_ub
                 .is_some_and(|quality_ub| quality_ub >= self.context.settings.max_quality())
             {
@@ -287,33 +290,27 @@ fn discover_unsolved_states_parallel(
 fn construct_solution<'alloc>(
     state: ReducedState,
     context: &StepLbSolverContext<'alloc>,
-    pf_builder: &mut ParetoFrontBuilder,
-    get_solution: impl Fn(ReducedState) -> Option<&'alloc ParetoFront>,
+    curve_builder: &mut QualityCurveBuilder,
+    get_solution: impl Fn(ReducedState) -> Option<QualityCurve<'alloc>>,
     allocator: &BumpPoolGuard<'alloc>,
-) -> Result<&'alloc ParetoFront, SolverException> {
+) -> Result<QualityCurve<'alloc>, SolverException> {
     let min_quality = context.iq_quality_lut[usize::from(state.effects.inner_quiet())];
-    let cutoff = ParetoValue::new(
-        context.settings.max_progress(),
-        context.settings.max_quality().saturating_sub(min_quality),
-    );
-    pf_builder.initialize_with_cutoff(cutoff);
+    let max_useful_quality = context.settings.max_quality().saturating_sub(min_quality);
+    curve_builder.clear();
     for action in FULL_SEARCH_ACTIONS {
         if state.steps_budget.get() < action.steps() {
             continue;
         }
         let new_step_budget = state.steps_budget.get() - action.steps();
         if let Ok(child_state) = use_action_combo(&context.settings, state.to_state(), action) {
-            let action_value = ParetoValue::new(child_state.progress, child_state.quality);
+            let (progress, quality) = (child_state.progress, child_state.quality);
+            let gain = context.scale.round_up(progress);
             if let Ok(new_step_budget) = NonZeroU8::try_from(new_step_budget)
                 && !child_state.is_final(&context.settings.simulator_settings)
             {
                 let child_state = ReducedState::from_state(child_state, new_step_budget);
-                if let Some(pareto_front) = get_solution(child_state) {
-                    pf_builder.push_slice(
-                        pareto_front
-                            .iter()
-                            .map(|value| value.saturating_add(action_value)),
-                    );
+                if let Some(child_curve) = get_solution(child_state) {
+                    curve_builder.push(child_curve, gain, quality);
                 } else {
                     return Err(internal_error!(
                         "Required child state does not exist.",
@@ -323,29 +320,26 @@ fn construct_solution<'alloc>(
                         child_state
                     ));
                 }
-            } else if action_value.progress != 0 {
-                pf_builder.push(action_value);
+            } else if progress != 0 {
+                curve_builder.push_final(gain, quality);
             }
         }
     }
-    allocator
-        .alloc_slice_copy(pf_builder.result_as_slice())
-        .into_ref()
-        .try_into()
-        .map_err(|_| {
-            internal_error!(
-                "Solver produced empty Pareto front.",
-                context.settings,
-                state
-            )
-        })
+    let curve = curve_builder.finish(max_useful_quality).ok_or_else(|| {
+        internal_error!(
+            "StepLbSolver state has no actions.",
+            context.settings,
+            state
+        )
+    })?;
+    Ok(curve.copy_to(allocator))
 }
 
 fn solve_state_parallel<'alloc>(
     seed_state: ReducedState,
     context: &StepLbSolverContext<'alloc>,
     solved_states: &mut SolvedStates<'alloc>,
-) -> Result<&'alloc ParetoFront, SolverException> {
+) -> Result<QualityCurve<'alloc>, SolverException> {
     let unsolved_states = {
         let has_solution = |state| solved_states.contains_key(&state);
         discover_unsolved_states_parallel(seed_state, &context.settings, has_solution)
@@ -366,12 +360,17 @@ fn solve_state_parallel<'alloc>(
             current_batch
                 .par_iter()
                 .map_init(
-                    || (ParetoFrontBuilder::new(), context.allocator.get()),
-                    |(pf_builder, allocator), state| -> Result<_, SolverException> {
+                    || {
+                        (
+                            QualityCurveBuilder::new(&context.scale),
+                            context.allocator.get(),
+                        )
+                    },
+                    |(curve_builder, allocator), state| -> Result<_, SolverException> {
                         let solution = construct_solution(
                             *state,
                             context,
-                            pf_builder,
+                            curve_builder,
                             get_solution,
                             allocator,
                         )?;
