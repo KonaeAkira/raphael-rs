@@ -282,6 +282,21 @@ struct Edge {
     quality: i32,
 }
 
+// The sweeps read every edge many times. In measurements on 64-bit targets they took twice as
+// long with a `NodeId`, which makes this 16 bytes.
+#[derive(Clone, Copy)]
+struct EdgeCost {
+    child: u32,
+    /// The budget layers that the edge uses, before the offsets of its two nodes.
+    layers: i32,
+}
+
+/// The costs of the edges of node `i` are `costs[origins[i]..origins[i + 1]]`.
+struct EdgeCosts {
+    costs: Vec<EdgeCost>,
+    origins: Vec<usize>,
+}
+
 type Graph = graph::Graph<Specialists>;
 
 impl Graph {
@@ -316,22 +331,46 @@ impl Graph {
         phase
     }
 
-    fn required_offset(&self, budget: Budget, phase: &[i32], offset: &[i32], i: usize) -> i32 {
+    fn edge_costs(&self, budget: Budget, phase: &[i32]) -> Option<EdgeCosts> {
+        let mut costs = Vec::with_capacity(self.edges.iter().map(|e| e.iter().count()).sum());
+        let mut origins = vec![0];
+        for (i, edges) in self.edges.iter().enumerate() {
+            for e in edges.iter() {
+                let NodeId(child) = e.child;
+                costs.push(EdgeCost {
+                    child: u32::try_from(child).ok()?,
+                    layers: budget.cost(e.cp, e.dur, phase[i] - phase[child]),
+                });
+            }
+            origins.push(costs.len());
+        }
+        Some(EdgeCosts { costs, origins })
+    }
+}
+
+impl EdgeCosts {
+    fn node_count(&self) -> usize {
+        self.origins.len() - 1
+    }
+
+    fn of(&self, NodeId(i): NodeId) -> &[EdgeCost] {
+        &self.costs[self.origins[i]..self.origins[i + 1]]
+    }
+
+    fn required_offset(&self, offset: &[i32], i: usize) -> i32 {
         // Compute one maximum against a fixed row input. A self-edge
         // can only increase it if no positive-delay schedule exists.
         let mut best = offset[i];
-        for e in self.edges[i].iter() {
-            let NodeId(child) = e.child;
-            let lag = budget.cost(e.cp, e.dur, phase[i] - phase[child]);
-            best = best.max(offset[child] + 1 - lag);
+        for e in self.of(NodeId(i)) {
+            best = best.max(offset[e.child as usize] + 1 - e.layers);
         }
         best
     }
 
-    fn sweep(&self, budget: Budget, phase: &[i32], offset: &mut [i32]) -> bool {
+    fn sweep(&self, offset: &mut [i32]) -> bool {
         let mut changed = false;
-        for i in (0..self.edges.len()).rev() {
-            let best = self.required_offset(budget, phase, offset, i);
+        for i in (0..self.node_count()).rev() {
+            let best = self.required_offset(offset, i);
             if best > offset[i] {
                 offset[i] = best;
                 changed = true;
@@ -340,12 +379,12 @@ impl Graph {
         changed
     }
 
-    fn offsets(&self, budget: Budget, phase: &[i32]) -> Option<Vec<i32>> {
-        let mut offset = vec![0; self.edges.len()];
+    fn offsets(&self) -> Option<Vec<i32>> {
+        let mut offset = vec![0; self.node_count()];
         // Every edge needs a positive delay. A sweep with no changes
         // certifies all edges at once, including free ticks and refunds.
         for _ in 0..policy::MAX_RELAXATIONS {
-            if !self.sweep(budget, phase, &mut offset) {
+            if !self.sweep(&mut offset) {
                 return Some(offset);
             }
         }
@@ -1053,27 +1092,33 @@ impl Layout {
 }
 
 impl Graph {
-    fn budget_schedule(&self, grid: Grid) -> Option<BudgetSchedule> {
+    /// The schedule and the highest layer of each node, which is negative if the node has no row.
+    fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
         let sim = &self.settings.simulator_settings;
         let budget = Budget::new(sim, grid, self.relaxation);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
-        let offset = self.offsets(budget, &phase)?;
+        let costs = self.edge_costs(budget, &phase)?;
+        let offset = costs.offsets()?;
         let root_budget = usize::try_from(capacity + offset[0]).ok()?;
-        Some(BudgetSchedule {
+        let schedule = BudgetSchedule {
             budget,
             phase,
             offset,
             root_budget,
-        })
+        };
+        let hi = schedule.limits(&costs);
+        Some((schedule, hi))
     }
+}
 
-    fn limits(&self, budget_schedule: &BudgetSchedule) -> Vec<i32> {
-        let budget = budget_schedule.budget;
-        let offset = &budget_schedule.offset;
-        let phase = &budget_schedule.phase;
-        let h = budget_schedule.root_budget;
-        let mut hi = vec![-1; self.edges.len()];
+impl BudgetSchedule {
+    fn limits(&self, costs: &EdgeCosts) -> Vec<i32> {
+        let budget = self.budget;
+        let offset = &self.offset;
+        let phase = &self.phase;
+        let h = self.root_budget;
+        let mut hi = vec![-1; costs.node_count()];
         let mut heap = std::collections::BinaryHeap::new();
         hi[0] = h as i32;
         heap.push((hi[0], NodeId(0)));
@@ -1083,23 +1128,24 @@ impl Graph {
             if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
                 continue;
             }
-            for e in self.edges[i].iter() {
-                let NodeId(child) = e.child;
-                let y = t - offset[i] - budget.cost(e.cp, e.dur, phase[i] - phase[child]);
+            for e in costs.of(NodeId(i)) {
+                let child = e.child as usize;
+                let y = t - offset[i] - e.layers;
                 let next = y + offset[child];
                 if y >= 0 && next > hi[child] {
                     debug_assert!(next < t);
                     hi[child] = next;
-                    heap.push((next, e.child));
+                    heap.push((next, NodeId(child)));
                 }
             }
         }
         hi
     }
+}
 
+impl Graph {
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
-        let budget_schedule = self.budget_schedule(grid)?;
-        let hi = self.limits(&budget_schedule);
+        let (budget_schedule, hi) = self.budget_schedule(grid)?;
         let active = BudgetSchedule::active(&hi);
         let vertices = budget_schedule.vertices(&active)?;
         // All delays are positive, so the root is the unique maximal row.
