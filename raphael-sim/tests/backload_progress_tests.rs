@@ -71,6 +71,35 @@ fn test_quality_actions_forbidden() {
 }
 
 #[test]
+/// Test that Hasty Touch and Daring Touch are forbidden under `backload_progress` after using a Progress-increasing action.
+fn test_hasty_touch_and_daring_touch_forbidden() {
+    let settings = Settings {
+        stellar_steady_hand_charges: 1,
+        ..SETTINGS
+    };
+
+    let state = SimulationState::from_macro(&settings, &[Action::StellarSteadyHand]).unwrap();
+    let after_hasty_touch = state
+        .use_action(Action::HastyTouch, Condition::Normal, &settings)
+        .unwrap();
+    assert!(
+        after_hasty_touch
+            .use_action(Action::DaringTouch, Condition::Normal, &settings)
+            .is_ok()
+    );
+
+    let mut state = state
+        .use_action(Action::BasicSynthesis, Condition::Normal, &settings)
+        .unwrap();
+    let result = state.use_action(Action::HastyTouch, Condition::Normal, &settings);
+    assert_eq!(result, Err(ActionError::QualityAfterProgress));
+
+    state.effects.set_expedience(true);
+    let result = state.use_action(Action::DaringTouch, Condition::Normal, &settings);
+    assert_eq!(result, Err(ActionError::QualityAfterProgress));
+}
+
+#[test]
 /// Test that Delicate Synthesis can be used under `backload_progress`.
 /// It is the only action that increases Progress and Quality at the same time.
 fn test_delicate_synthesis() {
