@@ -134,13 +134,6 @@ impl Relaxation for Grid {
         if self.stellar {
             e.set_stellar_steady_hand_charges(1);
         }
-        e.set_manipulation(0);
-        e.set_trained_perfection_active(false);
-        e.set_trained_perfection_available(false);
-        e.set_muscle_memory(0);
-        if e.great_strides() > 0 {
-            e.set_great_strides(3);
-        }
         e
     }
 

@@ -364,18 +364,31 @@ impl<R: Relaxation> Graph<R> {
     }
 
     fn insert(&mut self, node: Node) -> NodeId {
-        self.nodes.get_or_insert(Node {
-            effects: self.relaxation.key(node.effects),
-            ..node
-        })
+        self.nodes.get_or_insert(self.key(node))
     }
 
     #[inline]
     pub(super) fn find(&self, node: Node) -> Option<NodeId> {
-        self.nodes.get(Node {
-            effects: self.relaxation.key(node.effects),
+        self.nodes.get(self.key(node))
+    }
+
+    /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
+    /// and Trained Perfection separately, `Graph::muscle_memory` counts Muscle Memory, and more
+    /// turns of Great Strides are never worse.
+    #[inline]
+    fn key(&self, node: Node) -> Node {
+        let mut effects = node.effects;
+        effects.set_manipulation(0);
+        effects.set_trained_perfection_active(false);
+        effects.set_trained_perfection_available(false);
+        effects.set_muscle_memory(0);
+        if effects.great_strides() > 0 {
+            effects.set_great_strides(3);
+        }
+        Node {
+            effects: self.relaxation.key(effects),
             ..node
-        })
+        }
     }
 
     pub(super) fn nodes(&self) -> &[Node] {

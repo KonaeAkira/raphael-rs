@@ -27,6 +27,30 @@ fn a_tick_covers_repairs_and_active_great_strides() {
 }
 
 #[test]
+fn find_ignores_effects_that_neither_bound_distinguishes() {
+    let g = graph(settings(&[Action::GreatStrides]), Axis::Progress, false);
+    let find = |effects| {
+        g.find(Node {
+            effects,
+            after_poor: false,
+        })
+    };
+    let e = Effects::new()
+        .with_special_quality_state(SpecialQualityState::Normal)
+        .with_great_strides(3);
+    assert!(find(e).is_some());
+    for other in [
+        e.with_manipulation(8),
+        e.with_trained_perfection_active(true),
+        e.with_trained_perfection_available(true),
+        e.with_muscle_memory(5),
+        e.with_great_strides(1),
+    ] {
+        assert_eq!(find(other), find(e), "{other:?}");
+    }
+}
+
+#[test]
 fn price_plan_accounts_for_length_zero_and_keeps_the_last_price() {
     assert!(PricePlan::new(30).is_none());
     for (layers, prices, last) in [

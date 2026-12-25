@@ -242,13 +242,6 @@ impl Relaxation for Specialists {
             e.set_heart_and_soul_available(heart_and_soul);
             e.set_quick_innovation_available(quick_innovation);
         }
-        e.set_manipulation(0);
-        e.set_trained_perfection_active(false);
-        e.set_trained_perfection_available(false);
-        e.set_muscle_memory(0);
-        if e.great_strides() > 0 {
-            e.set_great_strides(3);
-        }
         e
     }
 
