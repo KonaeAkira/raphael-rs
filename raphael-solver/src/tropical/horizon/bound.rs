@@ -73,7 +73,7 @@ impl Axis {
 #[derive(Clone, Copy)]
 struct Grid {
     axis: Axis,
-    base: usize,
+    base: i32,
     /// The number of columns that cover the demand. This is a multiple of `W`, which
     /// `relax_either` needs.
     rows: usize,
@@ -92,7 +92,7 @@ impl Grid {
         };
         let mut grid = Self {
             axis,
-            base: 3 * usize::from(base),
+            base: 3 * i32::from(base),
             exact_heart,
             rows: 0,
             stellar: sim.stellar_steady_hand_charges != 0,
@@ -113,8 +113,7 @@ impl Grid {
             Axis::Progress => (progress, quality),
             Axis::Quality => (quality, progress),
         };
-        let base = self.base as i32;
-        ((amount * 20 + (base - 1)).quotient(base), reward)
+        ((amount * 20 + (self.base - 1)).quotient(self.base), reward)
     }
 }
 
@@ -719,8 +718,6 @@ impl PriceTable {
 }
 pub(super) struct Bound {
     prices: PriceTables,
-    progress: usize,
-    quality: u16,
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
@@ -740,7 +737,6 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
         let sim = &settings.simulator_settings;
-        let progress = usize::from(sim.max_progress);
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
@@ -759,15 +755,14 @@ impl Bound {
                 (g, plan)
             }
         };
-        let (p, reward) = g
+        let (demand, reward) = g
             .relaxation
-            .project(progress as i32, sim.max_quality.into());
-        let p = p as usize;
+            .project(i32::from(sim.max_progress), sim.max_quality.into());
+        let p = demand as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
         let domain = PriceDomain::new(sim, g.relaxation.exact_heart)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
-        let quality = sim.max_quality;
         let target = reward * UNIT;
         let mut prices = PriceTables {
             g,
@@ -848,7 +843,8 @@ impl Bound {
             // that Horizon tries can reach the cap before building more tables. If none can,
             // Contour solves the craft.
             if prices.tables.len() == 1
-                && Classes::new(&prices.g).is_some_and(|classes| classes.exclude(p, reward, stop))
+                && Classes::new(&prices.g)
+                    .is_some_and(|classes| classes.exclude(demand, reward, stop))
             {
                 return Err(BoundError::Unavailable);
             }
@@ -864,8 +860,6 @@ impl Bound {
         };
         Ok(Self {
             prices,
-            progress,
-            quality,
             candidate_lengths: current as u8..=last_candidate_length,
         })
     }
@@ -978,7 +972,8 @@ impl<'a> BoundTable for LayerBound<'a> {
             node,
             price: table.price,
             credit: table.credit(place.state(0, 0), k).0,
-            progress_needed: self.bound.progress as i32 - i32::from(g.muscle_memory(effects)),
+            progress_needed: i32::from(g.settings.max_progress())
+                - i32::from(g.muscle_memory(effects)),
             row: table.values.row(k, node),
         })
     }
@@ -991,8 +986,9 @@ impl FrozenBound for Frozen<'_> {
     /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
-        let quality = i32x8::splat(self.bound.quality.into());
-        let (demand, reward) = self.bound.prices.g.relaxation.project(
+        let g = &self.bound.prices.g;
+        let quality = i32x8::splat(g.settings.max_quality().into());
+        let (demand, reward) = g.relaxation.project(
             (i32x8::splat(self.progress_needed) - states.progress).at_least(0),
             (quality - states.quality).at_least(0),
         );
@@ -1052,11 +1048,11 @@ impl ChildBound<'_> {
     ) -> bool {
         let k = usize::from(self.steps_left);
         let g = &self.bound.prices.g;
-        let p = (self.bound.progress - usize::from(state.progress))
-            .saturating_sub(usize::from(g.muscle_memory(state.effects)));
+        let p = (g.settings.max_progress() - state.progress)
+            .saturating_sub(g.muscle_memory(state.effects));
         let (demand, reward) = g.relaxation.project(
-            p as i32,
-            u32::from(self.bound.quality).saturating_sub(earned) as i32,
+            p.into(),
+            u32::from(g.settings.max_quality()).saturating_sub(earned) as i32,
         );
         let target = reward * UNIT;
         tables

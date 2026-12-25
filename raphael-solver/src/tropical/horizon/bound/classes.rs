@@ -233,20 +233,20 @@ impl<'a> Classes<'a> {
     ///
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
-    pub(super) fn exclude(&self, demand: usize, reward: i32, stop: &AtomicFlag) -> bool {
+    pub(super) fn exclude(&self, demand: i32, reward: i32, stop: &AtomicFlag) -> bool {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
         // excludes the reward.
         self.search(demand, reward, stop).unwrap_or(false)
     }
 
-    fn search(&self, demand: usize, reward: i32, stop: &AtomicFlag) -> Result<bool, Unsolved> {
+    fn search(&self, demand: i32, reward: i32, stop: &AtomicFlag) -> Result<bool, Unsolved> {
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.
         for repair in Repair::options(self.sim).into_iter().flatten() {
             cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
         }
-        let start = start(self.sim) / GAIN.powi(i32::try_from(demand)?);
+        let start = start(self.sim) / GAIN.powi(demand);
         // The cuts only propose prices. Only a result of `value` can exclude the reward.
         while !stop.is_set() {
             let Solution {

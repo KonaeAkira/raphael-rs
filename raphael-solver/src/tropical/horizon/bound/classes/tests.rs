@@ -81,7 +81,7 @@ fn no_quality_of_a_legal_macro_is_excluded() {
             let exclude = |quality: u16| {
                 let progress = i32::from(sim.max_progress);
                 let (demand, reward) = g.relaxation.project(progress, quality.into());
-                classes.exclude(demand as usize, reward, &stop)
+                classes.exclude(demand, reward, &stop)
             };
             assert!(!exclude(quality), "{axis:?} {quality} {s:?}");
             checked += 1;
@@ -237,7 +237,7 @@ fn small_crafts_have_the_expected_bound() {
         let classes = Classes::new(&g).unwrap();
         let exclude = |quality| {
             let (demand, reward) = g.relaxation.project(121, quality);
-            classes.exclude(demand as usize, reward, &AtomicFlag::new())
+            classes.exclude(demand, reward, &AtomicFlag::new())
         };
         assert!(!exclude(quality), "{actions:?}");
         assert!(exclude(quality + 1), "{actions:?}");
