@@ -1399,7 +1399,8 @@ impl Plan {
         if values.try_reserve_exact(len).is_err() {
             return Ok(Err(Refusal::OutOfMemory));
         }
-        values.resize(len, Code::CANNOT_FINISH);
+        // Use all threads, because this is the first write to up to 1 GiB of memory.
+        values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
         if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
