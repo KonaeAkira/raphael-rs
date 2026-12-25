@@ -5,9 +5,7 @@ use rayon::prelude::*;
 use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
-use crate::quality_upper_bound_solver::{
-    QualityUbSolverShard, QualityUbSolverStats, QualityUbStates,
-};
+use crate::quality_upper_bound_solver::{QualityUbSolverShard, QualityUbSolverStats};
 use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats};
 use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
@@ -93,10 +91,9 @@ impl<'a> MacroSolver<'a> {
         // The StepLbSolver is only queried when a state has the potential to reach max_quality.
         // If the quality upper-bound of the initial state is less than max_quality, then no
         // subsequent state can reach max_quality, which in turn means the StepLbSolver is not needed.
-        let mut quality_ub_solver_shard = quality_ub_solver.create_shard();
-        let initial_state_quality_ub =
-            quality_ub_solver_shard.quality_upper_bound(initial_state)?;
-        quality_ub_solver.extend_solved_states(quality_ub_solver_shard.solved_states());
+        let initial_state_quality_ub = quality_ub_solver
+            .create_shard()
+            .quality_upper_bound(initial_state)?;
         let Some(initial_state_quality_ub) = initial_state_quality_ub else {
             self.last_solve_runtime_stats.quality_ub_stats = quality_ub_solver.runtime_stats();
             return Err(SolverException::NoSolution);
@@ -202,11 +199,6 @@ impl<'a> MacroSolver<'a> {
                 .collect();
             search_queue.push_sorted(&candidate_lists);
 
-            // Extend inner solvers with local states from all workers.
-            for worker_result in worker_results {
-                quality_ub_solver.extend_solved_states(worker_result.quality_ub_states);
-            }
-
             (self.progress_callback)(search_queue.runtime_stats().processed_nodes);
         }
 
@@ -231,8 +223,7 @@ impl<'a> MacroSolver<'a> {
     }
 }
 
-struct WorkerResult<'alloc> {
-    quality_ub_states: QualityUbStates<'alloc>,
+struct WorkerResult {
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
     best_intermediate_solution: Option<Solution>,
@@ -249,11 +240,10 @@ struct WorkerData<'main, 'alloc> {
 }
 
 impl<'main, 'alloc> WorkerData<'main, 'alloc> {
-    fn finalize(mut self) -> WorkerResult<'alloc> {
+    fn finalize(mut self) -> WorkerResult {
         self.candidate_states
             .sort_by_key(|candidate| candidate.score);
         WorkerResult {
-            quality_ub_states: self.quality_ub_solver_shard.solved_states(),
             min_accepted_score: self.min_accepted_score,
             candidate_states: self.candidate_states,
             best_intermediate_solution: self.best_intermediate_solution,

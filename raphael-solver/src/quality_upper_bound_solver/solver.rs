@@ -1,3 +1,5 @@
+use std::collections::BinaryHeap;
+
 use crate::{
     SolverException, SolverSettings,
     actions::FULL_SEARCH_ACTIONS,
@@ -5,7 +7,7 @@ use crate::{
     utils::{self, ParetoFrontBuilder, ParetoValue},
 };
 
-use bump_scope::{BumpPool, BumpPoolGuard};
+use bump_scope::BumpPool;
 use raphael_sim::*;
 use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
@@ -13,12 +15,10 @@ use rustc_hash::FxHashMap;
 use super::state::ReducedState;
 
 pub type ParetoFront = nunny::Slice<ParetoValue>;
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, &'alloc ParetoFront>;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct QualityUbSolverStats {
-    pub states_on_main: usize,
-    pub states_on_shards: usize,
+    pub states: usize,
     pub values: usize,
 }
 
@@ -30,6 +30,8 @@ struct QualityUbSolverContext<'alloc> {
     iq_quality_lut: [u16; 11],
     durability_cost: u16,
     largest_progress_increase: u16,
+    initial_template_data: TemplateData,
+    initial_reduced_cp: u16,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,7 +52,6 @@ pub struct QualityUbSolver<'alloc> {
 pub struct QualityUbSolverShard<'main, 'alloc> {
     context: &'main QualityUbSolverContext<'alloc>,
     templates: &'main FxHashMap<TemplateData, TemplateRecord<'alloc>>,
-    local_states: SolvedStates<'alloc>,
 }
 
 impl<'alloc> QualityUbSolver<'alloc> {
@@ -60,10 +61,20 @@ impl<'alloc> QualityUbSolver<'alloc> {
         allocator: &'alloc BumpPool,
     ) -> Self {
         let durability_cost = durability_cost(&settings.simulator_settings);
-        settings.simulator_settings.max_cp = {
+        let initial_reduced_state = {
             let initial_state = SimulationState::new(&settings.simulator_settings);
-            ReducedState::from_state(initial_state, &settings, durability_cost).cp
+            ReducedState::from_state(initial_state, &settings, durability_cost)
         };
+        let tricks_headroom = {
+            let hs_allowed = settings
+                .simulator_settings
+                .is_action_allowed::<HeartAndSoul>();
+            let tricks_allowed = settings
+                .simulator_settings
+                .is_action_allowed::<TricksOfTheTrade>();
+            if hs_allowed && tricks_allowed { 20 } else { 0 }
+        };
+        settings.simulator_settings.max_cp = initial_reduced_state.cp + tricks_headroom;
         Self {
             context: QualityUbSolverContext {
                 allocator,
@@ -74,26 +85,14 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 largest_progress_increase: utils::maximum_muscle_memory_utilization(
                     &settings.simulator_settings,
                 ),
+                initial_template_data: TemplateData::new(
+                    initial_reduced_state.effects,
+                    initial_reduced_state.compressed_unreliable_quality,
+                ),
+                initial_reduced_cp: initial_reduced_state.cp,
             },
             templates: FxHashMap::default(),
             stats: QualityUbSolverStats::default(),
-        }
-    }
-
-    pub fn extend_solved_states(&mut self, new_solved_states: SolvedStates<'alloc>) {
-        let min_solved_cp = self.min_solved_cp();
-        for (state, pareto_front) in new_solved_states {
-            let key = TemplateData::new(state.effects, state.compressed_unreliable_quality);
-            let slots = &mut self.templates.entry(key).or_default().slots;
-            let index = usize::from((state.cp - min_solved_cp) / 2);
-            if slots.len() <= index {
-                slots.resize_with(index + 1, Default::default);
-            }
-            if slots[index].is_none() {
-                slots[index] = Some(pareto_front);
-                self.stats.states_on_shards += 1;
-                self.stats.values += pareto_front.len();
-            }
         }
     }
 
@@ -101,59 +100,57 @@ impl<'alloc> QualityUbSolver<'alloc> {
         QualityUbSolverShard {
             context: &self.context,
             templates: &self.templates,
-            local_states: SolvedStates::default(),
         }
     }
 
     fn generate_precompute_templates(&self) -> Box<[Template]> {
-        let mut templates = rustc_hash::FxHashMap::<TemplateData, u16>::default();
-        let mut heap = std::collections::BinaryHeap::<Template>::default();
+        let mut max_instantiated_cp = FxHashMap::<TemplateData, u16>::default();
+        let mut heap = BinaryHeap::<(u16, TemplateData)>::default();
 
-        let seed_template = {
-            let seed_effects = Effects::initial(&self.context.settings.simulator_settings)
-                .with_special_quality_state(SpecialQualityState::Normal)
-                .with_trained_perfection_available(false)
-                .with_combo(Combo::None);
-            Template::new(
-                self.context.settings.max_cp(),
-                TemplateData::new(seed_effects, 0),
-            )
-        };
-        heap.push(seed_template);
+        heap.push((
+            self.context.initial_reduced_cp,
+            self.context.initial_template_data,
+        ));
 
-        while let Some(template) = heap.pop() {
-            let entry = templates.entry(template.data).or_default();
-            if template.max_instantiated_cp > *entry {
-                *entry = template.max_instantiated_cp;
-                let state = template.instantiate(template.max_instantiated_cp).unwrap();
-                for action in FULL_SEARCH_ACTIONS {
-                    if let Some((new_state, _, _)) = state.use_action(
-                        action,
-                        &self.context.settings,
-                        self.context.durability_cost,
-                        self.context.largest_progress_increase,
-                    ) {
-                        let new_template_data = TemplateData {
-                            effects: new_state.effects,
-                            compressed_unreliable_quality: new_state.compressed_unreliable_quality,
-                        };
-                        let new_template = Template::new(
-                            new_state.cp,
-                            TemplateData::new(
-                                new_state.effects,
-                                new_state.compressed_unreliable_quality,
-                            ),
-                        );
-                        let new_entry = templates.entry(new_template_data).or_default();
-                        if new_template.max_instantiated_cp > *new_entry {
-                            heap.push(new_template);
-                        }
+        while let Some((cp, template_data)) = heap.pop() {
+            let entry = max_instantiated_cp.entry(template_data).or_default();
+            if cp <= *entry {
+                continue;
+            }
+            *entry = cp;
+            let state = ReducedState {
+                cp,
+                compressed_unreliable_quality: template_data.compressed_unreliable_quality,
+                effects: template_data.effects,
+            };
+            let mut push_successor = |new_state: ReducedState| {
+                for cuq in 0..=new_state.compressed_unreliable_quality {
+                    let new_template_data = TemplateData::new(new_state.effects, cuq);
+                    let known_cp = max_instantiated_cp
+                        .get(&new_template_data)
+                        .copied()
+                        .unwrap_or_default();
+                    if new_state.cp > known_cp {
+                        heap.push((new_state.cp, new_template_data));
                     }
                 }
+            };
+            for action in FULL_SEARCH_ACTIONS {
+                if let Some((new_state, _, _)) = state.use_action(
+                    action,
+                    &self.context.settings,
+                    self.context.durability_cost,
+                    self.context.largest_progress_increase,
+                ) {
+                    push_successor(new_state);
+                }
             }
+            push_successor(
+                state.use_virtual_ticker(&self.context.settings, self.context.durability_cost),
+            );
         }
 
-        templates
+        max_instantiated_cp
             .into_iter()
             .map(|(template_data, max_cp)| Template::new(max_cp, template_data))
             .collect()
@@ -196,7 +193,12 @@ impl<'alloc> QualityUbSolver<'alloc> {
         for (heart_and_soul, quick_innovation) in
             [(false, false), (false, true), (true, false), (true, true)]
         {
-            for stellar_steady_hand in 0..3 {
+            let max_charges = self
+                .context
+                .settings
+                .simulator_settings
+                .stellar_steady_hand_charges;
+            for stellar_steady_hand in 0..=max_charges {
                 let mut templates: Vec<_> = all_templates
                     .iter()
                     .filter(|template| {
@@ -242,7 +244,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                             },
                         )
                         .collect::<Result<Vec<_>, SolverException>>()?;
-                    self.stats.states_on_main += solved_states.len();
+                    self.stats.states += solved_states.len();
                     for (template_data, pareto_front) in solved_states {
                         let allocated = allocator.alloc_slice_copy(&pareto_front).into_ref();
                         let length_checked = allocated.try_into().map_err(|_| {
@@ -331,10 +333,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
 }
 
 impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
-    pub fn solved_states(self) -> SolvedStates<'alloc> {
-        self.local_states
-    }
-
     fn lookup_shared(&self, state: &ReducedState) -> Option<&'alloc ParetoFront> {
         lookup_slot(self.templates, 2 * self.context.durability_cost, state)
     }
@@ -342,7 +340,7 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
     /// Returns `None` if it can be shown that `state` cannot reach max Progress.
     /// May still return `Some(...)` even when it is impossible to reach max Progress.
     pub fn quality_upper_bound(
-        &mut self,
+        &self,
         mut state: SimulationState,
     ) -> Result<Option<u16>, SolverException> {
         let mut required_progress = self.context.settings.max_progress() - state.progress;
@@ -383,23 +381,13 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
             }
         }
 
-        let pareto_front = if let Some(pareto_front) = self.lookup_shared(&reduced_state) {
-            pareto_front
-        } else if let Some(pareto_front) = self.local_states.get(&reduced_state).copied() {
-            pareto_front
-        } else {
-            let allocator = self.context.allocator.get();
-            self.solve_state(reduced_state, &allocator)?;
-            if let Some(pareto_front) = self.local_states.get(&reduced_state).copied() {
-                pareto_front
-            } else {
-                return Err(internal_error!(
-                    "State not found in memoization table after solve.",
-                    self.context.settings,
-                    reduced_state
-                ));
-            }
-        };
+        let pareto_front = self.lookup_shared(&reduced_state).ok_or_else(|| {
+            internal_error!(
+                "State missing from QualityUbSolver precompute.",
+                self.context.settings,
+                reduced_state
+            )
+        })?;
         let i = pareto_front.partition_point(|value| value.progress < required_progress);
         Ok(pareto_front.get(i).map(|value| {
             std::cmp::min(
@@ -407,80 +395,6 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
                 state.quality.saturating_add(value.quality),
             )
         }))
-    }
-
-    fn solve_state(
-        &mut self,
-        state: ReducedState,
-        allocator: &BumpPoolGuard<'alloc>,
-    ) -> Result<(), SolverException> {
-        if self.context.interrupt_signal.is_set() {
-            return Err(SolverException::Interrupted);
-        }
-
-        let cutoff = ParetoValue::new(
-            self.context.settings.max_progress(),
-            self.context.settings.max_quality().saturating_sub(
-                self.context.iq_quality_lut[usize::from(state.effects.inner_quiet())],
-            ),
-        );
-        let mut pareto_front_builder = ParetoFrontBuilder::new();
-        pareto_front_builder.initialize_with_cutoff(cutoff);
-
-        for action in FULL_SEARCH_ACTIONS {
-            if let Some((child_state, progress, quality)) = state.use_action(
-                action,
-                &self.context.settings,
-                self.context.durability_cost,
-                self.context.largest_progress_increase,
-            ) {
-                let action_value = ParetoValue::new(progress, quality);
-                if !child_state.is_final(self.context.durability_cost) {
-                    let child_pareto_front =
-                        if let Some(child_pareto_front) = self.lookup_shared(&child_state) {
-                            child_pareto_front
-                        } else if let Some(child_pareto_front) =
-                            self.local_states.get(&child_state).copied()
-                        {
-                            child_pareto_front
-                        } else {
-                            self.solve_state(child_state, allocator)?;
-                            self.local_states
-                                .get(&child_state)
-                                .copied()
-                                .ok_or_else(|| {
-                                    internal_error!(
-                                        "State not found in memoization table after solving.",
-                                        self.context.settings,
-                                        child_state
-                                    )
-                                })?
-                        };
-                    pareto_front_builder.push_slice(
-                        child_pareto_front
-                            .iter()
-                            .map(|value| value.saturating_add(action_value)),
-                    );
-                    if pareto_front_builder.is_maximal(cutoff) {
-                        break;
-                    }
-                } else if action_value.progress != 0 {
-                    pareto_front_builder.push(action_value);
-                }
-            }
-        }
-        let pareto_front = allocator
-            .alloc_slice_copy(pareto_front_builder.result_as_slice())
-            .into_ref();
-        let pareto_front = pareto_front.try_into().map_err(|_| {
-            internal_error!(
-                "Solver produced empty Pareto front.",
-                self.context.settings,
-                state
-            )
-        })?;
-        self.local_states.insert(state, pareto_front);
-        Ok(())
     }
 }
 
