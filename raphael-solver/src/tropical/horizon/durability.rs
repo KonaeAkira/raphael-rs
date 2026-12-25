@@ -44,9 +44,6 @@ impl Graph {
     fn compile(settings: CheckedSettings, stop: &AtomicFlag) -> Result<Self, BoundError> {
         const CP: u16 = 2000;
         let sim = &settings.simulator_settings;
-        if sim.is_action_allowed::<raphael_sim::TrainedEye>() {
-            return Err(BoundError::Unavailable);
-        }
         let mut todo = vec![key(SimulationState::new(sim))];
         let mut index = FxHashMap::default();
         index.insert(todo[0], NodeId(0));
@@ -238,8 +235,10 @@ impl Table {
             // durability-breaking synthesis but cannot continue.
             let fill = |past: &LengthTable<_>, NodeId(i), best: &mut [i32x4]| {
                 for e in &rows[i] {
+                    // `continue` makes formal verification easier than `break`, because the bound
+                    // is then correct for any order of the edges.
                     if e.steps > k {
-                        break;
+                        continue;
                     }
                     let mut v = i32x4::splat(i32::from(e.gain)) - price * i32x4::splat(e.cp);
                     if let Some(child) = e.child {
@@ -340,6 +339,14 @@ mod tests {
                 Groundwork,
                 DelicateSynthesis,
             ][..],
+            &[
+                TrainedEye,
+                BasicTouch,
+                BasicSynthesis,
+                MuscleMemory,
+                Veneration,
+                Manipulation,
+            ][..],
         ] {
             let mut s = settings(actions);
             if actions.contains(&StellarSteadyHand) {
@@ -353,7 +360,7 @@ mod tests {
                 &mut Statistics::default(),
             )
             .unwrap();
-            for cp in [0, 7, 18, 86, 164, 165] {
+            for cp in [0, 7, 18, 86, 164, 165, 275] {
                 let mut state = SimulationState::new(&s.simulator_settings);
                 state.cp = cp;
                 let achieved = exact(s, state, 6, &t);

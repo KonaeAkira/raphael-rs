@@ -7,11 +7,20 @@ use std::num::TryFromIntError;
 /// The variables are `level`, the prices and the slack of each constraint. All are nonnegative.
 /// The free variables are zero at the current solution, and the others are affine functions of
 /// them. All numbers are integers over one common denominator.
+#[derive(Clone)]
 pub(super) struct Simplex<const N: usize> {
     denominator: i64,
     free: Vec<usize>,
     /// For each variable, the coefficients of the free variables and then the constant.
     rows: Vec<Vec<i64>>,
+}
+
+/// The least level and the prices that attain it. All are over `denominator`, which is positive.
+#[derive(Clone, Copy)]
+pub(super) struct Solution<const N: usize> {
+    pub level: i64,
+    pub prices: [i64; N],
+    pub denominator: i64,
 }
 
 /// The variable `level`. The prices follow it.
@@ -40,10 +49,12 @@ impl<const N: usize> Simplex<N> {
         }
     }
 
-    /// The least level and the prices that attain it, over a common denominator.
-    pub(super) fn solution(&self) -> (i64, [i64; N], i64) {
-        let prices = std::array::from_fn(|i| self.rows[LEVEL + 1 + i][Self::CONSTANT]);
-        (self.rows[LEVEL][Self::CONSTANT], prices, self.denominator)
+    pub(super) fn solution(&self) -> Solution<N> {
+        Solution {
+            level: self.rows[LEVEL][Self::CONSTANT],
+            prices: std::array::from_fn(|i| self.rows[LEVEL + 1 + i][Self::CONSTANT]),
+            denominator: self.denominator,
+        }
     }
 
     /// Require that the value of `term` is at most the level.

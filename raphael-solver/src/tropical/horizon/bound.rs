@@ -18,15 +18,21 @@ use crate::AtomicFlag;
 use crate::actions::ActionCombo;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
-    bound_table::{BoundTable, FrozenBound},
+    bound_table::{BoundTable, Finished, FrozenBound},
     graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
     number::{Number, durability_units},
+    repair::{MANIPULATION_UNITS, Repair},
     shared_action::Child,
     state_block::StatesAfter,
 };
 use classes::Classes;
 use raphael_sim::*;
-use std::{num::NonZeroU8, ops::RangeInclusive, slice::from_ref};
+use simplex::{Simplex, Solution, Unsolved};
+use std::{
+    num::NonZeroU8,
+    ops::{Range, RangeInclusive},
+    slice::from_ref,
+};
 use wide::i32x8;
 
 const NEG: i32 = -1_000_000_000;
@@ -36,8 +42,6 @@ const LARGEST_CREDIT: i32 = -NEG / 4;
 const W: usize = 4;
 /// The final action can overdraw this many units of durability.
 const OVERDRAWN_UNITS: i32 = 1;
-/// The most units that one use of Manipulation restores.
-const MANIPULATION_UNITS: i32 = 8;
 /// The most units that Trained Perfection saves.
 const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
@@ -70,7 +74,8 @@ impl Axis {
 struct Grid {
     axis: Axis,
     base: usize,
-    /// The number of columns that cover the demand.
+    /// The number of columns that cover the demand. This is a multiple of `W`, which
+    /// `relax_either` needs.
     rows: usize,
     specialist: bool,
     /// Whether states record that Heart and Soul was used. If not, a price
@@ -188,8 +193,10 @@ impl Limited {
 // Powers are signed balances of CP, five-point durability units, ticks and
 // uses of Heart and Soul.
 type Term = Monomial<4>;
+const C: Term = Term::variable(0);
 const D: Term = Term::variable(1);
 const T: Term = Term::variable(2);
+const H: Term = Term::variable(3);
 
 impl Edge {
     fn term(&self) -> Term {
@@ -283,83 +290,28 @@ impl Prices {
         }
     }
 }
-// Each witness gives an affine lower bound on the convex relaxed reward.
-// Optimize the accumulated cuts exactly in four dimensions. The fifth
-// coordinate, the objective value, is recovered by choosing an active cut.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord)]
-struct PriceCut {
-    q: i64,
-    g: [i64; 4],
-}
-impl From<Term> for PriceCut {
-    fn from(term: Term) -> Self {
-        Self {
-            q: i64::from(term.coefficient),
-            g: term.powers.map(i64::from),
-        }
-    }
-}
-impl PriceCut {
-    fn minus(self, b: Self) -> Self {
-        Self {
-            q: self.q - b.q,
-            g: std::array::from_fn(|i| self.g[i] - b.g[i]),
-        }
-    }
-    fn eval(self, x: [i64; 4], den: i64) -> i64 {
-        self.q * den + dot(self.g, x)
-    }
-}
-fn dot(a: [i64; 4], b: [i64; 4]) -> i64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
-}
-// The vector orthogonal to three others: dot(cross(a, b, c), d) = det(a, b, c, d).
-fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
-    let minor = |i: usize, j: usize, k: usize| {
-        a[i] * (b[j] * c[k] - b[k] * c[j]) - a[j] * (b[i] * c[k] - b[k] * c[i])
-            + a[k] * (b[i] * c[j] - b[j] * c[i])
-    };
-    [
-        -minor(1, 2, 3),
-        minor(0, 2, 3),
-        -minor(0, 1, 3),
-        minor(0, 1, 2),
-    ]
-}
-
-/// The CP cost of each allowed repair and the most units that it restores.
-fn repairs(sim: &Settings) -> impl Iterator<Item = (i32, i32)> {
-    let units = i32::from(sim.max_durability.div_ceil(5).saturating_sub(1));
-    [
-        sim.is_action_allowed::<MasterMend>()
-            .then_some((MasterMend::CP_COST, units.min(6))),
-        sim.is_action_allowed::<Manipulation>()
-            .then_some((Manipulation::CP_COST, MANIPULATION_UNITS)),
-        sim.is_action_allowed::<ImmaculateMend>()
-            .then_some((ImmaculateMend::CP_COST, units)),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|(cp, units)| (cp.into(), units))
-}
-
 struct PriceDomain {
-    // Require each inequality g·p <= 0.
-    inequalities: Vec<PriceCut>,
+    /// The constraints that hold for the prices of every table.
+    constraints: Simplex<4>,
+    repairs: [Option<Repair>; 3],
     /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
-    fn new(sim: &Settings, exact_heart: bool) -> Self {
-        let mut p = vec![[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, -1]];
+    fn new(sim: &Settings, exact_heart: bool) -> Result<Self, Unsolved> {
+        let repairs = Repair::options(sim);
+        let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        p.extend(repairs(sim).map(|(cp, units)| [-i64::from(cp), units.into(), -1, 0]));
-        if exact_heart {
-            p.push([0, 0, 0, 1]);
+        for r in repairs.into_iter().flatten() {
+            constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T))?;
         }
-        Self {
-            inequalities: p.into_iter().map(|g| PriceCut { q: 0, g }).collect(),
+        if exact_heart {
+            constraints.forbid(H)?;
+        }
+        Ok(Self {
+            constraints,
+            repairs,
             largest_budget: [
                 sim.max_cp.into(),
                 i64::from(
@@ -369,11 +321,15 @@ impl PriceDomain {
                         + PERFECTION_UNITS,
                 ),
             ],
-        }
+        })
     }
 
-    fn prices(&self, x: [i64; 4], den: i64) -> Option<Prices> {
-        let round = |v: i64| i32::try_from((v * i64::from(UNIT) + den / 2) / den).ok();
+    /// The prices of `solution`, rounded to `1 / UNIT`, or `None` if they are too large.
+    fn prices(&self, solution: Solution<4>) -> Option<Prices> {
+        let x = solution.prices;
+        // `v * UNIT` always fits in `i128`, which makes formal verification easier.
+        let den = i128::from(solution.denominator);
+        let round = |v: i64| i32::try_from((i128::from(v) * i128::from(UNIT) + den / 2) / den).ok();
         let cp = round(x[0])?;
         let dur = round(x[1])?;
         let mut tick = round(x[2])?;
@@ -385,8 +341,9 @@ impl PriceDomain {
         if i64::from(cp) * max_cp + i64::from(dur) * max_units > i64::from(LARGEST_CREDIT) {
             return None;
         }
-        for h in self.inequalities.iter().skip(4) {
-            tick = tick.max(i32::try_from(dot(h.g, [i64::from(cp), i64::from(dur), 0, 0])).ok()?);
+        for r in self.repairs.into_iter().flatten() {
+            let gain = i64::from(r.units) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
+            tick = tick.max(i32::try_from(gain).ok()?);
         }
         if tick > 9_000_000 {
             return None;
@@ -399,62 +356,14 @@ impl PriceDomain {
         })
     }
 
-    // Minimize max(0, max(cuts)). Inside the cell of one active cut this
-    // objective is affine. Four independent planes define a vertex.
-    fn lower(&self, cuts: &[PriceCut]) -> (i64, i64, Option<Prices>) {
-        let mut best = (i64::MAX, 1, None);
-        let mut faces = self.inequalities.clone();
-        for &c in cuts {
-            faces.truncate(self.inequalities.len());
-            faces.extend(cuts.iter().filter(|&&b| c != b).map(|&b| b.minus(c)));
-            for i in 3..faces.len() {
-                let u = faces[i];
-                for j in 2..i {
-                    let v = faces[j];
-                    for k in 1..j {
-                        let w = faces[k];
-                        let uvw = cross(u.g, v.g, w.g);
-                        if uvw == [0; 4] {
-                            continue;
-                        }
-                        for &z in &faces[..k] {
-                            // Solve g·x = -q on the four planes by Cramer's rule.
-                            let d = dot(uvw, z.g);
-                            if d == 0 {
-                                continue;
-                            }
-                            let vwz = cross(v.g, w.g, z.g);
-                            let uwz = cross(u.g, w.g, z.g);
-                            let uvz = cross(u.g, v.g, z.g);
-                            let x = std::array::from_fn(|t| {
-                                (vwz[t] * u.q - uwz[t] * v.q + uvz[t] * w.q - uvw[t] * z.q)
-                                    * d.signum()
-                            });
-                            let den = d.abs();
-                            if x.iter().any(|&p| p < 0) {
-                                continue;
-                            }
-                            debug_assert!([u, v, w, z].iter().all(|f| f.eval(x, den) == 0));
-                            let y = c.eval(x, den);
-                            if y < 0
-                                || i128::from(y) * i128::from(best.1)
-                                    >= i128::from(best.0) * i128::from(den)
-                            {
-                                continue;
-                            }
-                            if faces.iter().any(|l| l.eval(x, den) > 0) {
-                                continue;
-                            }
-                            best = (y, den, self.prices(x, den));
-                            if y == 0 {
-                                return best;
-                            }
-                        }
-                    }
-                }
-            }
+    /// The least level that satisfies `constraints` and all `cuts`, and the prices that attain it.
+    /// Outside adversarial mode, each cut is a lower bound on the reward.
+    fn lower(&self, cuts: &[Term]) -> Result<Solution<4>, Unsolved> {
+        let mut simplex = self.constraints.clone();
+        for &cut in cuts {
+            simplex.bound(cut)?;
         }
-        best
+        Ok(simplex.solution())
     }
 }
 #[derive(Clone, Copy)]
@@ -558,7 +467,41 @@ fn relax_row(dst: &mut [MaxPlus<i32>], src: &[MaxPlus<i32>], gain: usize, weight
     }
 }
 
+/// One outcome of a touch, for the row that `relax_either` raises.
+struct OutcomeRow<'a> {
+    src: &'a [MaxPlus<i32>],
+    gain: usize,
+    weight: MaxPlus<wide::i32x4>,
+}
+
+impl OutcomeRow<'_> {
+    /// The values of the columns of block `i`.
+    #[inline(always)]
+    fn block(&self, i: usize) -> MaxPlus<wide::i32x4> {
+        let at = i * W;
+        let mut values = [MaxPlus(NEG); W];
+        if let Some(start) = at.checked_sub(self.gain) {
+            values.copy_from_slice(&self.src[start..start + W]);
+        } else {
+            for (i, v) in values.iter_mut().enumerate() {
+                *v = self.src[(at + i).saturating_sub(self.gain)];
+            }
+        }
+        MaxPlus::pack(values) * self.weight
+    }
+
+    /// The same as `block` for the blocks in `range`. None of their columns may be below `gain`.
+    #[inline(always)]
+    fn blocks(&self, range: Range<usize>) -> impl Iterator<Item = MaxPlus<wide::i32x4>> {
+        let src = &self.src[range.start * W - self.gain..range.end * W - self.gain];
+        let weight = self.weight;
+        let (blocks, _) = src.as_chunks::<W>();
+        blocks.iter().map(move |v| MaxPlus::pack(*v) * weight)
+    }
+}
+
 // Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
+// This allocates nothing, so formal verification does not have to handle a failed allocation.
 #[cold]
 #[inline(never)]
 fn relax_either(
@@ -568,20 +511,38 @@ fn relax_either(
     touches: &[[Edge; 2]],
     weights: &[[MaxPlus<i32>; 2]],
 ) {
-    let rows = dst.len();
-    let mut outcomes = [vec![MaxPlus(NEG); rows], vec![MaxPlus(NEG); rows]];
+    let (blocks, tail) = dst.as_chunks_mut::<W>();
+    debug_assert!(tail.is_empty());
     for (touch, weights) in touches.iter().zip(weights) {
+        let [normal, _] = touch;
         // Both outcomes have the same length and progress.
-        if k < touch[0].steps || (k == touch[0].steps && !touch[0].synthesis) {
+        if k < normal.steps || (k == normal.steps && !normal.synthesis) {
             continue;
         }
-        for ((out, e), &weight) in outcomes.iter_mut().zip(touch).zip(weights) {
-            out.fill(MaxPlus(NEG));
-            relax_row(out, past.row(k - e.steps, e.child), e.gain, weight);
+        let [normal, poor] = std::array::from_fn(|i| {
+            let e = &touch[i];
+            OutcomeRow {
+                src: past.row(k - e.steps, e.child),
+                gain: e.gain,
+                weight: weights[i].splat(),
+            }
+        });
+        let raise = |v: &mut [_; W], MaxPlus(a): MaxPlus<_>, MaxPlus(b): MaxPlus<_>| {
+            *v = (MaxPlus::pack(*v) + MaxPlus(wide::i32x4::min(a, b))).unpack();
+        };
+        let count = blocks.len();
+        let edge = normal.gain.max(poor.gain).div_ceil(W).min(count);
+        let (first, rest) = blocks.split_at_mut(edge);
+        for (i, v) in first.iter_mut().enumerate() {
+            raise(v, normal.block(i), poor.block(i));
         }
-        let [normal, poor] = &outcomes;
-        for ((v, a), b) in dst.iter_mut().zip(normal).zip(poor) {
-            *v += MaxPlus(a.0.min(b.0));
+        // If `rest` is empty, `edge * W` can be less than `gain`, and `blocks` would underflow.
+        if rest.is_empty() {
+            continue;
+        }
+        let earlier = normal.blocks(edge..count).zip(poor.blocks(edge..count));
+        for (v, (a, b)) in rest.iter_mut().zip(earlier) {
+            raise(v, a, b);
         }
     }
 }
@@ -810,7 +771,8 @@ impl Bound {
             .project(progress as i32, sim.max_quality.into());
         let p = p as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let domain = PriceDomain::new(sim, g.relaxation.exact_heart);
+        let domain = PriceDomain::new(sim, g.relaxation.exact_heart)
+            .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
         let quality = sim.max_quality;
         let target = reward * UNIT;
@@ -853,9 +815,8 @@ impl Bound {
                 }
             };
             // Preserve price order, including ties between supporting cuts.
-            let mut cuts = vec![PriceCut::default()];
-            let mut insert = |term| {
-                let cut = PriceCut::from(term);
+            let mut cuts = Vec::new();
+            let mut insert = |cut: Term| {
                 if !cuts.contains(&cut) {
                     cuts.push(cut);
                 }
@@ -871,16 +832,19 @@ impl Bound {
                     }
                 }
             }
-            let (lo, den, next) = domain.lower(&cuts);
-            let hi = i128::from(upper.max(0)) * i128::from(den);
-            let gap = hi - i128::from(lo) * i128::from(UNIT);
+            let Ok(lower) = domain.lower(&cuts) else {
+                break;
+            };
+            let den = i128::from(lower.denominator);
+            let hi = i128::from(upper.max(0)) * den;
+            let gap = hi - i128::from(lower.level) * i128::from(UNIT);
             // In adversarial mode the value is not convex in the prices. The cuts still
-            // propose prices, but `lo` can exceed the bound.
+            // propose prices, but `lower` can exceed the bound.
             debug_assert!(gap >= 0 || sim.adversarial);
-            if gap <= i128::from(TOLERANCE) * i128::from(den) * i128::from(UNIT) {
+            if gap <= i128::from(TOLERANCE) * den * i128::from(UNIT) {
                 break;
             }
-            let Some(next) = next else {
+            let Some(next) = domain.prices(lower) else {
                 break;
             };
             if prices.tables.iter().any(|table| table.price == next) {
@@ -1028,6 +992,9 @@ impl<'a> BoundTable for LayerBound<'a> {
 }
 
 impl FrozenBound for Frozen<'_> {
+    /// `freeze` returns `None` if no steps are left, so a finished child is too short.
+    const FINISHED: Finished = Finished::Drop;
+
     /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {

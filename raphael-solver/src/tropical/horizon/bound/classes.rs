@@ -6,14 +6,15 @@
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
 use super::{
-    Graph, Limited, PERFECTION_UNITS, budget, repairs,
-    simplex::{Simplex, Unsolved},
+    Graph, Limited, PERFECTION_UNITS, budget,
+    simplex::{Simplex, Solution, Unsolved},
 };
 use crate::{
     AtomicFlag,
     tropical::{
         algebra::Monomial,
         graph::{Node, NodeId},
+        repair::Repair,
     },
 };
 use raphael_sim::*;
@@ -129,6 +130,48 @@ impl Partition {
     }
 }
 
+/// Prices with a common denominator. `u32` makes formal verification easier, because the product
+/// with an `i32` always fits in an `i64`.
+#[derive(Clone, Copy)]
+struct ClassPrices {
+    values: [u32; 9],
+    denominator: u32,
+}
+
+impl ClassPrices {
+    /// Return an error if a number does not fit.
+    fn new(values: [i64; 9], denominator: i64) -> Result<Self, Unsolved> {
+        let mut prices = Self {
+            values: [0; 9],
+            denominator: u32::try_from(denominator)?,
+        };
+        for (price, value) in prices.values.iter_mut().zip(values) {
+            *price = u32::try_from(value)?;
+        }
+        Ok(prices)
+    }
+
+    /// The value of `term` times the denominator.
+    fn value(&self, term: Holdings) -> Result<i64, Unsolved> {
+        let mut value = i64::from(term.coefficient) * i64::from(self.denominator);
+        for (power, price) in term.powers.into_iter().zip(self.values) {
+            value = add(value, i64::from(power) * i64::from(price))?;
+        }
+        Ok(value)
+    }
+}
+
+/// `a + b`, or an error on overflow. With this check, formal verification needs no limit on the
+/// length of a walk or on its rewards.
+fn add(a: i64, b: i64) -> Result<i64, Unsolved> {
+    a.checked_add(b).ok_or(Unsolved)
+}
+
+/// `walk * term`, or an error on overflow.
+fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
+    walk.checked_mul(term).ok_or(Unsolved)
+}
+
 pub(super) struct Classes<'a> {
     sim: &'a Settings,
     moves: Vec<Vec<Move>>,
@@ -191,7 +234,8 @@ impl<'a> Classes<'a> {
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
     pub(super) fn exclude(&self, demand: usize, reward: i32, stop: &AtomicFlag) -> bool {
-        // An error means that no usable prices are left.
+        // An error means that no prices satisfy the cuts or that a number does not fit. Neither
+        // excludes the reward.
         self.search(demand, reward, stop).unwrap_or(false)
     }
 
@@ -199,27 +243,30 @@ impl<'a> Classes<'a> {
         let mut cuts = Simplex::new();
         // The graph has no moves for repairs, so `value` is an upper bound only if no repair gains
         // anything at the prices.
-        for (cp, units) in repairs(self.sim) {
-            cuts.forbid(DURABILITY.powi(units) / CP.powi(cp))?;
+        for repair in Repair::options(self.sim).into_iter().flatten() {
+            cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
         }
-        let start = start(self.sim) / GAIN.powi(demand as i32);
+        let start = start(self.sim) / GAIN.powi(i32::try_from(demand)?);
         // The cuts only propose prices. Only a result of `value` can exclude the reward.
         while !stop.is_set() {
-            let (level, prices, denominator) = cuts.solution();
+            let Solution {
+                level,
+                prices,
+                denominator,
+            } = cuts.solution();
             let common = prices.into_iter().fold(denominator, gcd);
-            let (prices, denominator) = (prices.map(|x| x / common), denominator / common);
-            let target = i64::from(reward) * denominator;
-            // No prices give less than this level. Below the limit no value overflows.
-            if level / common >= target || prices.into_iter().fold(denominator, i64::max) > 1 << 32
-            {
+            let prices = ClassPrices::new(prices.map(|x| x / common), denominator / common)?;
+            let target = i64::from(reward) * i64::from(prices.denominator);
+            // No prices give less than this level.
+            if level / common >= target {
                 return Ok(false);
             }
-            match self.value(prices, denominator) {
+            match self.value(&prices)? {
                 Value::Finite(value, walk) => {
-                    if value + start.eval(prices, denominator).0 < target {
+                    if add(value, prices.value(start)?)? < target {
                         return Ok(true);
                     }
-                    cuts.bound(start * walk)?;
+                    cuts.bound(join(start, walk)?)?;
                 }
                 // No loop may gain more than it costs.
                 Value::Unbounded(walk) => cuts.forbid(walk)?,
@@ -229,15 +276,15 @@ impl<'a> Classes<'a> {
     }
 
     /// The most that a walk from the first class can gain.
-    fn value(&self, prices: [i64; 9], denominator: i64) -> Value {
-        let weights: Vec<Vec<(usize, i64)>> = self
+    fn value(&self, prices: &ClassPrices) -> Result<Value, Unsolved> {
+        let weights = self
             .moves
             .iter()
             .map(|moves| {
-                let weigh = |m: &Move| (m.child, m.term.eval(prices, denominator).0);
+                let weigh = |m: &Move| Ok((m.child, prices.value(m.term)?));
                 moves.iter().map(weigh).collect()
             })
-            .collect();
+            .collect::<Result<Vec<Vec<(usize, i64)>>, Unsolved>>()?;
         let classes = self.moves.len();
         let mut values = vec![0; classes];
         let mut best = vec![None; classes];
@@ -245,7 +292,7 @@ impl<'a> Classes<'a> {
             let mut changed = None;
             for (class, weights) in weights.iter().enumerate().rev() {
                 for (&m, &(child, weight)) in self.moves[class].iter().zip(weights) {
-                    let next = values[child] + weight;
+                    let next = add(values[child], weight)?;
                     if next > values[class] {
                         values[class] = next;
                         best[class] = Some(m);
@@ -254,16 +301,16 @@ impl<'a> Classes<'a> {
                 }
             }
             let Some(class) = changed else { break };
-            if let Some(walk) = find_loop(&best, class) {
-                return Value::Unbounded(walk);
+            if let Some(walk) = find_loop(&best, class)? {
+                return Ok(Value::Unbounded(walk));
             }
         }
         let (mut class, mut walk) = (0, Holdings::ONE);
         while let Some(m) = best[class] {
-            walk *= m.term;
+            walk = join(walk, m.term)?;
             class = m.child;
         }
-        Value::Finite(values[0], walk)
+        Ok(Value::Finite(values[0], walk))
     }
 }
 
@@ -276,19 +323,24 @@ enum Value {
 }
 
 /// Follow the best moves from `class` until a class repeats. Return `None` if they end first.
-fn find_loop(best: &[Option<Move>], mut class: usize) -> Option<Holdings> {
+fn find_loop(best: &[Option<Move>], mut class: usize) -> Result<Option<Holdings>, Unsolved> {
     let mut seen = vec![false; best.len()];
     while !std::mem::replace(&mut seen[class], true) {
-        class = best[class]?.child;
+        let Some(m) = best[class] else {
+            return Ok(None);
+        };
+        class = m.child;
     }
     let first = class;
     let mut walk = Holdings::ONE;
     loop {
-        let m = best[class]?;
-        walk *= m.term;
+        let Some(m) = best[class] else {
+            return Ok(None);
+        };
+        walk = join(walk, m.term)?;
         class = m.child;
         if class == first {
-            return Some(walk);
+            return Ok(Some(walk));
         }
     }
 }

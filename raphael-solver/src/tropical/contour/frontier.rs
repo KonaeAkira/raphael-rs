@@ -197,18 +197,21 @@ impl Frontier {
         trace: &Trace,
         batches: &[Vec<Label>],
         stats: &mut Statistics,
-    ) -> Result<usize, TryReserveError> {
+    ) -> Result<(), TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
             for child in batch {
                 self.accept(expansion, trace, *child)?;
             }
         }
-        let live = self.pending.count();
+        Ok(())
+    }
+
+    /// Drop the lowest bands until the pending and saved labels fit in the limit.
+    fn shrink_lower(&mut self) {
         if let Some(lower) = &mut self.lower {
-            lower.shrink(live);
+            lower.shrink(self.pending.count());
         }
-        Ok(live)
     }
 }
 
@@ -237,8 +240,10 @@ impl LayerExpansion<'_> {
                 .expansion
                 .block(self.quality_bound, self.mode, &block)?;
             stats.expanded_labels = stats.expanded_labels.saturating_add(block.labels().len());
-            let live = frontier.collect(self.expansion, trace, &batches, stats)?;
-            if matches!(self.mode, SearchMode::Proposal) && live > policy::PROPOSAL_PENDING {
+            frontier.collect(self.expansion, trace, &batches, stats)?;
+            if matches!(self.mode, SearchMode::Proposal)
+                && frontier.pending.count() > policy::PROPOSAL_PENDING
+            {
                 return Ok(Break(()));
             }
             if frontier.pending.exceeds_limit() {
@@ -246,6 +251,8 @@ impl LayerExpansion<'_> {
                 // that dominates it, so it does not have to wait until its layer is taken.
                 frontier.pending.prune(self.quality_bound.ceiling())?;
             }
+            // Do this after `prune`, so that the labels that it removed do not count.
+            frontier.shrink_lower();
         }
         Ok(Continue(()))
     }

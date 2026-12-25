@@ -59,6 +59,17 @@ impl<'a, L: Sync> Recorded<'a, L> {
     }
 }
 
+/// The index of the first of `count` new entries after `len` entries, or `None` if an index
+/// would not fit.
+///
+/// This function cannot overflow for any arguments. That makes formal verification easier than
+/// the same arithmetic inside `Trace::record` does.
+fn first_index(len: usize, count: usize) -> Option<u32> {
+    let end = u32::try_from(len.checked_add(count)?).ok()?;
+    // `count` is not above `end`.
+    Some(end - count as u32)
+}
+
 impl Trace {
     pub fn new() -> Self {
         Self { layers: Vec::new() }
@@ -77,21 +88,17 @@ impl Trace {
         labels: &'a [L],
         entry: impl Fn(&L) -> Entry,
     ) -> Result<Recorded<'a, L>, SolverException> {
-        let first = self.len();
-        if labels.len() > u32::MAX as usize - first {
-            return Err(SolverException::SearchQueueCapacityExceeded);
-        }
+        let first = first_index(self.len(), labels.len())
+            .ok_or(SolverException::SearchQueueCapacityExceeded)?;
+        self.layers.try_reserve(1)?;
         let mut entries = Vec::new();
         entries.try_reserve_exact(labels.len())?;
         entries.extend(labels.iter().map(entry));
         self.layers.push(TraceLayer {
-            first,
+            first: first as usize,
             entries: entries.into_boxed_slice(),
         });
-        Ok(Recorded {
-            first: first as u32,
-            labels,
-        })
+        Ok(Recorded { first, labels })
     }
 
     fn entry(&self, index: usize) -> Entry {
@@ -201,4 +208,11 @@ fn a_layer_that_would_exceed_the_index_type_is_refused() {
         .record(&[entry; 2], |entry| *entry)
         .map(|recorded| recorded.first());
     assert_eq!(first, Ok(u32::MAX - 2));
+    let first = trace.record(&[entry; 0], |entry| *entry);
+    assert_eq!(first.map(|recorded| recorded.first()), Ok(u32::MAX));
+    assert!(matches!(
+        trace.record(&[entry], |entry| *entry),
+        Err(SolverException::SearchQueueCapacityExceeded)
+    ));
+    assert_eq!(first_index(usize::MAX, 1), None);
 }

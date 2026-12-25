@@ -30,7 +30,8 @@ use crate::{
     tropical::{
         Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
         label_list::{LabelList, append},
-        layer::{EffectsKey, Layer, Pending, PendingLabel, PrunedLayer},
+        layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
+        skyline::{self, Skyline},
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
@@ -134,10 +135,24 @@ impl Label {
         self.action.map(|action| (self.parent, action))
     }
 
+    fn key(&self) -> (EffectsKey, u16) {
+        (EffectsKey::new(self.effects), self.progress)
+    }
+}
+
+// Removing covered labels is exact at a fixed depth. Higher durability may
+// upgrade an underfunded last Groundwork but cannot shorten a live prefix.
+impl Skyline for Label {
+    type Context = Ceiling;
+
+    fn same_run(self, other: Self) -> bool {
+        self.key() == other.key()
+    }
+
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix. Compare both, and require both to be
     // greater before a longer duration is allowed.
-    fn dominates(self, r: Self, ceiling: Ceiling) -> bool {
+    fn covers(self, r: Self, ceiling: Ceiling) -> bool {
         let a = self.state();
         let b = r.state();
         a.cp >= b.cp
@@ -149,63 +164,6 @@ impl Label {
                     && a.quality > b.quality
                     && best_quality(a) > best_quality(b))
     }
-    fn key(&self) -> (EffectsKey, u16) {
-        (EffectsKey::new(self.effects), self.progress)
-    }
-}
-
-// Exact at fixed depth. Higher durability may
-// upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-fn remove_dominated(v: &mut [Label], ceiling: Ceiling) -> usize {
-    use std::ops::Range;
-
-    fn covered(v: &[Label], a: Label, ceiling: Ceiling) -> bool {
-        let mut k = 0;
-        while k < v.len() {
-            if v[k].dominates(a, ceiling) {
-                return true;
-            }
-            k += 1;
-        }
-        false
-    }
-
-    fn insert(v: &mut [Label], run: Range<usize>, a: Label, ceiling: Ceiling) -> usize {
-        let mut j = run.start;
-        let mut used = run.end;
-        while j < used {
-            if a.dominates(v[j], ceiling) {
-                used -= 1;
-                v[j] = v[used];
-            } else {
-                j += 1;
-            }
-        }
-        v[used] = a;
-        used + 1
-    }
-
-    fn step(v: &mut [Label], run: Range<usize>, a: Label, ceiling: Ceiling) -> Range<usize> {
-        let start = if run.start < run.end && v[run.start].key() != a.key() {
-            run.end
-        } else {
-            run.start
-        };
-        if covered(&v[start..run.end], a, ceiling) {
-            start..run.end
-        } else {
-            start..insert(v, start..run.end, a, ceiling)
-        }
-    }
-
-    let mut run = 0..0;
-    let mut i = 0;
-    while i < v.len() {
-        let a = v[i];
-        run = step(v, run, a, ceiling);
-        i += 1;
-    }
-    run.end
 }
 
 fn order_labels(v: &mut [Label]) {
@@ -214,7 +172,7 @@ fn order_labels(v: &mut [Label]) {
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
     order_labels(v);
-    let used = remove_dominated(v, ceiling);
+    let used = skyline::remove_covered(v, ceiling);
     v.truncate(used);
 }
 

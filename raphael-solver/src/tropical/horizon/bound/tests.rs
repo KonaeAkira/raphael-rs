@@ -302,7 +302,8 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             adversarial
         );
         let x = PriceDomain::new(&s.simulator_settings, false)
-            .prices([cp, 4000, 0, 0], i64::from(UNIT))
+            .unwrap()
+            .prices(solution([cp, 4000, 0, 0], UNIT))
             .unwrap();
         let table = PriceTable::build(&g, 6, x, &AtomicFlag::new()).unwrap();
         scalar_check(&table, &g);
@@ -332,16 +333,24 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
     }
 }
 
+fn solution(prices: [i64; 4], denominator: i32) -> Solution<4> {
+    Solution {
+        level: 0,
+        prices,
+        denominator: denominator.into(),
+    }
+}
+
 #[test]
 fn prices_keep_the_largest_credit() {
     let mut s = settings(&[]);
     s.simulator_settings.max_cp = 15_000;
-    let domain = PriceDomain::new(&s.simulator_settings, false);
+    let domain = PriceDomain::new(&s.simulator_settings, false).unwrap();
     let largest = i64::from(LARGEST_CREDIT) / 15_000;
-    assert!(domain.prices([largest, 0, 0, 0], i64::from(UNIT)).is_some());
+    assert!(domain.prices(solution([largest, 0, 0, 0], UNIT)).is_some());
     assert!(
         domain
-            .prices([largest + 1, 0, 0, 0], i64::from(UNIT))
+            .prices(solution([largest + 1, 0, 0, 0], UNIT))
             .is_none()
     );
 }
@@ -349,39 +358,24 @@ fn prices_keep_the_largest_credit() {
 #[test]
 fn kink_between_opposite_marginal_costs() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, false);
-    let (lo, den, next) = domain.lower(&[
-        PriceCut::default(),
-        PriceCut {
-            q: 100,
-            g: [-2, 0, 0, 0],
-        },
-        PriceCut {
-            q: 80,
-            g: [1, 0, 0, 0],
-        },
-    ]);
-    assert_eq!(3 * lo, 260 * den);
-    assert_eq!(next.unwrap().cp, (20 * UNIT + 1) / 3);
+    let domain = PriceDomain::new(&s.simulator_settings, false).unwrap();
+    let lower = domain
+        .lower(&[Term::new(100, [-2, 0, 0, 0]), Term::new(80, [1, 0, 0, 0])])
+        .unwrap();
+    assert_eq!(3 * lower.level, 260 * lower.denominator);
+    assert_eq!(domain.prices(lower).unwrap().cp, (20 * UNIT + 1) / 3);
 }
 
 #[test]
 fn kink_between_reuse_and_the_unused_credit() {
     let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings, false);
+    let domain = PriceDomain::new(&s.simulator_settings, false).unwrap();
     // One walk uses Heart and Soul three times, and one never does.
-    let (lo, den, next) = domain.lower(&[
-        PriceCut {
-            q: 100,
-            g: [0, 0, 0, -2],
-        },
-        PriceCut {
-            q: 40,
-            g: [0, 0, 0, 1],
-        },
-    ]);
-    assert_eq!(lo, 60 * den);
-    assert_eq!(next.unwrap().heart, 20 * UNIT);
+    let lower = domain
+        .lower(&[Term::new(100, [0, 0, 0, -2]), Term::new(40, [0, 0, 0, 1])])
+        .unwrap();
+    assert_eq!(lower.level, 60 * lower.denominator);
+    assert_eq!(domain.prices(lower).unwrap().heart, 20 * UNIT);
 }
 
 #[test]
@@ -585,7 +579,7 @@ fn no_price_excludes_a_real_suffix() {
         {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, axis, exact_heart);
-            let domain = PriceDomain::new(&s.simulator_settings, exact_heart);
+            let domain = PriceDomain::new(&s.simulator_settings, exact_heart).unwrap();
             let prices = [
                 [0, 0, 0, 0],
                 [0, 70, 0, 0],
@@ -595,7 +589,13 @@ fn no_price_excludes_a_real_suffix() {
                 [0, 0, 0, 5000],
             ];
             let tables = prices.map(|x| {
-                PriceTable::build(&g, 5, domain.prices(x, 1).unwrap(), &AtomicFlag::new()).unwrap()
+                PriceTable::build(
+                    &g,
+                    5,
+                    domain.prices(solution(x, 1)).unwrap(),
+                    &AtomicFlag::new(),
+                )
+                .unwrap()
             });
             let mut check = Check {
                 settings: s,
@@ -643,7 +643,8 @@ fn upper_agrees_with_the_table_when_heart_and_soul_has_a_price() {
     for axis in [Axis::Progress, Axis::Quality] {
         let g = graph(s, axis, false);
         let price = PriceDomain::new(&sim, false)
-            .prices([1, 5, 10, 50], 1)
+            .unwrap()
+            .prices(solution([1, 5, 10, 50], 1))
             .unwrap();
         let mut bound = Bound {
             prices: PriceTables {

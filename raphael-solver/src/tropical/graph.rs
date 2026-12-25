@@ -292,17 +292,16 @@ impl<R: Relaxation> Graph<R> {
             if graph.nodes().len() > R::NODE_LIMIT {
                 return Err(GraphError::TooLarge);
             }
-            let tick = graph.insert(node.tick_down());
-            graph.tick.push(tick);
             let row = graph.row(&sim, node);
             graph.edges.push(row);
         }
         Ok(graph)
     }
 
-    /// The moves of every action out of `node`.
+    /// Add the child of `node` when no action is used, and return the moves of every action.
     fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
         let tick = self.insert(node.tick_down());
+        self.tick.push(tick);
         let mut row = Moves::new();
         for action in FULL_SEARCH_ACTIONS {
             // Trained Eye reads accumulated quality. Its opener guard can

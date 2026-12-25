@@ -7,11 +7,7 @@ use super::{
     CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, bound::Frozen,
     progress::Breakpoints,
 };
-use crate::tropical::{
-    bound_table::{self, Finished, Rule},
-    layer::PendingLabel,
-    shared_action::SharedAction,
-};
+use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
 /// Labels that one task expands.
 const BATCH: usize = 128;
@@ -147,15 +143,11 @@ impl Expansion {
         mode: SearchMode<'_>,
         sources: &Recorded<'_, Label>,
     ) -> Result<Vec<Label>, TryReserveError> {
-        let rule = Rule {
-            min_upper: self.cut.min_upper_to_keep.into(),
-            finished: Finished::Keep,
-        };
         bound_table::expand(
             &self.settings,
             sources,
             quality_bound,
-            rule,
+            self.cut.min_upper_to_keep.into(),
             |source, parent, shared, upper| {
                 self.child(quality_bound, mode, source, parent, shared, upper)
             },

@@ -1,5 +1,6 @@
 use super::*;
 use crate::SolverSettings;
+use crate::tropical::layer::Layer;
 use crate::{AtomicFlag, tropical::tests::settings};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::{ActionMask, Settings};
@@ -69,9 +70,9 @@ fn early_pruning_preserves_each_pending_frontier() {
     }
     pending.prune(()).unwrap();
     for (d, mut late) in (4u16..).zip(late) {
-        let early = pending.advance();
-        assert_eq!((early.depth(), early.count()), (d, 2));
-        let mut early = early.prune(()).unwrap().into_groups().concat();
+        let QueuedLayer { depth, layer } = pending.advance();
+        assert_eq!((depth, layer.count()), (d, 2));
+        let mut early = layer.prune(depth, ()).unwrap().into_groups().concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
@@ -193,7 +194,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     // The first count fits in one part. The second needs several.
     for count in [1000, 4 * PART as u32] {
-        let mut layer = Layer::new(10);
+        let mut layer = Layer::default();
         let mut whole = Vec::new();
         for i in 0..count {
             let mut state = SimulationState::new(&sim);
@@ -212,7 +213,7 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         }
         assert_eq!(layer.count(), whole.len());
         prune(&mut whole, 10);
-        let parts = into_parts(layer).unwrap();
+        let parts = into_parts(QueuedLayer { depth: 10, layer }).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

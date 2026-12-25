@@ -20,9 +20,22 @@ pub(super) struct Ceiling {
 }
 
 impl Ceiling {
-    pub(super) fn from_root(target: u16, bound: u32) -> Self {
-        let upper = bound.min(u32::from(target)) as u16;
-        Self { target, upper }
+    /// The ceiling from the bound of the initial state. Return `None` if the bound is `None`,
+    /// which means that the craft cannot finish.
+    ///
+    /// A missing table has its own function, `without_table`. This makes formal verification
+    /// easier, because only `from_root` can report that there is no solution.
+    pub(super) fn from_root(target: u16, bound: Option<u32>) -> Option<Self> {
+        let upper = bound?.min(u32::from(target)) as u16;
+        Some(Self { target, upper })
+    }
+
+    /// The ceiling if there is no table. The craft might not be able to finish.
+    pub(super) fn without_table(target: u16) -> Self {
+        Self {
+            target,
+            upper: target,
+        }
     }
 
     pub(super) fn upper(self) -> u16 {
@@ -60,22 +73,20 @@ impl PooledQualityBound {
             }
         };
         let target = sim.max_quality;
-        let root = match &table {
-            Some(bound) => bound
-                .upper(SimulationState::new(&sim))
-                .ok_or(SolverException::NoSolution)?,
-            None => u32::from(target),
+        let ceiling = match &table {
+            Some(bound) => {
+                let root = bound.upper(SimulationState::new(&sim));
+                Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
+            }
+            None => Ceiling::without_table(target),
         };
-        Ok(Self {
-            ceiling: Ceiling::from_root(target, root),
-            table,
-        })
+        Ok(Self { ceiling, table })
     }
 
     #[cfg(test)]
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
-            ceiling: Ceiling::from_root(target, u32::from(target)),
+            ceiling: Ceiling::without_table(target),
             table: None,
         }
     }

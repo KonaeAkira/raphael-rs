@@ -104,6 +104,16 @@ impl<const N: usize> Monomial<N> {
         )
     }
 
+    /// `self * rhs`, or `None` if a number does not fit.
+    pub fn checked_mul(self, rhs: Self) -> Option<Self> {
+        let mut product = self;
+        product.coefficient = self.coefficient.checked_add(rhs.coefficient)?;
+        for (power, other) in product.powers.iter_mut().zip(rhs.powers) {
+            *power = power.checked_add(other)?;
+        }
+        Some(product)
+    }
+
     /// Return the numerator at a common positive price denominator. The
     /// price type selects the accumulator width before any multiplication.
     pub fn eval<T>(self, prices: [T; N], denominator: T) -> MaxPlus<T>

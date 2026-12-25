@@ -8,7 +8,6 @@ fn a_faster_cycle_can_still_certify_a_progress_band() {
         .map(|i| {
             let (gain, delay) = if i == 0 { (0, 5) } else { (9, 10) };
             Row {
-                original: NodeId(i),
                 limit: 419,
                 arcs: Moves {
                     single: vec![Arc {
@@ -39,7 +38,6 @@ fn cancellation_abandons_strip_construction() {
 #[test]
 fn progress_price_must_cover_a_cycle_before_dropping_columns() {
     let rows = [Row {
-        original: NodeId(0),
         limit: 0,
         arcs: Moves {
             single: vec![Arc {
@@ -68,7 +66,10 @@ fn progress_price_must_cover_a_cycle_before_dropping_columns() {
 fn read_cell_distinguishes_missing_lanes_from_zero() {
     let strip = Strip::unaligned(3, 0);
     let cell = |demand| Lookup {
-        row: RowId(0),
+        row: ActiveRow {
+            id: RowId(0),
+            limit: 0,
+        },
         demand,
         earned: 0,
     };
@@ -91,7 +92,10 @@ fn read_cell_distinguishes_missing_lanes_from_zero() {
 fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
     let strip = Strip::unaligned(0, 1);
     let cell = |earned| Lookup {
-        row: RowId(0),
+        row: ActiveRow {
+            id: RowId(0),
+            limit: 0,
+        },
         demand: 0,
         earned,
     };
@@ -109,7 +113,10 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
     let lo = usize::MAX - 1;
     let strip = Strip::unaligned(lo, 2);
     let cell = |demand| Lookup {
-        row: RowId(1),
+        row: ActiveRow {
+            id: RowId(1),
+            limit: 0,
+        },
         demand,
         earned: 4,
     };
@@ -158,13 +165,21 @@ fn shifted_budget_covers_refunds_and_zero_balance() {
 #[test]
 fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
     let active = BudgetSchedule::active(&[10, -1, 5, 9, 5]);
-    assert_eq!(active, [NodeId(0), NodeId(3), NodeId(2), NodeId(4)]);
+    assert_eq!(
+        active,
+        [
+            (NodeId(0), 10),
+            (NodeId(3), 9),
+            (NodeId(2), 5),
+            (NodeId(4), 5)
+        ]
+    );
 }
 
 #[test]
 fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     let last = usize::from(u16::MAX);
-    let nodes: Vec<_> = (0..=last + 1).map(NodeId).collect();
+    let nodes: Vec<_> = (0..=last + 1).map(|i| (NodeId(i), 0)).collect();
     let sim = crate::tropical::tests::settings(&[]).simulator_settings;
     let grid = Grid {
         cp_step: 1,
@@ -176,12 +191,13 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
         offset: vec![0; nodes.len()],
         root_budget: 0,
     };
+    let id = |vertices: &[Vertex], i: usize| vertices[i].row.map(|row| row.id);
     let vertices = schedule.vertices(&nodes[..=last]).unwrap();
-    assert_eq!(vertices[last].row, Some(RowId(u32::from(u16::MAX))));
-    assert_eq!(vertices[last + 1].row, None);
+    assert_eq!(id(&vertices, last), Some(RowId(u32::from(u16::MAX))));
+    assert_eq!(id(&vertices, last + 1), None);
     let vertices = schedule.vertices(&nodes).unwrap();
-    assert_eq!(vertices[0].row, Some(RowId(0)));
-    assert_eq!(vertices[last + 1].row.map(usize::from), Some(last + 1));
+    assert_eq!(id(&vertices, 0), Some(RowId(0)));
+    assert_eq!(id(&vertices, last + 1).map(usize::from), Some(last + 1));
 }
 
 #[test]
@@ -193,13 +209,18 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
     for finishable in [0, 3, 8, 12, 16] {
         let mut src = row;
         src[finishable..].fill(0);
-        check_packed_updates(src);
+        // At the first target, the lowest code is 5, which is also the smallest one in `row`.
+        for target in [u16::MAX - 5, u16::MAX] {
+            check_packed_updates(src, target);
+        }
     }
 }
 
-fn check_packed_updates(src: [u16; 16]) {
-    let finish = Scale { target: 65530 }.finish();
+fn check_packed_updates(src: [u16; 16], target: u16) {
+    let finish = Scale { target }.finish();
     let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
+    // Each earlier case: `low`, the source strip, the arc and the expected cells.
+    let mut others: Vec<(usize, Strip, Arc, [u16; 24])> = Vec::new();
     for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
         for gain in [0, 1, 3, 8, 11, 24] {
             for quality in [0, 1, 100] {
@@ -231,6 +252,27 @@ fn check_packed_updates(src: [u16; 16]) {
                     strip: source,
                     cells: &src.map(Code),
                 };
+                others.push((low, source, arc, expected));
+                for (_, strip, other, cells) in others.iter().filter(|other| other.0 == low) {
+                    let mut raised = start.map(Code);
+                    let a = OutcomeRow::new(to, row, &arc, finish);
+                    let b = OutcomeRow::new(
+                        to,
+                        SourceRow {
+                            strip: *strip,
+                            ..row
+                        },
+                        other,
+                        finish,
+                    );
+                    raise_to_smaller(raised.as_chunks_mut().0, &a, &b);
+                    let smaller = std::array::from_fn(|i| Code(expected[i].min(cells[i])));
+                    assert_eq!(
+                        raised, smaller,
+                        "low={low}, from={from}, {gain} {}",
+                        other.gain
+                    );
+                }
                 relax_strip(&mut dst, to, row, &arc, finish);
                 assert_eq!(
                     dst,
@@ -282,10 +324,17 @@ fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
         progress_scale: policy::WIDTHS[0],
     };
     let exact = graph.try_grid(grid, 1, &stop).unwrap();
-    let origins = &exact.schedule.layout.blocks.origins;
+    let origins = &exact.blocks.origins;
+    for (t, strip) in exact.schedule.strips.iter().enumerate() {
+        for row in exact.values[origins[t]..origins[t + 1]].chunks(strip.width()) {
+            // The cells that can finish come first. Formal verification of the shortcut in
+            // `combine` needs this order.
+            assert!(row.is_sorted_by_key(|&code| code == Code::CANNOT_FINISH));
+        }
+    }
     for size in [2, 3, 6] {
         let table = graph.try_grid(grid, size, &stop).unwrap();
-        let blocks = &table.schedule.layout.blocks;
+        let blocks = &table.blocks;
         let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let b = blocks.index(t);
@@ -303,10 +352,13 @@ fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let block = blocks.strips[blocks.index(t)];
             outside += usize::from(block.lo() < strip.lo());
-            for row in 0..exact.schedule.layout.live[t] {
+            for row in 0..(origins[t + 1] - origins[t]) / strip.width() {
                 for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
                     let cell = || Lookup {
-                        row: RowId(row as u32),
+                        row: ActiveRow {
+                            id: RowId(row as u32),
+                            limit: 0,
+                        },
                         demand,
                         earned: 0,
                     };
@@ -367,7 +419,7 @@ mod priced_examples {
             .unwrap()
             .unwrap();
             assert_eq!(bound.graph.relaxation, expected);
-            assert!(bound.table.schedule.layout.blocks.layers.get() > 1);
+            assert!(bound.table.blocks.layers.get() > 1);
         }
     }
 
@@ -578,6 +630,7 @@ fn budget_and_demand_match_integer_division() {
                             .with_manipulation(rng.random_range(0..=8))
                             .with_trained_perfection_available(rng.random())
                             .with_heart_and_soul_available(rng.random())
+                            .with_heart_and_soul_active(rng.random())
                             .with_quick_innovation_available(rng.random());
                         let state = SimulationState {
                             cp: rng.random_range(0..=2000),
@@ -591,7 +644,9 @@ fn budget_and_demand_match_integer_division() {
                             + i32::from(effects.manipulation())
                             + perfection;
                         let cp = i32::from(state.cp);
-                        let all = cp + 20 * i32::from(effects.heart_and_soul_available());
+                        let heart =
+                            effects.heart_and_soul_available() || effects.heart_and_soul_active();
+                        let all = cp + 20 * i32::from(heart);
                         let expected = budget.cost(
                             cp + specialists.credit(effects),
                             units,

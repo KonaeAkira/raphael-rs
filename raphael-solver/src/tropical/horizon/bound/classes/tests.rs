@@ -114,14 +114,17 @@ fn fewer_moves_do_not_lower_the_value() {
         for _ in 0..8 {
             // CP, durability, gain, three charges and three buffs.
             let highest = [90, 900, 60, 3000, 3000, 3000, 900, 300, 300];
-            let prices = highest.map(|highest| rng.random_range(0..=highest));
-            let [expected, value] = [&all, &kept].map(|classes| match classes.value(prices, 3) {
+            let prices = ClassPrices {
+                values: highest.map(|highest| rng.random_range(0..=highest)),
+                denominator: 3,
+            };
+            let [expected, value] = [&all, &kept].map(|c| match c.value(&prices).unwrap() {
                 Value::Finite(value, walk) => {
-                    assert_eq!(value, walk.eval(prices, 3).0);
+                    assert_eq!(value, prices.value(walk).unwrap());
                     Some(value)
                 }
                 Value::Unbounded(walk) => {
-                    assert!(walk.eval(prices, 3).0 > 0);
+                    assert!(prices.value(walk).unwrap() > 0);
                     None
                 }
             });
@@ -145,9 +148,35 @@ fn a_loop_that_breaks_even_is_bounded() {
         sim: &s.simulator_settings,
         moves: vec![vec![gain]],
     };
-    let value = |price| classes.value([price, 0, 0, 0, 0, 0, 0, 0, 0], 7);
+    let value = |price| {
+        let prices = ClassPrices::new([price, 0, 0, 0, 0, 0, 0, 0, 0], 7);
+        classes.value(&prices.unwrap()).unwrap()
+    };
     assert!(matches!(value(10), Value::Finite(0, _)));
     assert!(matches!(value(9), Value::Unbounded(walk) if walk == gain.term));
+}
+
+#[test]
+fn numbers_that_do_not_fit_are_errors() {
+    let limit = i64::from(u32::MAX);
+    assert!(ClassPrices::new([limit; 9], limit + 1).is_err());
+    assert!(ClassPrices::new([limit + 1; 9], limit).is_err());
+    let prices = ClassPrices::new([limit; 9], limit).unwrap();
+    let s = settings(&[]);
+    // Class 0 leads to class 1, which leads to class 2. The value of class 0 is the first sum
+    // that does not fit.
+    for (coefficient, price_fits) in [(i32::MAX, true), (i32::MIN, false)] {
+        let term = Holdings::new(coefficient, [0; 9]);
+        assert!(prices.value(term).is_ok());
+        assert_eq!(prices.value(term * CP.powi(-1)).is_ok(), price_fits);
+        assert!(join(term, term).is_err());
+        let to = |child| vec![Move { child, term }];
+        let classes = Classes {
+            sim: &s.simulator_settings,
+            moves: vec![to(1), to(2), Vec::new()],
+        };
+        assert_eq!(classes.value(&prices).is_err(), coefficient > 0);
+    }
 }
 
 #[test]
