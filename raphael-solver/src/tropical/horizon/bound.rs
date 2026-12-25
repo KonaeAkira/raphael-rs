@@ -27,7 +27,7 @@ use crate::tropical::{
     shared_action::Child,
     state_block::StatesAfter,
 };
-use classes::Classes;
+use classes::{CapCheck, Classes};
 use raphael_sim::*;
 use simplex::{Simplex, Solution, Unsolved};
 use std::{
@@ -774,6 +774,7 @@ impl Bound {
         let mut price = Prices::default();
         let mut current = 1;
         while !prices.full(current) {
+            let first_price = prices.tables.is_empty();
             if prices.add(horizon, price, stats).is_none() {
                 break;
             }
@@ -844,8 +845,12 @@ impl Bound {
             // The first price is enough for easy crafts. For the others, check whether any length
             // that Horizon tries can reach the cap before building more tables. If none can,
             // Contour solves the craft.
-            if prices.tables.len() == 1 && Classes::new(&prices.g).exclude(demand, reward, stop) {
-                return Err(BoundError::Unavailable);
+            if first_price {
+                match Classes::new(&prices.g).check_cap(stop) {
+                    CapCheck::Excluded => return Err(BoundError::Unavailable),
+                    CapCheck::Interrupted => return Err(BoundError::Interrupted),
+                    CapCheck::Unknown => {}
+                }
             }
         }
         if prices.tables.is_empty() {
