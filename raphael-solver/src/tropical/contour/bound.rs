@@ -569,34 +569,101 @@ fn strips(
 
 use wide::u16x8 as Lanes;
 
-// Encoded upper bounds combine by max and saturating addition.
-// Zero pads the table. Adding quality can raise a zero lane, so terminal
-// credit and out-of-strip values need explicit handling.
-#[derive(Clone, Copy)]
+/// A cell of the table: whether the craft can finish from a state, and an upper bound on
+/// the quality that it can still add. `Scale` converts a cell to quality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-struct Capped<T>(T);
+struct Code(u16);
 
-macro_rules! capped {
-    ($ty:ty) => {
-        impl std::ops::Add for Capped<$ty> {
-            type Output = Self;
-            fn add(self, other: Self) -> Self {
-                Self(self.0.max(other.0))
-            }
+impl Code {
+    const CANNOT_FINISH: Self = Self(0);
+    /// The target quality or more.
+    const TARGET: Self = Self(u16::MAX);
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(self.0.max(other.0))
+    }
+
+    #[inline(always)]
+    fn min(self, other: Self) -> Self {
+        Self(self.0.min(other.0))
+    }
+
+    /// The code before an action that adds `quality`.
+    #[inline(always)]
+    fn before(self, quality: u16) -> Self {
+        match self {
+            Self::CANNOT_FINISH => self,
+            Self(code) => Self(code.saturating_add(quality)),
         }
-        impl std::ops::Mul for Capped<$ty> {
-            type Output = Self;
-            fn mul(self, other: Self) -> Self {
-                Self(self.0.saturating_add(other.0))
-            }
-        }
-    };
+    }
 }
-capped!(u16);
-capped!(Lanes);
 
-// A strip reads one shifted interval. Values before it receive the
-// terminal or padding credit. Values beyond it stay untouched.
+#[derive(Clone, Copy)]
+struct CodeBlock(Lanes);
+
+impl CodeBlock {
+    #[inline(always)]
+    fn load(codes: [Code; W]) -> Self {
+        Self(Lanes::new(codes.map(|Code(code)| code)))
+    }
+
+    #[inline(always)]
+    fn store(self) -> [Code; W] {
+        self.0.to_array().map(Code)
+    }
+
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        Self(self.0.max(other.0))
+    }
+
+    /// `Code::before` for each code.
+    #[inline(always)]
+    fn before(self, quality: Lanes) -> Self {
+        let cannot_finish = self.0.simd_eq(Lanes::splat(Code::CANNOT_FINISH.0));
+        Self(!cannot_finish & self.0.saturating_add(quality))
+    }
+
+    /// The same as `before`, but requires that no code is `CANNOT_FINISH`.
+    #[inline(always)]
+    fn before_if_all_finish(self, quality: Lanes) -> Self {
+        debug_assert!(!self.store().contains(&Code::CANNOT_FINISH));
+        Self(self.0.saturating_add(quality))
+    }
+}
+
+/// The codes for a target quality. A finish without more quality is `u16::MAX - target`,
+/// so that the target is `u16::MAX`. If the target is `u16::MAX`, that finish is 1 instead,
+/// because 0 is taken. Every bound below the target is then one point too high.
+#[derive(Clone, Copy)]
+struct Scale {
+    target: u16,
+}
+
+impl Scale {
+    fn offset(self) -> u16 {
+        u16::MAX - self.target
+    }
+
+    fn finish(self) -> Code {
+        Code(self.offset().max(1))
+    }
+
+    /// Return `None` if the craft cannot finish. The code must come from this scale.
+    #[inline(always)]
+    fn quality(self, code: Code) -> Option<u32> {
+        match code {
+            Code::CANNOT_FINISH => None,
+            // This cannot underflow, because other codes are not below `finish`.
+            Code(code) => Some(u32::from(code - self.offset())),
+        }
+    }
+}
+
+// A strip reads one shifted interval. Values before it receive
+// `prefix_code`. Values beyond it stay untouched.
 struct Window {
     head: usize,
     start: usize,
@@ -609,131 +676,129 @@ fn window(dst: Strip, src: Strip, gain: u16) -> Window {
     let (low, width) = (dst.lo(), dst.width());
     let (from, available) = (src.lo(), src.width());
     let shift = from + gain as usize;
-    let finish = if from == 0 && gain != 0 { 1 } else { 0 };
-    let cut = shift + finish;
+    let terminal = if from == 0 && gain != 0 { 1 } else { 0 };
+    let cut = shift + terminal;
     let head = min(cut.saturating_sub(low), width);
     let start = min(max(low, cut) - shift, available);
     let size = min(width - head, available - start);
     Window { head, start, size }
 }
 
+// The code for the columns that the action completes, or that lie before `src`.
 #[inline(always)]
-fn prefix_value(src: &[u16], from: usize, head: usize, quality: u16, bias: u16) -> u16 {
-    if head == 0 {
-        0
-    } else if from == 0 {
-        ((Capped(src[0]) + Capped(bias)) * Capped(quality)).0
+fn prefix_code(src: SourceRow<'_>, quality: u16, finish: Code) -> Code {
+    if src.strip.lo() == 0 {
+        src.cells[0].max(finish).before(quality)
     } else {
-        u16::MAX
+        Code::TARGET
     }
 }
 
+// Raise each cell of `dst` to `Code::before` of the matching cell of `src`.
+// In `src`, the cells that can finish come first.
 #[inline(always)]
-fn combine(blocks: &mut [[u16; 8]], parts: &[[u16; 8]], skip: usize, quality: u16) {
-    let start = std::cmp::min(skip, parts.len());
-    let parts = &parts[start..parts.len()];
-    let count = std::cmp::min(blocks.len(), parts.len());
-    let q = Capped(Lanes::splat(quality));
+fn combine(dst: &mut [Code], src: &[Code], quality: u16) {
+    let len = std::cmp::min(dst.len(), src.len());
+    let (dst, src) = (&mut dst[..len], &src[..len]);
+    let Some(last) = src.last_chunk::<W>() else {
+        let mut i = 0;
+        while i < len {
+            dst[i] = dst[i].max(src[i].before(quality));
+            i += 1;
+        }
+        return;
+    };
+    let added = Lanes::splat(quality);
+    if quality == 0 {
+        // Skip the addition, because most actions add no quality.
+        merge(dst, src, |child| child);
+    } else if last[W - 1] != Code::CANNOT_FINISH {
+        merge(dst, src, |child| child.before_if_all_finish(added));
+    } else {
+        merge(dst, src, |child| child.before(added));
+    }
+}
+
+// Raise each cell of `dst` to `change` of the matching cell of `src`.
+#[inline(always)]
+fn merge(dst: &mut [Code], src: &[Code], change: impl Fn(CodeBlock) -> CodeBlock) {
+    // Otherwise the last cells would be skipped or mismatched, and the bound too low.
+    debug_assert!(dst.len() == src.len() && src.len() >= W);
+    let raise = |to: &mut [Code; W], from: &[Code; W]| {
+        *to = CodeBlock::load(*to)
+            .max(change(CodeBlock::load(*from)))
+            .store();
+    };
+    let (blocks, tail) = dst.as_chunks_mut::<W>();
+    let (parts, _) = src.as_chunks::<W>();
+    let blocks = &mut blocks[..parts.len()];
     let mut k = 0;
-    while k < count {
-        let value = algebra::relax(
-            Capped(Lanes::new(blocks[k])),
-            Capped(Lanes::new(parts[k])),
-            q,
-        );
-        blocks[k] = value.0.to_array();
+    while k < blocks.len() {
+        raise(&mut blocks[k], &parts[k]);
         k += 1;
     }
+    if tail.is_empty() {
+        return;
+    }
+    // The last block overlaps the one before it. Raising a cell twice changes nothing.
+    if let (Some(to), Some(from)) = (dst.last_chunk_mut(), src.last_chunk()) {
+        raise(to, from);
+    }
 }
 
 #[inline(always)]
-fn relax_strip(dst: &mut [u16], to: Strip, src: &[u16], from: Strip, arc: &Arc, bias: u16) {
-    use std::cmp::max;
+fn relax_strip(dst: &mut [Code], to: Strip, row: SourceRow<'_>, arc: &Arc, finish: Code) {
+    let from = row.strip;
     // Lets the compiler remove the bounds checks below.
-    let (dst, src) = (&mut dst[..to.width()], &src[..from.width()]);
+    let (dst, src) = (&mut dst[..to.width()], &row.cells[..from.width()]);
     let gain = arc.gain;
     let quality = arc.quality;
     if gain == 0 {
-        // Both strips are eight-aligned and earlier origins never exceed low.
-        let skip = (to.lo() - from.lo()) / 8;
-        combine(
-            dst.as_chunks_mut::<8>().0,
-            src.as_chunks::<8>().0,
-            skip,
-            quality,
-        );
+        // The low of an earlier layer is never above `to.lo()`.
+        let skip = std::cmp::min(to.lo() - from.lo(), src.len());
+        combine(dst, &src[skip..], quality);
         return;
     }
     let Window { head, start, size } = window(to, from, gain);
-    let best = prefix_value(src, from.lo(), head, quality, bias);
+    let best = prefix_code(row, quality, finish);
     let mut j = 0;
     while j < head {
-        dst[j] = max(dst[j], best);
+        dst[j] = dst[j].max(best);
         j += 1;
     }
-    let input = &src[start..start + size];
-    let output = &mut dst[head..head + size];
-    let (blocks, tail) = output.as_chunks_mut::<8>();
-    let (parts, rest) = input.as_chunks::<8>();
-    combine(blocks, parts, 0, quality);
-    let mut i = 0;
-    while i < tail.len() {
-        tail[i] = algebra::relax(Capped(tail[i]), Capped(rest[i]), Capped(quality)).0;
-        i += 1;
-    }
+    combine(
+        &mut dst[head..head + size],
+        &src[start..start + size],
+        quality,
+    );
+}
+
+// A row of a finished layer. The cells that can finish come first, because they need
+// less progress.
+#[derive(Clone, Copy)]
+struct SourceRow<'a> {
+    strip: Strip,
+    cells: &'a [Code],
 }
 
 // The finished layers that arcs read. Layer t starts at `origins[t]` and has
 // one row of `strips[t].width()` cells for each live row.
 #[derive(Clone, Copy)]
 struct Past<'a> {
-    cells: &'a [u16],
+    cells: &'a [Code],
     origins: &'a [usize],
     strips: &'a [Strip],
 }
 
 impl<'a> Past<'a> {
     #[inline(always)]
-    fn row(self, t: usize, row: RowId) -> &'a [u16] {
-        let width = self.strips[t].width();
+    fn row(self, t: usize, row: RowId) -> SourceRow<'a> {
+        let strip = self.strips[t];
+        let width = strip.width();
         let start = self.origins[t] + usize::from(row) * width;
-        &self.cells[start..start + width]
-    }
-}
-
-// Read only the completed layers. The caller has handed this task
-// exclusive access to one initially zero destination row.
-#[inline(always)]
-fn fill_row(dst: &mut [u16], past: Past<'_>, arcs: &[Arc], t: usize, bias: u16) {
-    let to = past.strips[t];
-    let mut i = 0;
-    while i < arcs.len() {
-        let a = &arcs[i];
-        if a.start as usize > t {
-            return;
-        }
-        let prev = t - a.delay as usize;
-        relax_strip(dst, to, past.row(prev, a.child), past.strips[prev], a, bias);
-        i += 1;
-    }
-}
-
-// Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
-#[cold]
-#[inline(never)]
-fn fill_either(dst: &mut [u16], past: Past<'_>, touches: &[[Arc; 2]], t: usize, bias: u16) {
-    let mut normal = vec![0; dst.len()];
-    let mut poor = vec![0; dst.len()];
-    for [a, b] in touches {
-        if usize::from(a.start) > t {
-            return;
-        }
-        normal.fill(0);
-        poor.fill(0);
-        fill_row(&mut normal, past, std::slice::from_ref(a), t, bias);
-        fill_row(&mut poor, past, std::slice::from_ref(b), t, bias);
-        for ((v, &a), &b) in dst.iter_mut().zip(&normal).zip(&poor) {
-            *v = (*v).max(a.min(b));
+        SourceRow {
+            strip,
+            cells: &self.cells[start..start + width],
         }
     }
 }
@@ -748,7 +813,7 @@ struct Vertex {
 }
 
 struct Schedule {
-    target: u16,
+    scale: Scale,
     budget: Budget,
     vertices: Vec<Vertex>,
     rows: Vec<Row>,
@@ -770,11 +835,11 @@ struct Lookup {
 // Return `None` if the cell cannot finish.
 #[inline]
 fn read_cell(
-    values: &[u16],
+    values: &[Code],
     origin: usize,
     strip: Strip,
     cell: Lookup,
-    target: u16,
+    scale: Scale,
 ) -> Option<u32> {
     let (lo, width) = (strip.lo(), strip.width());
     let Lookup {
@@ -783,13 +848,13 @@ fn read_cell(
         earned,
     } = cell;
     if demand < lo {
-        return Some(u32::from(target));
+        return Some(u32::from(scale.target));
     }
     if demand - lo >= width {
         return None;
     }
     let code = values[origin + usize::from(row) * width + (demand - lo)];
-    (earned + u32::from(code)).checked_sub(u32::from(u16::MAX - target))
+    Some(earned + scale.quality(code)?)
 }
 
 struct BudgetSchedule {
@@ -1132,7 +1197,9 @@ impl Graph {
             return Ok(Err(Refusal::TableTooLarge));
         };
         Ok(Ok(Schedule {
-            target: sim.max_quality,
+            scale: Scale {
+                target: sim.max_quality,
+            },
             budget,
             vertices,
             rows,
@@ -1217,11 +1284,11 @@ impl Graph {
 }
 
 trait ChunkUpdate<T>: Sync {
-    fn apply(&self, dst: &mut [u16], row: &T);
+    fn apply(&self, dst: &mut [Code], row: &T);
 }
 
 fn parallel_chunks<T: Sync>(
-    dst: &mut [u16],
+    dst: &mut [Code],
     width: usize,
     rows: &[T],
     update: impl ChunkUpdate<T>,
@@ -1232,18 +1299,59 @@ fn parallel_chunks<T: Sync>(
         .for_each(|(part, row)| update.apply(part, row));
 }
 
+#[derive(Clone, Copy)]
 struct FillLayer<'a> {
     past: Past<'a>,
     t: usize,
-    bias: u16,
+    finish: Code,
+}
+
+impl FillLayer<'_> {
+    // Read only the completed layers. The caller has handed this task
+    // exclusive access to one destination row, which starts at `CANNOT_FINISH`.
+    #[inline(always)]
+    fn fill_row(self, dst: &mut [Code], arcs: &[Arc]) {
+        let Self { past, t, finish } = self;
+        let to = past.strips[t];
+        let mut i = 0;
+        while i < arcs.len() {
+            let a = &arcs[i];
+            if a.start as usize > t {
+                return;
+            }
+            let prev = t - a.delay as usize;
+            relax_strip(dst, to, past.row(prev, a.child), a, finish);
+            i += 1;
+        }
+    }
+
+    // Raise each cell to the smaller of the two outcomes of each touch that Poor can hit.
+    #[cold]
+    #[inline(never)]
+    fn fill_either(self, dst: &mut [Code], touches: &[[Arc; 2]]) {
+        let mut normal = vec![Code::CANNOT_FINISH; dst.len()];
+        let mut poor = vec![Code::CANNOT_FINISH; dst.len()];
+        for [a, b] in touches {
+            if usize::from(a.start) > self.t {
+                return;
+            }
+            normal.fill(Code::CANNOT_FINISH);
+            poor.fill(Code::CANNOT_FINISH);
+            self.fill_row(&mut normal, std::slice::from_ref(a));
+            self.fill_row(&mut poor, std::slice::from_ref(b));
+            for ((v, &normal), &poor) in dst.iter_mut().zip(&normal).zip(&poor) {
+                *v = (*v).max(normal.min(poor));
+            }
+        }
+    }
 }
 
 impl ChunkUpdate<Row> for FillLayer<'_> {
-    fn apply(&self, dst: &mut [u16], row: &Row) {
-        fill_row(dst, self.past, &row.arcs.single, self.t, self.bias);
+    fn apply(&self, dst: &mut [Code], row: &Row) {
+        self.fill_row(dst, &row.arcs.single);
         // This is empty in normal mode.
         if !row.arcs.either.is_empty() {
-            fill_either(dst, self.past, &row.arcs.either, self.t, self.bias);
+            self.fill_either(dst, &row.arcs.either);
         }
     }
 }
@@ -1256,18 +1364,18 @@ impl Schedule {
     }
 
     // Fill layer t from `cells`, in which each layer starts at its origin.
-    fn fill_layer(&self, cells: &[u16], origins: &[usize], layer: &mut [u16], t: usize) {
+    fn fill_layer(&self, cells: &[Code], origins: &[usize], layer: &mut [Code], t: usize) {
         let past = Past {
             cells,
             origins,
             strips: &self.strips,
         };
-        let bias = u16::MAX - self.target;
+        let finish = self.scale.finish();
         let width = self.strips[t].width();
-        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, bias });
+        parallel_chunks(layer, width, &self.rows, FillLayer { past, t, finish });
     }
 
-    fn store(&self, blocks: &Blocks, values: &mut [u16], layer: &[u16], t: usize) {
+    fn store(&self, blocks: &Blocks, values: &mut [Code], layer: &[Code], t: usize) {
         let Blocks {
             strips, origins, ..
         } = blocks;
@@ -1280,12 +1388,7 @@ impl Schedule {
             .zip(layer.par_chunks(strip.width()))
             .with_min_len(policy::ROW_GRAIN)
             .for_each(|(dst, src)| {
-                combine(
-                    dst[skip..].as_chunks_mut::<8>().0,
-                    src.as_chunks::<8>().0,
-                    0,
-                    0,
-                );
+                combine(&mut dst[skip..], src, 0);
             });
     }
 
@@ -1295,7 +1398,7 @@ impl Schedule {
         &self,
         FittingLayout(layout): FittingLayout<'_>,
         stop: &AtomicFlag,
-        values: &mut [u16],
+        values: &mut [Code],
     ) -> Result<Result<(), Refusal>, SolverException> {
         let slots = &layout.window;
         let mut starts = vec![0usize];
@@ -1312,13 +1415,13 @@ impl Schedule {
         {
             return Ok(Err(Refusal::OutOfMemory));
         }
-        window.resize(starts[slots.len()], 0u16);
+        window.resize(starts[slots.len()], Code::CANNOT_FINISH);
         for t in 0..self.strips.len() {
             if stop.is_set() {
                 return Err(SolverException::Interrupted);
             }
             layer.clear();
-            layer.resize(layout.live[t] * self.strips[t].width(), 0);
+            layer.resize(layout.live[t] * self.strips[t].width(), Code::CANNOT_FINISH);
             self.fill_layer(&window, &origins, &mut layer, t);
             self.store(&layout.blocks, values, &layer, t);
             window[origins[t]..][..layer.len()].copy_from_slice(&layer);
@@ -1326,7 +1429,7 @@ impl Schedule {
         Ok(Ok(()))
     }
 
-    fn fill_all(&self, stop: &AtomicFlag, values: &mut [u16]) -> Result<(), SolverException> {
+    fn fill_all(&self, stop: &AtomicFlag, values: &mut [Code]) -> Result<(), SolverException> {
         let origins = &self.layout.blocks.origins;
         for t in 0..self.strips.len() {
             if stop.is_set() {
@@ -1339,7 +1442,7 @@ impl Schedule {
         Ok(())
     }
 
-    fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<u16>, Refusal>, SolverException> {
+    fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
@@ -1351,9 +1454,7 @@ impl Schedule {
         if values.try_reserve_exact(len).is_err() {
             return Ok(Err(Refusal::OutOfMemory));
         }
-        values.resize(len, 0u16);
-        // A legal zero-gain finish has code bias. Unreachable entries start
-        // lower. Their artificial values can only loosen the upper bound.
+        values.resize(len, Code::CANNOT_FINISH);
         if self.layout.blocks.store_each_layer() {
             self.fill_all(stop, &mut values)?;
         } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
@@ -1367,7 +1468,7 @@ impl Schedule {
 // of the schedule.
 struct Table {
     schedule: Schedule,
-    values: Vec<u16>,
+    values: Vec<Code>,
 }
 
 impl Table {
@@ -1395,13 +1496,7 @@ impl Table {
         } else {
             schedule.strips[t]
         };
-        read_cell(
-            &self.values,
-            blocks.origins[b],
-            strip,
-            cell,
-            schedule.target,
-        )
+        read_cell(&self.values, blocks.origins[b], strip, cell, schedule.scale)
     }
 }
 
@@ -1543,7 +1638,7 @@ impl Bound {
     fn upper_in(&self, s: SimulationState, case: WorstCase) -> Option<u32> {
         match self.locate(case.node(s.effects)) {
             Some(place) => self.upper_at(place, s, case.earned()),
-            None => Some(u32::from(self.table.schedule.target)),
+            None => Some(u32::from(self.table.schedule.scale.target)),
         }
     }
 
@@ -1577,7 +1672,7 @@ impl Bound {
     fn lookup(&self, t: usize, cell: Lookup) -> Option<u32> {
         let schedule = &self.table.schedule;
         if schedule.rows[usize::from(cell.row)].limit < t {
-            return Some(u32::from(schedule.target));
+            return Some(u32::from(schedule.scale.target));
         }
         self.table.read(t, cell)
     }
@@ -1591,7 +1686,7 @@ impl Bound {
             return;
         }
         let origins = &blocks.origins;
-        let bias = u16::MAX - self.graph.settings.max_quality();
+        let finish = schedule.scale.finish();
         let stride = values.len().div_ceil(200000).max(1);
         let g = &self.graph;
         for slot in (0..values.len()).step_by(stride) {
@@ -1603,7 +1698,7 @@ impl Bound {
             let NodeId(i) = schedule.rows[j].original;
             let v = schedule.vertices[i];
             let y = t as i32 - v.offset;
-            let mut best = 0;
+            let mut best = Code::CANNOT_FINISH;
             if y >= schedule.budget.cost(0, 2, v.phase) {
                 let value = |e: &Edge| {
                     let NodeId(child) = e.child;
@@ -1612,25 +1707,28 @@ impl Bound {
                             .budget
                             .cost(e.cp, e.dur, v.phase - schedule.vertices[child].phase);
                     if y < cost {
-                        return 0;
+                        return Code::CANNOT_FINISH;
                     }
                     let next = (y - cost + schedule.vertices[child].offset) as usize;
                     let r = schedule.budget.demand(e.progress) as usize;
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
                     if idx < row.lo() {
-                        return u16::MAX;
+                        return Code::TARGET;
                     }
                     if idx - row.lo() >= row.width() {
-                        return 0;
+                        return Code::CANNOT_FINISH;
                     }
                     let pos = origins[next]
                         + usize::from(schedule.vertices[child].row.unwrap()) * row.width()
                         + idx
                         - row.lo();
                     assert!(next < t && pos < origins[next + 1]);
-                    let v = values[pos].max(if p <= r && e.progress > 0 { bias } else { 0 });
-                    v.saturating_add(e.quality as u16)
+                    let mut child = values[pos];
+                    if p <= r && e.progress > 0 {
+                        child = child.max(finish);
+                    }
+                    child.before(e.quality as u16)
                 };
                 for e in &g.edges[i].single {
                     best = best.max(value(e));

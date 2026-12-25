@@ -20,8 +20,8 @@ pub(super) struct Ceiling {
 }
 
 impl Ceiling {
-    pub(super) fn from_root(target: u16, bound: Option<u32>) -> Self {
-        let upper = bound.map_or(0, |bound| bound.min(u32::from(target)) as u16);
+    pub(super) fn from_root(target: u16, bound: u32) -> Self {
+        let upper = bound.min(u32::from(target)) as u16;
         Self { target, upper }
     }
 
@@ -37,6 +37,7 @@ impl Ceiling {
 }
 
 impl PooledQualityBound {
+    /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
         query: &Query<'_>,
         stats: &mut Statistics,
@@ -60,8 +61,10 @@ impl PooledQualityBound {
         };
         let target = sim.max_quality;
         let root = match &table {
-            Some(bound) => bound.upper(SimulationState::new(&sim)),
-            None => Some(u32::from(target)),
+            Some(bound) => bound
+                .upper(SimulationState::new(&sim))
+                .ok_or(SolverException::NoSolution)?,
+            None => u32::from(target),
         };
         Ok(Self {
             ceiling: Ceiling::from_root(target, root),
@@ -72,7 +75,7 @@ impl PooledQualityBound {
     #[cfg(test)]
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
-            ceiling: Ceiling::from_root(target, Some(u32::from(target))),
+            ceiling: Ceiling::from_root(target, u32::from(target)),
             table: None,
         }
     }

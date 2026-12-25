@@ -253,7 +253,7 @@ impl<'a> ContourSolver<'a> {
     ) -> Result<Candidate, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Contour");
         let solver = Self::new(query, stats)?;
-        // Only an exhaustive pass can issue a conclusion. The proposal is a
+        // From here, only an exhaustive pass can issue a conclusion. The proposal is a
         // separate call whose only useful output is a legal incumbent.
         let incumbent = if query.settings().allow_non_max_quality_solutions
             && solver.quality_bound.has_table()

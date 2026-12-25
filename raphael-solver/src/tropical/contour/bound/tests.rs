@@ -72,30 +72,40 @@ fn read_cell_distinguishes_missing_lanes_from_zero() {
         demand,
         earned: 0,
     };
-    assert_eq!(read_cell(&[], 0, strip, cell(2), 13), Some(13));
-    assert_eq!(read_cell(&[], 0, strip, cell(3), 13), None);
+    assert_eq!(
+        read_cell(&[], 0, strip, cell(2), Scale { target: 13 }),
+        Some(13)
+    );
+    assert_eq!(
+        read_cell(&[], 0, strip, cell(3), Scale { target: 13 }),
+        None
+    );
     let one = Strip::unaligned(3, 1);
-    assert_eq!(read_cell(&[65522], 0, one, cell(3), 13), Some(0));
+    assert_eq!(
+        read_cell(&[Code(65522)], 0, one, cell(3), Scale { target: 13 }),
+        Some(0)
+    );
 }
 
 #[test]
-fn read_cell_reports_a_deficit_and_keeps_raw_quality() {
+fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
     let strip = Strip::unaligned(0, 1);
     let cell = |earned| Lookup {
         row: RowId(0),
         demand: 0,
         earned,
     };
-    assert_eq!(read_cell(&[0], 0, strip, cell(0), 0), None);
-    assert_eq!(
-        read_cell(&[65535], 0, strip, cell(65535), 65535),
-        Some(131070)
-    );
+    for target in [0, 1000, u16::MAX] {
+        let read = |code, earned| read_cell(&[code], 0, strip, cell(earned), Scale { target });
+        assert_eq!(read(Code::CANNOT_FINISH, 0), None);
+        assert_eq!(read(Code::CANNOT_FINISH, u32::from(target)), None);
+        assert_eq!(read(Code::TARGET, 65535), Some(65535 + u32::from(target)));
+    }
 }
 
 #[test]
 fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
-    let values = [0, 0, 0, 65534, 65535];
+    let values = [0, 0, 0, 65534, 65535].map(Code);
     let lo = usize::MAX - 1;
     let strip = Strip::unaligned(lo, 2);
     let cell = |demand| Lookup {
@@ -103,8 +113,14 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
         demand,
         earned: 4,
     };
-    assert_eq!(read_cell(&values, 1, strip, cell(lo), 5), Some(8));
-    assert_eq!(read_cell(&values, 1, strip, cell(usize::MAX), 5), Some(9));
+    assert_eq!(
+        read_cell(&values, 1, strip, cell(lo), Scale { target: 5 }),
+        Some(8)
+    );
+    assert_eq!(
+        read_cell(&values, 1, strip, cell(usize::MAX), Scale { target: 5 }),
+        Some(9)
+    );
 }
 
 #[test]
@@ -170,9 +186,20 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
 
 #[test]
 fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
-    // Include zero padding, values just below the bias and sums that saturate.
-    let bias = u16::MAX - 100;
-    let src = [0, 1, 12, 65500, 65535, 0, 3, 8, 3, 99, 8, 0, 65534, 9, 0, 5];
+    // Include states that cannot finish and sums that saturate.
+    let row = [
+        5, 12, 65500, 65535, 6, 8, 7, 99, 8, 65534, 9, 6, 5, 70, 7, 6,
+    ];
+    for finishable in [0, 3, 8, 12, 16] {
+        let mut src = row;
+        src[finishable..].fill(0);
+        check_packed_updates(src);
+    }
+}
+
+fn check_packed_updates(src: [u16; 16]) {
+    let finish = Scale { target: 65530 }.finish();
+    let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
     for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
         for gain in [0, 1, 3, 8, 11, 24] {
             for quality in [0, 1, 100] {
@@ -183,8 +210,8 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
                     gain,
                     quality,
                 };
-                let mut dst = [7; 24];
-                let mut expected = dst;
+                let mut dst = start.map(Code);
+                let mut expected = start;
                 for (i, cell) in expected.iter_mut().enumerate() {
                     let demand = low + i;
                     let remaining = demand.saturating_sub(usize::from(gain));
@@ -192,18 +219,40 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
                         *cell = u16::MAX;
                     } else if let Some(&suffix) = src.get(remaining - from) {
                         let terminal = gain > 0 && remaining == 0;
-                        let value = suffix.max(if terminal { bias } else { 0 });
-                        *cell = (*cell).max(value.saturating_add(quality));
+                        let value = suffix.max(if terminal { finish.0 } else { 0 });
+                        if value != 0 {
+                            *cell = (*cell).max(value.saturating_add(quality));
+                        }
                     }
                 }
                 let to = Strip::covering(low, low + dst.len() - 1);
                 let source = Strip::covering(from, from + src.len() - 1);
-                relax_strip(&mut dst, to, &src, source, &arc, bias);
+                let row = SourceRow {
+                    strip: source,
+                    cells: &src.map(Code),
+                };
+                relax_strip(&mut dst, to, row, &arc, finish);
                 assert_eq!(
-                    dst, expected,
+                    dst,
+                    expected.map(Code),
                     "low={low}, from={from}, gain={gain}, quality={quality}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_scale_covers_every_quality_up_to_its_target() {
+    for target in [0, 1, 1000, u16::MAX - 1, u16::MAX] {
+        let scale = Scale { target };
+        // Only the largest target has no room for `CANNOT_FINISH`.
+        let excess = u32::from(target == u16::MAX);
+        assert_eq!(scale.quality(Code::CANNOT_FINISH), None);
+        assert_eq!(scale.quality(Code::TARGET), Some(u32::from(target)));
+        for quality in 0..=target {
+            let bound = scale.quality(scale.finish().before(quality)).unwrap();
+            assert_eq!(bound, (u32::from(quality) + excess).min(u32::from(target)));
         }
     }
 }
@@ -237,7 +286,7 @@ fn check_blocks(allowed_actions: ActionMask, adversarial: bool) {
     for size in [2, 3, 6] {
         let table = graph.try_grid(grid, size, &stop).unwrap();
         let blocks = &table.schedule.layout.blocks;
-        let mut expected = vec![0; table.values.len()];
+        let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
             let b = blocks.index(t);
             let block = blocks.strips[b];
@@ -556,6 +605,31 @@ fn budget_and_demand_match_integer_division() {
                         assert_eq!(budget.demand(i32::from(progress)), expected as i32);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_craft_that_cannot_finish_has_no_bound_at_any_target() {
+    use Action::*;
+    let stop = AtomicFlag::new();
+    for target in [1000, u16::MAX - 1, u16::MAX] {
+        for adversarial in [false, true] {
+            let mut s = settings(&[BasicTouch, PreparatoryTouch, Innovation, BasicSynthesis]);
+            let sim = &mut s.simulator_settings;
+            // The durability allows four actions, and the craft needs five. The table lets
+            // CP pay for durability, so the CP must be too low for a fifth action.
+            (sim.max_progress, sim.max_cp) = (600, 90);
+            (sim.max_quality, sim.base_quality) = (target, 1446);
+            sim.adversarial = adversarial;
+            let state = SimulationState::new(sim);
+            let settings = CheckedSettings::new(s).unwrap();
+            let bound = Bound::construct(settings, &stop, &mut Statistics::default())
+                .unwrap()
+                .unwrap();
+            for quality in [0, target / 2, target] {
+                assert_eq!(bound.upper(SimulationState { quality, ..state }), None);
             }
         }
     }

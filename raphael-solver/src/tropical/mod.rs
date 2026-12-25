@@ -61,7 +61,7 @@ impl<'a> TropicalSolver<'a> {
     }
 
     /// Search for a full-quality macro at successive fixed lengths. A completed
-    /// length can settle the optimum, and an independent progress bound can
+    /// length can settle the optimum, and the progress and quality bounds can
     /// exclude every finish. Resolve all other requests over all lengths.
     ///
     /// Requires job level 1..=100, positive base progress, base quality 1..=14316,

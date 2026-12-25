@@ -77,7 +77,14 @@ fn compare(sim: Settings) {
             let query = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
-                assert!(query.quality_bound(&mut stats).unwrap().has_table() || !supported);
+                match query.quality_bound(&mut stats) {
+                    Ok(bound) => assert!(bound.has_table() || !supported),
+                    Err(SolverException::NoSolution) => {
+                        assert_eq!(optimum, None, "incorrect bound for {sim:?}");
+                        continue;
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
                 query
             } else {
                 query.without_table()

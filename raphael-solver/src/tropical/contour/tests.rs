@@ -113,6 +113,22 @@ fn a_rejected_root_cannot_supply_crossings() {
 }
 
 #[test]
+fn a_craft_that_cannot_finish_is_not_searched() {
+    let stop = AtomicFlag::new();
+    for target in [0, 100, u16::MAX] {
+        let mut stats = Statistics::default();
+        let mut settings = synthesis_only();
+        let sim = &mut settings.simulator_settings;
+        // The durability allows two of the three actions that the craft needs.
+        (sim.max_progress, sim.max_quality) = (300, target);
+        let query = Query::new(settings, &stop, &|_| {}).unwrap();
+        let result = ContourSolver::solve(&query, &mut stats);
+        assert_eq!(result.err(), Some(SolverException::NoSolution));
+        assert_eq!(stats.expanded_labels, 0);
+    }
+}
+
+#[test]
 fn when_both_words_reach_the_cap_the_faster_one_survives() {
     use Action::*;
     let mut settings = input(300);
