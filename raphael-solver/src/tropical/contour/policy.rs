@@ -68,10 +68,6 @@ pub(super) fn span(base_quality: u16) -> u16 {
     base_quality.div_ceil(3)
 }
 
-// Try a progress price in eighths of a grid cell per CP. A successful
-// potential check is mandatory before omitting any lanes.
-pub(super) const PROGRESS_RATE: i64 = 3;
-
 // Each reduced budget layer is a barrier. Avoid waking workers for
 // small effects graphs and near the top where few rows are live.
 pub(super) const ROW_GRAIN: usize = 16;

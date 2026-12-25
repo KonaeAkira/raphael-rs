@@ -1,13 +1,13 @@
 //! An upper bound for every finishing suffix, over all lengths.
 //! A discrete budget pools CP and durability. Progress is rounded to a grid.
 //! If no grid fits, the proof can use the requested cap as a constant upper bound.
+mod reach;
 mod strip;
 
 use super::policy;
 use crate::actions::ActionCombo;
 #[cfg(test)]
 use crate::tropical::Query;
-use crate::tropical::algebra::{self, MaxPlus, Monomial};
 use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{
     self, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step, WorstCase,
@@ -21,7 +21,7 @@ use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
 use std::cmp::Reverse;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::ops::Range;
 use strip::Strip;
 use wide::i32x8;
@@ -350,18 +350,13 @@ impl Graph {
 }
 #[derive(Copy, Clone)]
 struct Arc {
+    /// The least budget layer with this arc. It is at least `delay`.
     start: u16,
-    delay: u16,
+    /// Formal verification needs a positive delay, so that a layer reads only earlier layers.
+    delay: NonZeroU16,
     child: RowId,
     gain: u16,
     quality: u16,
-}
-
-impl Arc {
-    // X counts elapsed ticks. At X = -rate this contributes 8 * gain - rate * delay.
-    fn progress_term(&self) -> Monomial<1> {
-        Monomial::new(8 * i32::from(self.gain), [i32::from(self.delay)])
-    }
 }
 
 // Every budget layer scans these arcs. Keep all five fields packed.
@@ -400,103 +395,8 @@ fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
 
 struct Row {
     limit: u32,
+    group: reach::Group,
     arcs: Moves<Arc>,
-}
-// Nonnegative potentials give a progress bound on EVERY walk, including
-// a prefix stopped before a finish.
-impl Row {
-    fn required_credit(&self, credit: &[i64], slope: i64, current: i64) -> i64 {
-        let tick_price = [-slope];
-        let mut best = MaxPlus(current);
-        for e in self.arcs.iter() {
-            let gain = e.progress_term().eval(tick_price, 1);
-            best = algebra::relax(best, MaxPlus(credit[usize::from(e.child)]), gain);
-        }
-        best.0
-    }
-}
-
-// Once verified, the per-row credits are needed only through the
-// root credit and their maximum.
-#[derive(Clone, Copy)]
-struct ProgressBound {
-    rate: i64,
-    root: i64,
-    max: i64,
-}
-
-impl ProgressBound {
-    fn sweep(rows: &[Row], credit: &mut [i64], rate: i64) -> bool {
-        let mut changed = false;
-        for i in (0..rows.len()).rev() {
-            let best = rows[i].required_credit(credit, rate, credit[i]);
-            if best > credit[i] {
-                credit[i] = best;
-                changed = true;
-            }
-        }
-        changed
-    }
-
-    fn largest(credit: &[i64]) -> i64 {
-        let mut best = 0;
-        for &v in credit {
-            best = v.max(best);
-        }
-        best
-    }
-
-    fn certify(rows: &[Row], step: i32, stop: &AtomicFlag) -> Result<Self, SolverException> {
-        let mut rate = policy::PROGRESS_RATE * i64::from(step);
-        assert!(rate >= 0);
-        let mut credit = vec![0i64; rows.len()];
-        // A positive cycle can defeat this price for any number of sweeps.
-        // Try successively larger prices, resetting the vertex credits.
-        // Every delay is positive, so 8 * u16::MAX covers every arc alone.
-        let mut increment = 1;
-        loop {
-            for _ in 0..policy::MAX_RELAXATIONS {
-                if stop.is_set() {
-                    return Err(SolverException::Interrupted);
-                }
-                if !Self::sweep(rows, &mut credit, rate) {
-                    // Every arc satisfies 8*gain <= rate*delay + credit[i] - credit[j].
-                    return Ok(Self {
-                        rate,
-                        root: credit[0],
-                        max: Self::largest(&credit),
-                    });
-                }
-            }
-            rate += increment;
-            increment *= 2;
-            credit.fill(0);
-        }
-    }
-
-    fn reach(self, credit: i64, ticks: usize, target: usize) -> usize {
-        // Clamp before narrowing. On a 32-bit target the potential itself
-        // can be wider than a column index.
-        let bound = (credit + self.rate * ticks as i64) / 8;
-        bound.min(target as i64) as usize
-    }
-
-    fn band(self, h: usize, t: usize, target: usize) -> Strip {
-        let past = self.reach(self.root, h - t, target);
-        let future = self.reach(self.max, t, target);
-        Strip::covering(target - past, future)
-    }
-}
-
-fn strips(
-    rows: &[Row],
-    h: usize,
-    target: usize,
-    step: i32,
-    stop: &AtomicFlag,
-) -> Result<Vec<Strip>, SolverException> {
-    let bound = ProgressBound::certify(rows, step, stop)?;
-    Ok((0..=h).map(|t| bound.band(h, t, target)).collect())
 }
 
 use wide::u16x8 as Lanes;
@@ -904,7 +804,8 @@ struct BudgetSchedule {
 
 // Row numbers, time coordinates and reachability limits belong to a
 // single build. Arc packing borrows them together.
-struct RowIndex {
+struct RowIndex<'a> {
+    graph: &'a Graph,
     budget_schedule: BudgetSchedule,
     hi: Vec<i32>,
     /// The nodes that have a row, in the order of the rows, and the limit of each row.
@@ -917,7 +818,7 @@ enum Packed {
     Active(Arc),
 }
 
-impl RowIndex {
+impl RowIndex<'_> {
     fn pack(&self, NodeId(i): NodeId, e: &Edge) -> Option<Packed> {
         let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
@@ -931,14 +832,14 @@ impl RowIndex {
             return Some(Packed::Inactive);
         }
         let delay = offset + cost - budget_schedule.offset[child];
-        if delay <= 0 || self.hi[i] - delay > self.hi[child] {
+        if self.hi[i] - delay > self.hi[child] {
             return None;
         }
         // Every budget layer rereads these fields. A grid that cannot
         // be represented must be declined intact.
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
-            delay: u16::try_from(delay).ok()?,
+            delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
             child: self.vertices[child].row?.id,
             gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
             quality: u16::try_from(e.quality).ok()?,
@@ -975,11 +876,15 @@ impl RowIndex {
         Some(either)
     }
 
-    fn row(&self, node: NodeId, limit: u32, edges: &Moves<Edge>) -> Option<Row> {
+    fn row(&self, node: NodeId, limit: u32) -> Option<Row> {
+        let NodeId(i) = node;
+        let edges = &self.graph.edges[i];
         let arcs = self.singles(node, &edges.single)?;
         let either = self.pairs(node, &edges.either)?;
+        let BudgetSchedule { offset, phase, .. } = &self.budget_schedule;
         Some(Row {
             limit,
+            group: reach::Group::new(self.graph.nodes()[i].effects, offset[i], phase[i]),
             arcs: Moves {
                 single: arcs,
                 either,
@@ -987,10 +892,10 @@ impl RowIndex {
         })
     }
 
-    fn rows(&self, edges: &[Moves<Edge>]) -> Option<Vec<Row>> {
+    fn rows(&self) -> Option<Vec<Row>> {
         self.active
             .par_iter()
-            .map(|&(node, limit)| self.row(node, limit, &edges[node.0]))
+            .map(|&(node, limit)| self.row(node, limit))
             .collect()
     }
 }
@@ -1079,7 +984,7 @@ impl Layout {
             .iter()
             .flat_map(|row| row.arcs.iter())
             .map(|arc| arc.delay);
-        let slots = usize::from(delays.max().unwrap_or(1));
+        let slots = usize::from(delays.max().unwrap_or(NonZeroU16::MIN).get());
         let mut states = 0usize;
         let mut live = Vec::with_capacity(strips.len());
         let mut window = vec![0usize; slots];
@@ -1188,7 +1093,7 @@ impl Graph {
         hi
     }
 
-    fn reindex(&self, grid: Grid) -> Option<RowIndex> {
+    fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
         let budget_schedule = self.budget_schedule(grid)?;
         let hi = self.limits(&budget_schedule);
         let active = BudgetSchedule::active(&hi);
@@ -1199,6 +1104,7 @@ impl Graph {
             Some(ActiveRow { id: RowId(0), .. })
         ));
         Some(RowIndex {
+            graph: self,
             budget_schedule,
             hi,
             active,
@@ -1217,26 +1123,19 @@ impl Graph {
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
-        let Some(rows) = index.rows(&self.edges) else {
+        let Some(rows) = index.rows() else {
             return Ok(Err(Refusal::Unrepresentable));
         };
         let RowIndex {
-            budget_schedule:
-                BudgetSchedule {
-                    budget,
-                    root_budget: h,
-                    ..
-                },
+            budget_schedule: BudgetSchedule { budget, .. },
             vertices,
             ..
         } = index;
-        let strips = strips(
-            &rows,
-            h,
-            budget.demand(i32::from(sim.max_progress)) as usize,
-            grid.cp_step,
-            stop,
-        )?;
+        let target = budget.demand(i32::from(sim.max_progress)) as usize;
+        let strips = match reach::strips(&rows, target, stop)? {
+            Ok(strips) => strips,
+            Err(reason) => return Ok(Err(reason)),
+        };
         let Some(layout) = Layout::plan(&rows, &strips, NonZeroUsize::MIN) else {
             return Ok(Err(Refusal::TableTooLarge));
         };
@@ -1361,7 +1260,7 @@ impl FillLayer<'_> {
             if a.start as usize > t {
                 return;
             }
-            let prev = t - a.delay as usize;
+            let prev = t - usize::from(a.delay.get());
             relax_strip(dst, to, past.row(prev, a.child), a, finish);
             i += 1;
         }
@@ -1380,7 +1279,7 @@ impl FillLayer<'_> {
                 return;
             }
             let [normal, poor] = touch.each_ref().map(|arc| {
-                let row = past.row(t - usize::from(arc.delay), arc.child);
+                let row = past.row(t - usize::from(arc.delay.get()), arc.child);
                 OutcomeRow::new(to, row, arc, finish)
             });
             raise_to_smaller(blocks, &normal, &poor);

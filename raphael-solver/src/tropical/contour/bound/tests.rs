@@ -3,66 +3,6 @@ use crate::tropical::tests::settings;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 
 #[test]
-fn a_faster_cycle_can_still_certify_a_progress_band() {
-    let rows: Vec<_> = (0..5)
-        .map(|i| {
-            let (gain, delay) = if i == 0 { (0, 5) } else { (9, 10) };
-            Row {
-                limit: 419,
-                arcs: Moves {
-                    single: vec![Arc {
-                        child: RowId(((i + 1) % 5) as u32),
-                        start: delay,
-                        gain,
-                        delay,
-                        quality: 0,
-                    }],
-                    either: Vec::new(),
-                },
-            }
-        })
-        .collect();
-    let bound = ProgressBound::certify(&rows, 2, &AtomicFlag::new()).unwrap();
-    assert!(bound.rate * 45 >= 8 * 36);
-    // At tick zero even rate 9 appears tight. At 108 it needs all 120 lanes.
-    assert!(bound.band(419, 108, 112).width() < 120);
-}
-
-#[test]
-fn cancellation_abandons_strip_construction() {
-    let stop = AtomicFlag::new();
-    stop.set();
-    assert!(strips(&[], 419, 112, 2, &stop).is_err());
-}
-
-#[test]
-fn progress_price_must_cover_a_cycle_before_dropping_columns() {
-    let rows = [Row {
-        limit: 0,
-        arcs: Moves {
-            single: vec![Arc {
-                child: RowId(0),
-                start: 0,
-                gain: 3,
-                delay: 8,
-                quality: 0,
-            }],
-            either: Vec::new(),
-        },
-    }];
-    let mut credit = [0];
-    // At rate 2, each trip around the loop still gains 8 * 3 - 2 * 8.
-    assert!(ProgressBound::sweep(&rows, &mut credit, 2));
-    assert_eq!(credit, [8]);
-    assert!(ProgressBound::sweep(&rows, &mut credit, 2));
-    assert_eq!(credit, [16]);
-    for rate in [3, 4] {
-        assert!(!ProgressBound::sweep(&rows, &mut credit, rate));
-        assert_eq!(credit, [16]);
-    }
-}
-
-#[test]
 fn read_cell_distinguishes_missing_lanes_from_zero() {
     let strip = Strip::unaligned(3, 0);
     let cell = |demand| Lookup {
@@ -226,7 +166,7 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
             for quality in [0, 1, 100] {
                 let arc = Arc {
                     start: 0,
-                    delay: 1,
+                    delay: NonZeroU16::MIN,
                     child: RowId(0),
                     gain,
                     quality,

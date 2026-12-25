@@ -1,4 +1,4 @@
-//! Max-plus weights for the two relaxed bounds. A product concatenates walks,
+//! Max-plus weights for Horizon's bounds. A product concatenates walks,
 //! adding their rewards and signed balances. A sum takes the better reward.
 //! The graph fixes transition order. Only the weights commute.
 //!
@@ -37,7 +37,6 @@ macro_rules! max_impl {
 }
 
 max_impl!(i32);
-max_impl!(i64);
 max_impl!(wide::i32x4);
 
 impl MaxPlus<i32> {
@@ -66,7 +65,7 @@ where
 }
 
 /// An affine expression evaluated at fixed prices. The powers record signed
-/// resource balances in Horizon and elapsed ticks in Contour.
+/// resource balances.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Monomial<const N: usize> {
     pub coefficient: i32,
