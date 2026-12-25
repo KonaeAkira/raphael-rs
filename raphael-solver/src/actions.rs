@@ -120,6 +120,11 @@ impl ActionCombo {
         }
         seconds
     }
+
+    /// The number of steps that take 3 seconds. The others take 2.
+    pub fn slow_steps(self) -> u8 {
+        self.duration() - 2 * self.steps()
+    }
 }
 
 pub const FULL_SEARCH_ACTIONS: [ActionCombo; 37] = [

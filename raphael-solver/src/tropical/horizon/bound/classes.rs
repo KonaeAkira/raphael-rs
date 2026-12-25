@@ -376,7 +376,7 @@ fn find_loop(best: &[Option<Move>], mut class: usize) -> Result<Option<Holdings>
 /// What a craft holds before its first action.
 fn start(sim: &Settings) -> Holdings {
     let state = SimulationState::new(sim);
-    let [cp, mut units, _, heart] = budget(state, 1).powers;
+    let [cp, mut units, _, heart, _] = budget(state, 1).powers;
     if state.effects.trained_perfection_available() {
         units += PERFECTION_UNITS;
     }

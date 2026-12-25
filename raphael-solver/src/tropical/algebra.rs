@@ -2,8 +2,8 @@
 //! adding their rewards and signed balances. A sum takes the better reward.
 //! The graph fixes transition order. Only the weights commute.
 //!
-//! At prices `[x, y, z] / m`, Horizon's `q C^c D^d T^t` has integer numerator
-//! `m*q + c*x + d*y + t*z`. Evaluating before the recurrence keeps one score
+//! At prices `[x, y, ..] / m`, Horizon's `q C^c D^d ..` has integer numerator
+//! `m*q + c*x + d*y + ..`. Evaluating before the recurrence keeps one score
 //! per cell. Reconstruct a maximizing term only when a price cut needs it.
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign};
 

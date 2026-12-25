@@ -100,7 +100,11 @@ impl Credit {
 impl Budget {
     fn new(sim: &Settings, grid: Grid, specialists: Specialists) -> Self {
         let repairs = Repair::options(sim);
-        let mut best = Repair { cp: 100, units: 1 };
+        let mut best = Repair {
+            cp: 100,
+            units: 1,
+            slow: 0,
+        };
         for r in repairs {
             best = best.cheaper(r);
         }
