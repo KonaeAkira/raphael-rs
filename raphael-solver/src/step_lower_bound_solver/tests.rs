@@ -14,13 +14,21 @@ use super::*;
 /// It is admissible if the step-lb of a state is never greater than the step count of a reachable final state.
 ///
 /// A partially-solved `StepLbSolver` is not consistent but remains admissible.
-fn check_consistency(solver_settings: SolverSettings) {
+///
+/// With `prices`, those prices are used instead of adjusting them to the settings.
+fn check_consistency(solver_settings: SolverSettings, prices: Option<(i32, i32)>) {
     let allocator = BumpPool::default();
     let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
     let partial_allocator = BumpPool::default();
     let mut partial_solver =
         StepLbSolver::new(solver_settings, AtomicFlag::default(), &partial_allocator);
-    partial_solver.precompute().unwrap();
+    if let Some((cp, durability)) = prices {
+        solver.set_prices(cp, durability);
+        partial_solver.set_prices(cp, durability);
+    } else {
+        solver.precompute().unwrap();
+        partial_solver.precompute().unwrap();
+    }
     for state in generate_random_states(solver_settings, 1_000_000)
         .filter(|state| state.effects.combo() == Combo::None)
     {
@@ -102,6 +110,7 @@ fn step_lower_bound_unreachable_quality_no_panic() {
     };
     let allocator = BumpPool::default();
     let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
+    solver.precompute().unwrap();
     let initial_state = SimulationState::new(&simulator_settings);
     let result = solver.solve_step_lower_bound(initial_state, 0).unwrap();
     assert_eq!(result, u8::MAX);
@@ -129,5 +138,8 @@ fn consistency(max_durability: u16, allowed_actions: ActionMask) {
         simulator_settings,
         allow_non_max_quality_solutions: true,
     };
-    check_consistency(solver_settings);
+    check_consistency(solver_settings, None);
+    for prices in [(3, 36), (8, 96)] {
+        check_consistency(solver_settings, Some(prices));
+    }
 }
