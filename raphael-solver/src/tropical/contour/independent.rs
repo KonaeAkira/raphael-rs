@@ -53,25 +53,24 @@ fn compare(sim: Settings) {
         allow_non_max_quality_solutions: true,
     };
     let mut stats = Statistics::default();
-    let query = Query::new(settings, &stop, &|_| {}).unwrap();
-    let answer = HorizonSolver::solve(&query, &mut stats);
-    let fixed = match answer {
-        Ok(HorizonResult::Solved(winner)) => {
-            let replayed = score(&sim, &winner.actions);
-            assert_eq!(replayed, winner.score.rank(sim.max_quality));
-            Some(replayed)
-        }
-        Ok(HorizonResult::Handoff) => None,
-        Err(SolverException::NoSolution) => {
-            assert_eq!(optimum, None, "incorrect progress exclusion for {sim:?}");
-            None
-        }
-        Err(e) => panic!("{e:?}"),
-    };
-    assert_eq!(fixed, full, "fixed length {sim:?}");
     for allow in [false, true] {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
+        let query = Query::new(settings, &stop, &|_| {}).unwrap();
+        let fixed = match HorizonSolver::solve(&query, &mut stats) {
+            Ok(HorizonResult::Solved(winner)) => {
+                let replayed = score(&sim, &winner.actions);
+                assert_eq!(replayed, winner.score.rank(sim.max_quality));
+                Some(replayed)
+            }
+            Ok(HorizonResult::Handoff) => None,
+            Err(SolverException::NoSolution) => {
+                assert_eq!(expected, None, "incorrect exclusion for {settings:?}");
+                None
+            }
+            Err(e) => panic!("{e:?}"),
+        };
+        assert_eq!(fixed, full, "fixed length {settings:?}");
         for use_table in [false, true] {
             let query = Query::new(settings, &stop, &|_| {}).unwrap();
             let query = if use_table {

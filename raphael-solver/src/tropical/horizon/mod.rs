@@ -7,6 +7,7 @@ mod bound;
 mod deferred;
 mod durability;
 mod length_table;
+mod settings;
 
 use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality, bound_table,
@@ -26,10 +27,10 @@ use bound::{Axis, Bound, Frozen, LayerBound, SlowLimit};
 use deferred::Deferred;
 use raphael_sim::{Action, SimulationState};
 use rayon::prelude::*;
+use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
-use std::ops::Deref;
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
@@ -39,25 +40,6 @@ const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
-
-/// The settings with only the CP and durability that `MAX_HORIZON` steps can use. The search
-/// and the bounds that it builds must agree on them.
-#[derive(Clone, Copy)]
-struct HorizonSettings(CheckedSettings);
-
-impl HorizonSettings {
-    fn new(settings: CheckedSettings) -> Self {
-        Self(settings.for_steps(MAX_HORIZON))
-    }
-}
-
-impl Deref for HorizonSettings {
-    type Target = CheckedSettings;
-
-    fn deref(&self) -> &CheckedSettings {
-        &self.0
-    }
-}
 
 const PART: usize = CHUNK * 512;
 
@@ -301,6 +283,14 @@ impl<'a> HorizonSolver<'a> {
         let timer = ScopedTimer::new("Tropical / Horizon / Envelope");
         let bound = BoundError::optional(Bound::build(horizon_settings, axis, stop, stats))?;
         drop(timer);
+        let cap_required = settings.required_quality() == sim.max_quality;
+        let bound = match bound {
+            Some(Err(CapExcluded { .. })) if cap_required => {
+                return Err(SolverException::NoSolution);
+            }
+            Some(Err(CapExcluded { .. })) | None => None,
+            Some(Ok(bound)) => Some(bound),
+        };
         // If no length up to the default horizon can finish, the required
         // progress may be out of reach at every length.
         let long = bound

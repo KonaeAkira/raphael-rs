@@ -238,7 +238,7 @@ pub(super) enum GraphError {
 pub(super) enum BoundError {
     Interrupted,
     /// The settings do not support the bound, its table is too large or does not fit its
-    /// types, or it excludes every length. A search can continue without it.
+    /// types, or it excludes every length that Horizon tries. A search can continue without it.
     Unavailable,
 }
 

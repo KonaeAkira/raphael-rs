@@ -271,7 +271,7 @@ impl<'a> ContourSolver<'a> {
         let span =
             NonZeroU16::new(policy::span(settings.base_quality())).unwrap_or(NonZeroU16::MIN);
         let cap = settings.max_quality();
-        let floor = if !settings.allow_non_max_quality_solutions {
+        let floor = if settings.required_quality() == cap {
             cap
         } else if !self.quality_bound.has_table() {
             0

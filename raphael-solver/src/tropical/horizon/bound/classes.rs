@@ -192,11 +192,15 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
     walk.checked_mul(term).ok_or(Unsolved)
 }
 
+/// A proof that no macro of any length reaches the progress and the quality cap with the settings
+/// of the graph. Only `Classes` can create it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tropical::horizon) struct Excluded(());
+
 /// What prices show about the progress and the quality cap of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CapCheck {
-    /// No macro of any length reaches both.
-    Excluded,
+    Excluded(Excluded),
     /// No prices exclude the cap. It can still be out of reach.
     Unknown,
     Interrupted,
@@ -292,7 +296,7 @@ impl<'a> Classes<'a> {
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
                     if add(value, prices.value(start)?)? < target {
-                        return Ok(CapCheck::Excluded);
+                        return Ok(CapCheck::Excluded(Excluded(())));
                     }
                     cuts.bound(join(start, walk)?)?;
                 }

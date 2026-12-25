@@ -114,6 +114,56 @@ fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
     }
 }
 
+#[test]
+fn a_required_quality_out_of_reach_has_no_solution() {
+    // The durability allows four actions, and each touch adds at most 200 quality.
+    let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+    let sim = &mut s.simulator_settings;
+    (sim.max_cp, sim.max_durability) = (500, 40);
+    (sim.base_progress, sim.base_quality) = (100, 100);
+    let stop = AtomicFlag::new();
+    // First only the quality is out of reach. Then the craft cannot finish, so there is no
+    // solution even with a cap of zero, which every macro that finishes reaches.
+    for (progress, quality, strict, solvable) in [
+        (200, 1000, false, true),
+        (200, 1000, true, false),
+        (6000, 0, false, false),
+        (6000, 0, true, false),
+    ] {
+        s.simulator_settings.max_progress = progress;
+        s.simulator_settings.max_quality = quality;
+        s.allow_non_max_quality_solutions = !strict;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut stats = Statistics::default();
+        let settings = HorizonSettings::new(query.settings());
+        let axis = Axis::select(&s.simulator_settings);
+        let bound = Bound::build(settings, axis, &stop, &mut stats).unwrap();
+        assert!(bound.is_err(), "`Classes` excludes the cap");
+        match HorizonSolver::solve(&query, &mut stats) {
+            Ok(HorizonResult::Handoff) => assert!(solvable),
+            Err(SolverException::NoSolution) => assert!(!solvable),
+            _ => panic!("no macro reaches the cap"),
+        }
+    }
+}
+
+#[test]
+fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
+    // 150 uses of Basic Synthesis finish the craft, but the lowered durability allows fewer.
+    // Without Groundwork, no length that Horizon tries has enough progress even for free, so
+    // `Bound::build` would stop before `Classes` checks the cap.
+    let mut s = settings(&[Action::BasicSynthesis, Action::Groundwork]);
+    s.allow_non_max_quality_solutions = false;
+    let sim = &mut s.simulator_settings;
+    (sim.max_cp, sim.max_durability) = (0, 2000);
+    (sim.base_progress, sim.max_progress) = (100, 18_000);
+    sim.max_quality = 0;
+    let stop = AtomicFlag::new();
+    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let result = HorizonSolver::solve(&query, &mut Statistics::default());
+    assert!(matches!(result, Ok(HorizonResult::Handoff)));
+}
+
 pub(in crate::tropical) fn enumeration_settings() -> SolverSettings {
     use Action::*;
     settings(&[
@@ -257,7 +307,9 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let settings = HorizonSettings::new(CheckedSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::build(settings, axis, &stop, &mut stats).unwrap();
+        let mut bound = Bound::build(settings, axis, &stop, &mut stats)
+            .unwrap()
+            .unwrap();
         let mut layers = bound.prepare(11, &stop, &mut stats).unwrap();
         let (mut kept, mut finished, mut possible) = (0, 0, 0);
         for remaining in (1..=11u8).rev() {

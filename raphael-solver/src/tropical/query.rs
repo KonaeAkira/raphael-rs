@@ -6,7 +6,7 @@ use super::{Statistics, contour::PooledQualityBound};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct CheckedSettings(SolverSettings);
 
 impl CheckedSettings {
@@ -17,6 +17,15 @@ impl CheckedSettings {
             sim.stellar_steady_hand_charges = 0;
         }
         Ok(Self(settings))
+    }
+
+    /// The least quality that a solution must have.
+    pub(super) fn required_quality(&self) -> u16 {
+        if self.allow_non_max_quality_solutions {
+            0
+        } else {
+            self.max_quality()
+        }
     }
 
     /// Lower the CP and the durability to what `steps` steps cannot use up. Every macro of at
@@ -222,7 +231,7 @@ pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> 
     };
     state.progress >= sim.max_progress
         && state.quality == score.quality
-        && (settings.allow_non_max_quality_solutions || score.quality >= sim.max_quality)
+        && score.quality >= settings.required_quality()
 }
 
 fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {

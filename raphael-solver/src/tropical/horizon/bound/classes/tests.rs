@@ -51,7 +51,7 @@ fn excluded(s: SolverSettings, axis: Axis, exact_heart: bool) -> bool {
     let g = graph(s, axis, exact_heart);
     let check = Classes::new(&g).check_cap(&AtomicFlag::new());
     assert_ne!(check, CapCheck::Interrupted);
-    check == CapCheck::Excluded
+    check == CapCheck::Excluded(Excluded(()))
 }
 
 /// The best quality of the macros with at most `steps` steps.

@@ -10,8 +10,8 @@ mod classes;
 mod simplex;
 
 use super::{
-    CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, MAXIMUM_TABLE_BYTES,
-    Statistics,
+    CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON,
+    MAXIMUM_TABLE_BYTES, Statistics,
     length_table::{LengthTable, Shape},
 };
 use crate::AtomicFlag;
@@ -27,6 +27,7 @@ use crate::tropical::{
     shared_action::Child,
     state_block::StatesAfter,
 };
+pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
 use raphael_sim::*;
 use simplex::{Simplex, Solution, Unsolved};
@@ -816,7 +817,7 @@ impl Bound {
         axis: Axis,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Self, BoundError> {
+    ) -> Result<Result<Self, CapExcluded>, BoundError> {
         let sim = &settings.simulator_settings;
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
@@ -915,12 +916,16 @@ impl Bound {
                 break;
             }
             price = next;
-            // The first price is enough for easy crafts. For the others, check whether any length
-            // that Horizon tries can reach the cap before building more tables. If none can,
-            // Contour solves the craft.
+            // The first price is enough for easy crafts. For the others, check whether a macro of
+            // any length can reach the cap before building more tables.
             if first_price {
                 match Classes::new(&prices.g).check_cap(stop) {
-                    CapCheck::Excluded => return Err(BoundError::Unavailable),
+                    CapCheck::Excluded(proof) => {
+                        return settings
+                            .exclude_cap(proof)
+                            .map(Err)
+                            .ok_or(BoundError::Unavailable);
+                    }
                     CapCheck::Interrupted => return Err(BoundError::Interrupted),
                     CapCheck::Unknown => {}
                 }
@@ -935,10 +940,10 @@ impl Bound {
         } else {
             horizon as u8
         };
-        Ok(Self {
+        Ok(Ok(Self {
             prices,
             candidate_lengths: current as u8..=last_candidate_length,
-        })
+        }))
     }
 
     /// Build the tables with a price for slow steps if there are none. Return a first limit for

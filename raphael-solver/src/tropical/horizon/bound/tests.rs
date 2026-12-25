@@ -81,7 +81,9 @@ fn continue_after_every_initial_length_is_excluded() {
         s.simulator_settings.max_progress = progress;
         let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let bound = Bound::build(checked, Axis::Progress, &stop, &mut stats).unwrap();
+        let bound = Bound::build(checked, Axis::Progress, &stop, &mut stats)
+            .unwrap()
+            .unwrap();
         if progress == 120 {
             assert_eq!(*bound.candidate_lengths.start(), 2);
         } else {
@@ -137,8 +139,12 @@ fn freed_lengths_do_not_change_the_bound() {
         let sim = s.simulator_settings;
         let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
-        let mut freed = Bound::build(checked, axis, &stop, &mut stats).unwrap();
-        let mut full = Bound::build(checked, axis, &stop, &mut stats).unwrap();
+        let mut freed = Bound::build(checked, axis, &stop, &mut stats)
+            .unwrap()
+            .unwrap();
+        let mut full = Bound::build(checked, axis, &stop, &mut stats)
+            .unwrap()
+            .unwrap();
         let (mut live, mut total) = (0, 0);
         for horizon in 14..=16 {
             let mut expected = full.prepare(horizon, &stop, &mut stats).unwrap();
@@ -783,7 +789,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
         let settings = HorizonSettings::new(CheckedSettings::new(s).unwrap());
         let mut stats = Statistics::default();
         let mut bound = Bound::build(settings, axis, &stop, &mut stats)
-            .ok()
+            .unwrap()
             .unwrap();
         let limit = bound
             .limit_slow_steps(steps, &stop, &mut stats)
