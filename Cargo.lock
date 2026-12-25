@@ -3817,15 +3817,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nunny"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a917062db7bc4aacea810b261939fd1c7e21c1156a641e3d9faa07740e3c4fb2"
-dependencies = [
- "serde",
-]
-
-[[package]]
 name = "objc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4801,7 +4792,6 @@ dependencies = [
  "env_logger",
  "expect-test",
  "log",
- "nunny",
  "rand 0.9.2",
  "raphael-sim",
  "rayon",

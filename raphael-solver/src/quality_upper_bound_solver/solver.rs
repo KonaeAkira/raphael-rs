@@ -4,17 +4,15 @@ use crate::{
     SolverException, SolverSettings,
     actions::FULL_SEARCH_ACTIONS,
     macros::internal_error,
-    utils::{self, ParetoFrontBuilder, ParetoValue},
+    utils::{self, ProgressScale, QualityCurve, QualityCurveBuilder},
 };
 
-use bump_scope::BumpPool;
+use bump_scope::{BumpPool, BumpPoolGuard};
 use raphael_sim::*;
-use rayon::iter::{IntoParallelRefMutIterator, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelRefMutIterator, ParallelIterator};
 use rustc_hash::FxHashMap;
 
 use super::state::ReducedState;
-
-pub type ParetoFront = nunny::Slice<ParetoValue>;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct QualityUbSolverStats {
@@ -30,6 +28,7 @@ struct QualityUbSolverContext<'alloc> {
     iq_quality_lut: [u16; 11],
     durability_cost: u16,
     largest_progress_increase: u16,
+    scale: ProgressScale,
     initial_template_data: TemplateData,
     initial_reduced_cp: u16,
 }
@@ -37,7 +36,7 @@ struct QualityUbSolverContext<'alloc> {
 #[derive(Debug, Clone, Default)]
 struct TemplateRecord<'alloc> {
     /// Indexed by `(cp - min_solved_cp) / 2`
-    slots: Vec<Option<&'alloc ParetoFront>>,
+    slots: Vec<Option<QualityCurve<'alloc>>>,
     /// Minimum CP at which the template reaches max Progress and max Quality,
     /// or `None` if it never does.
     required_cp_for_max: Option<u16>,
@@ -85,6 +84,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 largest_progress_increase: utils::maximum_muscle_memory_utilization(
                     &settings.simulator_settings,
                 ),
+                scale: ProgressScale::new(&settings),
                 initial_template_data: TemplateData::new(
                     initial_reduced_state.effects,
                     initial_reduced_state.compressed_unreliable_quality,
@@ -162,7 +162,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
         2 * self.context.durability_cost
     }
 
-    fn lookup_slot(&self, state: &ReducedState) -> Option<&'alloc ParetoFront> {
+    fn lookup_slot(&self, state: &ReducedState) -> Option<QualityCurve<'alloc>> {
         lookup_slot(&self.templates, self.min_solved_cp(), state)
     }
 
@@ -184,8 +184,6 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 (template.data, record)
             })
             .collect();
-
-        let allocator = self.context.allocator.get();
 
         // States are computed in order of less CP to more CP.
         // States currently being computed assume that child states have already been computed.
@@ -220,45 +218,50 @@ impl<'alloc> QualityUbSolver<'alloc> {
                     }
                     let solved_states = templates
                         .par_iter_mut()
+                        // Avoid initializing too many builders and allocators.
+                        .with_min_len(16)
                         .filter_map(|template| {
                             template.instantiate(cp).map(|state| (template, state))
                         })
                         .map_init(
-                            ParetoFrontBuilder::new,
-                            |pf_builder, (template, state)| -> Result<_, SolverException> {
-                                let pareto_front =
-                                    self.solve_precompute_state(pf_builder, state)?;
+                            || {
+                                (
+                                    QualityCurveBuilder::new(&self.context.scale),
+                                    self.context.allocator.get(),
+                                )
+                            },
+                            |(curve_builder, allocator),
+                             (template, state)|
+                             -> Result<_, SolverException> {
+                                let curve =
+                                    self.solve_precompute_state(curve_builder, allocator, state)?;
                                 let template_is_maximal = {
                                     // A template is "maximal" if there is no benefit of solving it with higher CP
-                                    let required_progress = self.context.settings.max_progress();
                                     let required_quality =
                                         self.context.settings.max_quality().saturating_sub(
                                             self.context.iq_quality_lut
                                                 [usize::from(state.effects.inner_quiet())],
                                         );
-                                    pareto_front[0].progress >= required_progress
-                                        && pareto_front[0].quality >= required_quality
+                                    curve
+                                        .get(
+                                            self.context.settings.max_progress(),
+                                            &self.context.scale,
+                                        )
+                                        .is_some_and(|quality| quality >= required_quality)
                                 };
                                 if template_is_maximal {
                                     template.required_cp_for_max_progress_and_quality = Some(cp);
                                 }
-                                Ok((template.data, pareto_front))
+                                Ok((template.data, curve))
                             },
                         )
                         .collect::<Result<Vec<_>, SolverException>>()?;
                     self.stats.states += solved_states.len();
-                    for (template_data, pareto_front) in solved_states {
-                        let allocated = allocator.alloc_slice_copy(&pareto_front).into_ref();
-                        let length_checked = allocated.try_into().map_err(|_| {
-                            internal_error!(
-                                "QualityUbSolver::precompute produced empty Pareto front.",
-                                self.context.settings
-                            )
-                        })?;
+                    for (template_data, curve) in solved_states {
+                        self.stats.values += curve.num_values(&self.context.scale);
                         let slots = &mut self.templates.get_mut(&template_data).unwrap().slots;
                         let index = usize::from((cp - min_solved_cp) / 2);
-                        slots[index] = Some(length_checked);
-                        self.stats.values += pareto_front.len();
+                        slots[index] = Some(curve);
                     }
                 }
                 for template in templates {
@@ -276,16 +279,15 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
     fn solve_precompute_state(
         &self,
-        pf_builder: &mut ParetoFrontBuilder,
+        curve_builder: &mut QualityCurveBuilder,
+        allocator: &BumpPoolGuard<'alloc>,
         state: ReducedState,
-    ) -> Result<Vec<ParetoValue>, SolverException> {
-        let cutoff = ParetoValue::new(
-            self.context.settings.max_progress(),
+    ) -> Result<QualityCurve<'alloc>, SolverException> {
+        let max_useful_quality =
             self.context.settings.max_quality().saturating_sub(
                 self.context.iq_quality_lut[usize::from(state.effects.inner_quiet())],
-            ),
-        );
-        pf_builder.initialize_with_cutoff(cutoff);
+            );
+        curve_builder.clear();
         for action in FULL_SEARCH_ACTIONS {
             if let Some((new_state, progress, quality)) = state.use_action(
                 action,
@@ -293,14 +295,10 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 self.context.durability_cost,
                 self.context.largest_progress_increase,
             ) {
-                let action_value = ParetoValue::new(progress, quality);
+                let gain = self.context.scale.round_up(progress);
                 if !new_state.is_final(self.context.durability_cost) {
-                    if let Some(pareto_front) = self.lookup_slot(&new_state) {
-                        pf_builder.push_slice(
-                            pareto_front
-                                .iter()
-                                .map(|value| value.saturating_add(action_value)),
-                        );
+                    if let Some(child_curve) = self.lookup_slot(&new_state) {
+                        curve_builder.push(child_curve, gain, quality);
                     } else {
                         return Err(internal_error!(
                             "Required precompute state does not exist.",
@@ -311,22 +309,23 @@ impl<'alloc> QualityUbSolver<'alloc> {
                         ));
                     }
                 } else if progress != 0 {
-                    pf_builder.push(action_value);
+                    curve_builder.push_final(gain, quality);
                 }
-                if pf_builder.is_maximal(cutoff) {
+                if curve_builder.is_maximal(max_useful_quality) {
                     break;
                 }
             }
         }
-        let pareto_front = pf_builder.result_as_slice();
-        if pareto_front.is_empty() {
-            return Err(internal_error!(
-                "Empty precompute Pareto front.",
-                self.context.settings,
-                state
-            ));
-        }
-        Ok(pareto_front.to_vec())
+        curve_builder
+            .finish(max_useful_quality)
+            .map(|curve| curve.copy_to(allocator))
+            .ok_or_else(|| {
+                internal_error!(
+                    "QualityUbSolver state has no actions.",
+                    self.context.settings,
+                    state
+                )
+            })
     }
 
     pub fn runtime_stats(&self) -> QualityUbSolverStats {
@@ -335,7 +334,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
 }
 
 impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
-    fn lookup_shared(&self, state: &ReducedState) -> Option<&'alloc ParetoFront> {
+    fn lookup_shared(&self, state: &ReducedState) -> Option<QualityCurve<'alloc>> {
         lookup_slot(self.templates, 2 * self.context.durability_cost, state)
     }
 
@@ -368,10 +367,10 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
                 cp: required_cp_for_max,
                 ..reduced_state
             };
-            if let Some(pareto_front) = self.lookup_shared(&reduced_state)
-                && pareto_front.first().progress >= required_progress
-                && pareto_front.first().quality.saturating_add(state.quality)
-                    >= self.context.settings.max_quality()
+            if let Some(curve) = self.lookup_shared(&reduced_state)
+                && let Some(quality) =
+                    curve.get(self.context.settings.max_progress(), &self.context.scale)
+                && quality.saturating_add(state.quality) >= self.context.settings.max_quality()
             {
                 return Ok(Some(self.context.settings.max_quality()));
             } else {
@@ -383,18 +382,18 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
             }
         }
 
-        let pareto_front = self.lookup_shared(&reduced_state).ok_or_else(|| {
+        let curve = self.lookup_shared(&reduced_state).ok_or_else(|| {
             internal_error!(
                 "State missing from QualityUbSolver precompute.",
                 self.context.settings,
                 reduced_state
             )
         })?;
-        let i = pareto_front.partition_point(|value| value.progress < required_progress);
-        Ok(pareto_front.get(i).map(|value| {
+        let quality = curve.get(required_progress, &self.context.scale);
+        Ok(quality.map(|quality| {
             std::cmp::min(
                 self.context.settings.max_quality(),
-                state.quality.saturating_add(value.quality),
+                state.quality.saturating_add(quality),
             )
         }))
     }
@@ -404,7 +403,7 @@ fn lookup_slot<'alloc>(
     templates: &FxHashMap<TemplateData, TemplateRecord<'alloc>>,
     min_solved_cp: u16,
     state: &ReducedState,
-) -> Option<&'alloc ParetoFront> {
+) -> Option<QualityCurve<'alloc>> {
     let data = TemplateData::new(state.effects, state.compressed_unreliable_quality);
     let record = templates.get(&data)?;
     let cp = record

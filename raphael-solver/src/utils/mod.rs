@@ -1,8 +1,8 @@
 mod atomic_flag;
-mod pareto_front_builder;
+mod quality_curve;
 
 pub use atomic_flag::AtomicFlag;
-pub use pareto_front_builder::{ParetoFrontBuilder, ParetoValue};
+pub use quality_curve::{ProgressScale, QualityCurve, QualityCurveBuilder};
 use raphael_sim::*;
 
 use crate::{

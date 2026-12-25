@@ -92,7 +92,7 @@ fn rinascita_3700_3280() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1023416,
-                values: 17287443,
+                values: 17230117,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -140,7 +140,7 @@ fn pactmaker_3240_3130() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 883576,
-                values: 13632927,
+                values: 13585835,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -185,12 +185,12 @@ fn pactmaker_3240_3130_heart_and_soul() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 14547,
-                processed_nodes: 797,
+                inserted_nodes: 14548,
+                processed_nodes: 798,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1814421,
-                values: 28561905,
+                values: 28453347,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -238,7 +238,7 @@ fn diadochos_4021_3660() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 953496,
-                values: 18002674,
+                values: 17933147,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -286,7 +286,7 @@ fn indagator_3858_4057() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1037400,
-                values: 16483962,
+                values: 16410586,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -329,16 +329,16 @@ fn rarefied_tacos_de_carne_asada_4785_4758() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 513904,
-                processed_nodes: 80989,
+                inserted_nodes: 516891,
+                processed_nodes: 81520,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 982432,
-                values: 16648377,
+                values: 16472192,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 1346938,
-                values: 14916055,
+                values: 14884918,
             },
         }
     "#]];
@@ -384,11 +384,11 @@ fn stuffed_peppers_2() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 728122,
-                values: 8689160,
+                values: 8635785,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 550256,
-                values: 5361723,
+                values: 5361160,
             },
         }
     "#]];
@@ -435,12 +435,12 @@ fn stuffed_peppers_2_heart_and_soul() {
                 processed_nodes: 12015,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1548276,
-                values: 20680512,
+                states: 1548261,
+                values: 20345675,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 949697,
-                values: 10963085,
+                values: 10924984,
             },
         }
     "#]];
@@ -488,11 +488,11 @@ fn stuffed_peppers_2_quick_innovation() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1477733,
-                values: 17834823,
+                values: 17727737,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 554495,
-                values: 5400299,
+                values: 5399735,
             },
         }
     "#]];
@@ -535,12 +535,12 @@ fn rakaznar_lapidary_hammer_4462_4391() {
                 processed_nodes: 261,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 754472,
-                values: 9664354,
+                states: 754342,
+                values: 9044133,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 550256,
-                values: 5731436,
+                values: 5526977,
             },
         }
     "#]];
@@ -579,16 +579,16 @@ fn black_star_4048_3997() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 187691,
-                processed_nodes: 10239,
+                inserted_nodes: 191029,
+                processed_nodes: 10409,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 449006,
-                values: 2533039,
+                states: 448824,
+                values: 2504590,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 66334,
-                values: 351684,
+                values: 350045,
             },
         }
     "#]];
@@ -632,11 +632,11 @@ fn claro_walnut_lumber_4900_4800() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 633134,
-                values: 4424581,
+                values: 4411316,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 207566,
-                values: 1293085,
+                values: 1292752,
             },
         }
     "#]];
@@ -680,11 +680,11 @@ fn rakaznar_lapidary_hammer_4900_4800() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 654488,
-                values: 7092157,
+                values: 6704396,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 429544,
-                values: 3774287,
+                values: 3773769,
             },
         }
     "#]];
@@ -728,11 +728,11 @@ fn rarefied_tacos_de_carne_asada_4966_4817() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 620537,
-                values: 6155971,
+                values: 5876847,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 321119,
-                values: 2681054,
+                values: 2680592,
             },
         }
     "#]];
@@ -775,12 +775,12 @@ fn archeo_kingdom_broadsword_4966_4914() {
                 processed_nodes: 15518,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 871828,
-                values: 12668023,
+                states: 871808,
+                values: 11615163,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 738437,
-                values: 7573073,
+                values: 7570447,
             },
         }
     "#]];
@@ -824,11 +824,11 @@ fn hardened_survey_plank_5558_5216() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1025406,
-                values: 11689999,
+                values: 11666511,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 258987,
-                values: 2079839,
+                values: 2079490,
             },
         }
     "#]];

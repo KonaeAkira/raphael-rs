@@ -79,12 +79,12 @@ fn check_consistency(solver_settings: SolverSettings) {
 /// At job level 5, only BasicSynthesis (lvl 1) and BasicTouch (lvl 5) are available.
 /// With 60 max durability and 10 durability per action, the crafter can take 6 actions
 /// total. Reaching max_progress=21 requires 3 BasicSynthesis (27 progress), leaving only
-/// 3 quality actions that can generate at most 124 quality — never reaching max_quality=130.
+/// 3 quality actions that can generate at most 124 quality — never reaching max_quality=200.
 #[test]
 fn step_lower_bound_unreachable_quality_no_panic() {
     let simulator_settings = Settings {
         max_progress: 21,
-        max_quality: 130,
+        max_quality: 200,
         max_durability: 60,
         max_cp: 180,
         base_progress: 9,
