@@ -339,10 +339,12 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
         lookup_slot(self.templates, 2 * self.context.durability_cost, state)
     }
 
+    /// Returns `None` if it can be shown that `state` cannot reach max Progress.
+    /// May still return `Some(...)` even when it is impossible to reach max Progress.
     pub fn quality_upper_bound(
         &mut self,
         mut state: SimulationState,
-    ) -> Result<u16, SolverException> {
+    ) -> Result<Option<u16>, SolverException> {
         let mut required_progress = self.context.settings.max_progress() - state.progress;
         if state.effects.muscle_memory() != 0 {
             // Assume MuscleMemory can be used to its max potential and remove the effect to reduce the number of states that need to be solved.
@@ -371,7 +373,7 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
                 && pareto_front.first().quality.saturating_add(state.quality)
                     >= self.context.settings.max_quality()
             {
-                return Ok(self.context.settings.max_quality());
+                return Ok(Some(self.context.settings.max_quality()));
             } else {
                 return Err(internal_error!(
                     "Maximal template list is inconsistent with actual solved states.",
@@ -399,10 +401,12 @@ impl<'main, 'alloc> QualityUbSolverShard<'main, 'alloc> {
             }
         };
         let i = pareto_front.partition_point(|value| value.progress < required_progress);
-        let quality = pareto_front
-            .get(i)
-            .map_or(0, |value| state.quality.saturating_add(value.quality));
-        Ok(std::cmp::min(self.context.settings.max_quality(), quality))
+        Ok(pareto_front.get(i).map(|value| {
+            std::cmp::min(
+                self.context.settings.max_quality(),
+                state.quality.saturating_add(value.quality),
+            )
+        }))
     }
 
     fn solve_state(

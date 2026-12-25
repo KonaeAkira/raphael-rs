@@ -4,7 +4,6 @@ use rayon::prelude::*;
 
 use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::finish_solver::FinishSolverStats;
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
 use crate::quality_upper_bound_solver::{
     QualityUbSolverShard, QualityUbSolverStats, QualityUbStates,
@@ -12,7 +11,7 @@ use crate::quality_upper_bound_solver::{
 use crate::step_lower_bound_solver::{StepLbSolverShard, StepLbSolverStats};
 use crate::utils::AtomicFlag;
 use crate::utils::ScopedTimer;
-use crate::{FinishSolver, QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
+use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
 
 use std::vec::Vec;
 
@@ -42,7 +41,6 @@ type ProgressCallback<'a> = dyn Fn(usize) + 'a;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacroSolverStats {
     pub search_queue_stats: SearchQueueStats,
-    pub finish_solver_stats: FinishSolverStats,
     pub quality_ub_stats: QualityUbSolverStats,
     pub step_lb_stats: StepLbSolverStats,
 }
@@ -51,7 +49,6 @@ pub struct MacroSolver<'a> {
     settings: SolverSettings,
     solution_callback: Box<SolutionCallback<'a>>,
     progress_callback: Box<ProgressCallback<'a>>,
-    finish_solver: FinishSolver,
     interrupt_signal: AtomicFlag,
     last_solve_runtime_stats: MacroSolverStats,
 }
@@ -67,7 +64,6 @@ impl<'a> MacroSolver<'a> {
             settings,
             solution_callback,
             progress_callback,
-            finish_solver: FinishSolver::new(settings),
             interrupt_signal,
             last_solve_runtime_stats: MacroSolverStats::default(),
         }
@@ -90,14 +86,6 @@ impl<'a> MacroSolver<'a> {
 
         let initial_state = SimulationState::new(&self.settings.simulator_settings);
 
-        let timer = ScopedTimer::new("Finish Solver");
-        self.finish_solver.precompute()?;
-        if !self.finish_solver.can_finish(&initial_state)? {
-            self.last_solve_runtime_stats.finish_solver_stats = self.finish_solver.runtime_stats();
-            return Err(SolverException::NoSolution);
-        }
-        drop(timer);
-
         let timer = ScopedTimer::new("Quality UB Solver");
         quality_ub_solver.precompute()?;
         drop(timer);
@@ -109,6 +97,10 @@ impl<'a> MacroSolver<'a> {
         let initial_state_quality_ub =
             quality_ub_solver_shard.quality_upper_bound(initial_state)?;
         quality_ub_solver.extend_solved_states(quality_ub_solver_shard.solved_states());
+        let Some(initial_state_quality_ub) = initial_state_quality_ub else {
+            self.last_solve_runtime_stats.quality_ub_stats = quality_ub_solver.runtime_stats();
+            return Err(SolverException::NoSolution);
+        };
         if initial_state_quality_ub >= self.settings.max_quality() {
             let _timer = ScopedTimer::new("Step LB Solver");
             step_lb_solver.precompute()?;
@@ -154,7 +146,6 @@ impl<'a> MacroSolver<'a> {
 
             let create_worker_data = || WorkerData {
                 settings: &self.settings,
-                finish_solver: &self.finish_solver,
                 quality_ub_solver_shard: quality_ub_solver.create_shard(),
                 step_lb_solver_shard: step_lb_solver.create_shard(),
                 search_queue: &search_queue,
@@ -221,7 +212,6 @@ impl<'a> MacroSolver<'a> {
 
         self.last_solve_runtime_stats = MacroSolverStats {
             search_queue_stats: search_queue.runtime_stats(),
-            finish_solver_stats: self.finish_solver.runtime_stats(),
             quality_ub_stats: quality_ub_solver.runtime_stats(),
             step_lb_stats: step_lb_solver.runtime_stats(),
         };
@@ -250,7 +240,6 @@ struct WorkerResult<'alloc> {
 
 struct WorkerData<'main, 'alloc> {
     settings: &'main SolverSettings,
-    finish_solver: &'main FinishSolver,
     quality_ub_solver_shard: QualityUbSolverShard<'main, 'alloc>,
     step_lb_solver_shard: StepLbSolverShard<'main, 'alloc>,
     search_queue: &'main SearchQueue,
@@ -311,26 +300,13 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(state) = use_action_combo(self.settings, state, action) {
                 if !state.is_final(&self.settings.simulator_settings) {
-                    if !self.finish_solver.can_finish(&state)? {
+                    let Some(quality_upper_bound) =
+                        self.quality_ub_solver_shard.quality_upper_bound(state)?
+                    else {
                         continue;
-                    }
-
-                    self.update_min_score(SearchScore {
-                        quality_upper_bound: std::cmp::min(
-                            state.quality,
-                            self.settings.max_quality(),
-                        ),
-                        ..SearchScore::MIN
-                    });
-
-                    let quality_upper_bound = if state.quality >= self.settings.max_quality() {
-                        self.settings.max_quality()
-                    } else {
-                        std::cmp::min(
-                            score.quality_upper_bound,
-                            self.quality_ub_solver_shard.quality_upper_bound(state)?,
-                        )
                     };
+                    let quality_upper_bound =
+                        std::cmp::min(score.quality_upper_bound, quality_upper_bound);
 
                     if !self.settings.allow_non_max_quality_solutions
                         && quality_upper_bound < self.settings.max_quality()

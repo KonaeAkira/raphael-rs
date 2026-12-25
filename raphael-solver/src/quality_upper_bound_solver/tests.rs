@@ -26,11 +26,11 @@ fn check_consistency(solver_settings: SolverSettings) {
                 Ok(child) => match child.is_final(&solver_settings.simulator_settings) {
                     false => solver_shard.quality_upper_bound(child).unwrap(),
                     true if child.progress >= solver_settings.max_progress() => {
-                        std::cmp::min(solver_settings.max_quality(), child.quality)
+                        Some(std::cmp::min(solver_settings.max_quality(), child.quality))
                     }
-                    true => 0,
+                    true => None,
                 },
-                Err(_) => 0,
+                Err(_) => None,
             };
             if state_upper_bound < child_upper_bound {
                 dbg!(state, action, state_upper_bound, child_upper_bound);
