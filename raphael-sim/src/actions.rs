@@ -1121,6 +1121,9 @@ impl ActionImpl for HastyTouch {
             // Hasty Touch gets upgraded to Daring Touch when expedience is active.
             return Err(ActionError::SpecialConditionNotMet);
         }
+        if !state.effects.quality_actions_allowed() {
+            return Err(ActionError::QualityAfterProgress);
+        }
         Ok(())
     }
 
@@ -1161,6 +1164,9 @@ impl ActionImpl for DaringTouch {
         }
         if !state.effects.expedience() {
             return Err(ActionError::SpecialConditionNotMet);
+        }
+        if !state.effects.quality_actions_allowed() {
+            return Err(ActionError::QualityAfterProgress);
         }
         Ok(())
     }
