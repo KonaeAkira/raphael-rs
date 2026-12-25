@@ -160,15 +160,9 @@ impl<'a> MacroSolver<'a> {
                     for &(state, backtrack_id) in chunk {
                         worker_data.process_state(state, score, backtrack_id)?;
                     }
-                    Ok(worker_data)
+                    Ok(worker_data.finalize())
                 })
                 .collect::<Result<Vec<_>, SolverException>>()?;
-
-            // Finalize the workers to drop all shared references to `self` to satisfy the borrow checker.
-            let worker_results = worker_results
-                .into_par_iter()
-                .map(WorkerData::finalize)
-                .collect::<Vec<_>>();
 
             // Update the current best intermediate solution.
             for worker_data in &worker_results {
