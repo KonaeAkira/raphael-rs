@@ -228,8 +228,8 @@ pub(super) enum GraphError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum BoundError {
     Interrupted,
-    /// The settings do not support the bound, or its table is too large or does not fit its
-    /// types. A search can continue without it.
+    /// The settings do not support the bound, its table is too large or does not fit its
+    /// types, or it excludes every length. A search can continue without it.
     Unavailable,
 }
 

@@ -6,12 +6,16 @@
 //! Taking the minimum across all tested prices tightens the bound.
 //! Only an evaluated price can rule out a suffix. The model and tolerance
 //! below determine whether another table is worth constructing.
+mod classes;
+mod simplex;
+
 use super::{
     CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, MAXIMUM_TABLE_BYTES,
     Statistics,
     length_table::{LengthTable, Shape},
 };
 use crate::AtomicFlag;
+use crate::actions::ActionCombo;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, FrozenBound},
@@ -20,6 +24,7 @@ use crate::tropical::{
     shared_action::Child,
     state_block::StatesAfter,
 };
+use classes::Classes;
 use raphael_sim::*;
 use std::{num::NonZeroU8, ops::RangeInclusive, slice::from_ref};
 use wide::i32x8;
@@ -143,7 +148,7 @@ impl Relaxation for Grid {
             synthesis: step.synthesis,
             cp: step.cp,
             dur: step.dur,
-            heart: i32::from(step.action.actions().contains(&Action::HeartAndSoul)),
+            limited: Limited::used_by(step.action),
             reward,
         }
     }
@@ -157,9 +162,27 @@ struct Edge {
     synthesis: bool,
     cp: i32,
     dur: i32,
-    /// Uses of Heart and Soul.
-    heart: i32,
+    limited: Option<Limited>,
     reward: i32,
+}
+
+/// An action with a limited number of uses. No step uses two of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Limited {
+    HeartAndSoul,
+    QuickInnovation,
+    SteadyHand,
+}
+
+impl Limited {
+    fn used_by(action: ActionCombo) -> Option<Self> {
+        action.actions().iter().find_map(|action| match action {
+            Action::HeartAndSoul => Some(Self::HeartAndSoul),
+            Action::QuickInnovation => Some(Self::QuickInnovation),
+            Action::StellarSteadyHand => Some(Self::SteadyHand),
+            _ => None,
+        })
+    }
 }
 
 // Powers are signed balances of CP, five-point durability units, ticks and
@@ -170,7 +193,8 @@ const T: Term = Term::variable(2);
 
 impl Edge {
     fn term(&self) -> Term {
-        Term::new(self.reward, [-self.cp, -self.dur, 0, -self.heart])
+        let heart = i32::from(self.limited == Some(Limited::HeartAndSoul));
+        Term::new(self.reward, [-self.cp, -self.dur, 0, -heart])
     }
 }
 
@@ -209,7 +233,7 @@ impl Graph {
                 e.gain,
                 e.cp,
                 e.dur,
-                e.heart,
+                e.limited,
                 e.reward,
                 e.synthesis,
             )
@@ -303,6 +327,22 @@ fn cross(a: [i64; 4], b: [i64; 4], c: [i64; 4]) -> [i64; 4] {
     ]
 }
 
+/// The CP cost of each allowed repair and the most units that it restores.
+fn repairs(sim: &Settings) -> impl Iterator<Item = (i32, i32)> {
+    let units = i32::from(sim.max_durability.div_ceil(5).saturating_sub(1));
+    [
+        sim.is_action_allowed::<MasterMend>()
+            .then_some((MasterMend::CP_COST, units.min(6))),
+        sim.is_action_allowed::<Manipulation>()
+            .then_some((Manipulation::CP_COST, MANIPULATION_UNITS)),
+        sim.is_action_allowed::<ImmaculateMend>()
+            .then_some((ImmaculateMend::CP_COST, units)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(cp, units)| (cp.into(), units))
+}
+
 struct PriceDomain {
     // Require each inequality g·p <= 0.
     inequalities: Vec<PriceCut>,
@@ -314,23 +354,7 @@ impl PriceDomain {
         let mut p = vec![[-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, -1, 0], [0, 0, 0, -1]];
         // A repair that restores at most m units for c CP requires
         // tick >= m * dur - c * cp. All prices are nonnegative.
-        let units = i64::from(sim.max_durability.div_ceil(5))
-            .saturating_sub(1)
-            .max(0);
-        if sim.is_action_allowed::<MasterMend>() {
-            p.push([-i64::from(MasterMend::CP_COST), units.min(6), -1, 0]);
-        }
-        if sim.is_action_allowed::<Manipulation>() {
-            p.push([
-                -i64::from(Manipulation::CP_COST),
-                MANIPULATION_UNITS.into(),
-                -1,
-                0,
-            ]);
-        }
-        if sim.is_action_allowed::<ImmaculateMend>() {
-            p.push([-i64::from(ImmaculateMend::CP_COST), units, -1, 0]);
-        }
+        p.extend(repairs(sim).map(|(cp, units)| [-i64::from(cp), units.into(), -1, 0]));
         if exact_heart {
             p.push([0, 0, 0, 1]);
         }
@@ -863,6 +887,14 @@ impl Bound {
                 break;
             }
             price = next;
+            // The first price is enough for easy crafts. For the others, check whether any length
+            // that Horizon tries can reach the cap before building more tables. If none can,
+            // Contour solves the craft.
+            if prices.tables.len() == 1
+                && Classes::new(&prices.g).is_some_and(|classes| classes.exclude(p, reward, stop))
+            {
+                return Err(BoundError::Unavailable);
+            }
         }
         if prices.tables.is_empty() {
             return Err(BoundError::Unavailable);

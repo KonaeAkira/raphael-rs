@@ -90,6 +90,13 @@ impl<const N: usize> Monomial<N> {
         term
     }
 
+    /// Whether this is worth at least as much as `other` at all nonnegative prices.
+    pub fn covers(self, other: Self) -> bool {
+        let powers = self.powers.iter().zip(&other.powers);
+        // Compare all powers without an early exit, which lets the compiler vectorize this.
+        (self.coefficient >= other.coefficient) & powers.fold(true, |all, (a, b)| all & (a >= b))
+    }
+
     pub fn powi(self, exponent: i32) -> Self {
         Self::new(
             self.coefficient * exponent,
