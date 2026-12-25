@@ -19,7 +19,9 @@ use crate::actions::ActionCombo;
 use crate::tropical::{
     algebra::{self, Binomial, MaxPlus, Monomial},
     bound_table::{BoundTable, Finished, FrozenBound},
-    graph::{self, BoundError, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase},
+    graph::{
+        self, BoundError, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step, WorstCase,
+    },
     number::{Number, durability_units},
     repair::{MANIPULATION_UNITS, Repair},
     shared_action::Child,
@@ -136,10 +138,10 @@ impl Relaxation for Grid {
         e
     }
 
-    fn edge(self, step: Step, child: NodeId, quality: u16) -> Edge {
-        let (gain, reward) = self.project(step.progress, quality.into());
+    fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
+        let (gain, reward) = self.project(step.progress, outcome.quality.into());
         Edge {
-            child,
+            child: outcome.child,
             steps: usize::from(step.action.steps()),
             gain: gain as usize,
             synthesis: step.synthesis,

@@ -9,7 +9,9 @@ use crate::actions::ActionCombo;
 use crate::tropical::Query;
 use crate::tropical::algebra::{self, MaxPlus, Monomial};
 use crate::tropical::bound_table::{Finished, FrozenBound};
-use crate::tropical::graph::{self, GraphError, Moves, Node, NodeId, Relaxation, Step, WorstCase};
+use crate::tropical::graph::{
+    self, GraphError, Moves, Node, NodeId, Outcome, Relaxation, Step, WorstCase,
+};
 use crate::tropical::number::{Number, durability_units};
 use crate::tropical::repair::Repair;
 use crate::tropical::skyline::{self, Skyline};
@@ -245,13 +247,13 @@ impl Relaxation for Specialists {
         e
     }
 
-    fn edge(self, step: Step, child: NodeId, quality: u16) -> Edge {
+    fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Edge {
         Edge {
-            child,
+            child: outcome.child,
             cp: step.cp + self.charge(step.action),
             progress: step.progress,
             dur: step.dur,
-            quality: i32::from(quality),
+            quality: i32::from(outcome.quality),
         }
     }
 }

@@ -23,8 +23,8 @@ pub(super) struct Node {
 
 /// What an action leads to from a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Outcome {
-    pub(super) child: Node,
+pub(super) struct Outcome<N> {
+    pub(super) child: N,
     pub(super) quality: u16,
 }
 
@@ -34,6 +34,15 @@ pub(super) enum Outcomes<T> {
     /// The Normal and the Poor outcome of a touch that Poor can hit. The value of the
     /// touch is the smaller of the two.
     Either([T; 2]),
+}
+
+impl<T> Outcomes<T> {
+    fn map<U>(self, mut f: impl FnMut(T) -> U) -> Outcomes<U> {
+        match self {
+            Self::Single(outcome) => Outcomes::Single(f(outcome)),
+            Self::Either(pair) => Outcomes::Either(pair.map(f)),
+        }
+    }
 }
 
 impl Node {
@@ -63,7 +72,7 @@ impl Node {
     }
 
     /// The outcomes of an action that led from `Node::state` to `after`.
-    pub(super) fn outcomes(after: SimulationState) -> Outcomes<Outcome> {
+    pub(super) fn outcomes(after: SimulationState) -> Outcomes<Outcome<Self>> {
         let outcome = |after_poor, quality| Outcome {
             child: Self {
                 effects: after.effects,
@@ -214,7 +223,7 @@ pub(super) trait Relaxation: Copy {
     /// Merge effects that the bound does not distinguish.
     fn key(self, effects: Effects) -> Effects;
 
-    fn edge(self, step: Step, child: NodeId, quality: u16) -> Self::Edge;
+    fn edge(self, step: Step, outcome: Outcome<NodeId>) -> Self::Edge;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -316,17 +325,27 @@ impl<R: Relaxation> Graph<R> {
                 progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
+            let outcomes = Node::outcomes(after).map(|outcome| Outcome {
+                child: self.insert(outcome.child),
+                quality: outcome.quality,
+            });
             // A step without an action leads to the same node for free. Each bound pays for
             // repairs and Trained Perfection separately.
             if action.steps() == 1
                 && step.cp >= 0
                 && step.progress == 0
-                && let Outcomes::Single(Outcome { child, quality: 0 }) = Node::outcomes(after)
-                && self.find(child) == Some(tick)
+                && outcomes
+                    == Outcomes::Single(Outcome {
+                        child: tick,
+                        quality: 0,
+                    })
             {
                 continue;
             }
-            self.push(&mut row, step, after);
+            let mut push = |step| {
+                row.push(outcomes.map(|outcome| self.relaxation.edge(step, outcome)));
+            };
+            push(step);
             // A final action may consume five durability beyond the
             // remaining budget. Underfunded Groundwork loses half its gain.
             if action == ActionCombo::Single(Action::Groundwork) && node.effects.waste_not() == 0 {
@@ -340,27 +359,10 @@ impl<R: Relaxation> Graph<R> {
                     },
                     ..step
                 };
-                self.push(&mut row, short, after);
+                push(short);
             }
         }
         row
-    }
-
-    /// Add the outcomes of the action that led to `after` to `row`.
-    fn push(&mut self, row: &mut Moves<R::Edge>, step: Step, after: SimulationState) {
-        let edges = match Node::outcomes(after) {
-            Outcomes::Single(outcome) => Outcomes::Single(self.edge(step, outcome)),
-            Outcomes::Either([normal, poor]) => {
-                let normal = self.edge(step, normal);
-                Outcomes::Either([normal, self.edge(step, poor)])
-            }
-        };
-        row.push(edges);
-    }
-
-    fn edge(&mut self, step: Step, outcome: Outcome) -> R::Edge {
-        let child = self.insert(outcome.child);
-        self.relaxation.edge(step, child, outcome.quality)
     }
 
     fn insert(&mut self, node: Node) -> NodeId {
