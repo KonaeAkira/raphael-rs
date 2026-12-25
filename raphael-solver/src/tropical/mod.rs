@@ -83,7 +83,7 @@ impl<'a> TropicalSolver<'a> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let query = Query::new(
+        let mut query = Query::new(
             self.settings,
             &self.interrupt_signal,
             &*self.progress_callback,
@@ -91,7 +91,10 @@ impl<'a> TropicalSolver<'a> {
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match HorizonSolver::solve(&query, stats)? {
             horizon::HorizonResult::Solved(candidate) => candidate,
-            horizon::HorizonResult::Handoff => ContourSolver::solve(&query, stats)?,
+            horizon::HorizonResult::Handoff => {
+                query.drop_bound_if_out_of_memory();
+                ContourSolver::solve(&query, stats)?
+            }
         };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);

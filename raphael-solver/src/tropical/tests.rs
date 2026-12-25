@@ -99,6 +99,22 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
 }
 
 #[test]
+fn a_bound_that_ran_out_of_memory_is_built_again() {
+    let s = settings(&[Action::BasicSynthesis]);
+    let stop = AtomicFlag::new();
+    let query = || Query::new(s, &stop, &|_| {}).unwrap();
+    let mut too_large = query().without_table();
+    too_large.drop_bound_if_out_of_memory();
+    assert!(too_large.cached_quality_bound().is_some());
+    let mut without_memory = query().without_memory();
+    without_memory.drop_bound_if_out_of_memory();
+    assert!(without_memory.cached_quality_bound().is_none());
+    let mut stats = Statistics::default();
+    let bound = without_memory.quality_bound(&mut stats).unwrap();
+    assert!(!bound.ran_out_of_memory() && stats.bound_values > 0);
+}
+
+#[test]
 fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     // Two Basic Syntheses are required, leaving durability for two touches.
     let mut s = settings(&[Action::BasicTouch, Action::BasicSynthesis]);

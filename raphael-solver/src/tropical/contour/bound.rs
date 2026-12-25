@@ -1246,13 +1246,13 @@ impl Graph {
     // tighter bound than single layers at 2 CP, because a block rounds the
     // budget up once per lookup and the CP step rounds it on every arc. They
     // also fill twice as many layers, and trying them first was slower overall
-    // in measurements. An `Err` holds the reason for the last table tried.
+    // in measurements. `refusals` gets the reason for each table that is refused.
     fn choose(
         &self,
         progress_scale: i32,
         stop: &AtomicFlag,
-    ) -> Result<Result<Table, Refusal>, SolverException> {
-        let mut refusal = Refusal::TableTooLarge;
+        refusals: &mut Vec<Refusal>,
+    ) -> Result<Option<Table>, SolverException> {
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
             let grid = Grid {
@@ -1262,14 +1262,14 @@ impl Graph {
             let plan = match self.plan(grid, stop)? {
                 Ok(plan) => plan,
                 Err(reason) => {
-                    refusal = reason;
+                    refusals.push(reason);
                     continue;
                 }
             };
             match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Ok(table)),
+                Ok(table) => return Ok(Some(table)),
                 Err((reason, plan)) => {
-                    refusal = reason;
+                    refusals.push(reason);
                     plans.push(plan);
                 }
             }
@@ -1278,19 +1278,19 @@ impl Graph {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
                 let Some(planned) = plan.with_blocks(layers) else {
-                    refusal = Refusal::TableTooLarge;
+                    refusals.push(Refusal::TableTooLarge);
                     break;
                 };
                 match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Ok(table)),
+                    Ok(table) => return Ok(Some(table)),
                     Err((reason, refused)) => {
-                        refusal = reason;
+                        refusals.push(reason);
                         plan = refused;
                     }
                 }
             }
         }
-        Ok(Err(refusal))
+        Ok(None)
     }
 
     fn finish(self, table: Table, stats: &mut Statistics) -> Bound {
@@ -1596,14 +1596,15 @@ impl Bound {
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
         Self::construct(query.settings(), query.stop(), stats)
             .ok()?
-            .ok()
+            .0
     }
 
+    /// Also return the reason for each graph and table that was refused before this one.
     pub(super) fn construct(
         settings: CheckedSettings,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Result<Self, Refusal>, SolverException> {
+    ) -> Result<(Option<Self>, Vec<Refusal>), SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings)
             .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
             .transpose()?;
@@ -1622,7 +1623,7 @@ impl Bound {
             (Some(exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
-        let mut refusal = Refusal::TableTooLarge;
+        let mut refusals = Vec::new();
         for (graph, widths) in choices {
             let Some(graph) = graph else {
                 continue;
@@ -1630,18 +1631,17 @@ impl Bound {
             let graph = match graph {
                 Ok(graph) => graph,
                 Err(reason) => {
-                    refusal = reason;
+                    refusals.push(reason);
                     continue;
                 }
             };
             for &width in widths {
-                match graph.choose(width, stop)? {
-                    Ok(table) => return Ok(Ok(graph.finish(table, stats))),
-                    Err(reason) => refusal = reason,
+                if let Some(table) = graph.choose(width, stop, &mut refusals)? {
+                    return Ok((Some(graph.finish(table, stats)), refusals));
                 }
             }
         }
-        Ok(Err(refusal))
+        Ok((None, refusals))
     }
 
     #[cfg(test)]

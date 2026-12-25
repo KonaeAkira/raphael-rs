@@ -1,7 +1,7 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     CheckedSettings, Effects, Query, SimulationState, Statistics,
-    bound::{self, Frozen},
+    bound::{self, Frozen, Refusal},
 };
 use crate::SolverException;
 use crate::tropical::bound_table::BoundTable;
@@ -11,6 +11,8 @@ use std::num::NonZeroU8;
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     table: Option<bound::Bound>,
+    /// Why better tables were not built.
+    refusals: Vec<Refusal>,
 }
 
 #[derive(Clone, Copy)]
@@ -65,13 +67,10 @@ impl PooledQualityBound {
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let sim = settings.simulator_settings;
-        let table = match bound::Bound::construct(settings, stop, stats)? {
-            Ok(bound) => Some(bound),
-            Err(reason) => {
-                log::warn!("Searching without a pooled bound: {reason:?}");
-                None
-            }
-        };
+        let (table, refusals) = bound::Bound::construct(settings, stop, stats)?;
+        if table.is_none() {
+            log::warn!("Searching without a pooled bound: {refusals:?}");
+        }
         let target = sim.max_quality;
         let ceiling = match &table {
             Some(bound) => {
@@ -80,7 +79,16 @@ impl PooledQualityBound {
             }
             None => Ceiling::without_table(target),
         };
-        Ok(Self { ceiling, table })
+        Ok(Self {
+            ceiling,
+            table,
+            refusals,
+        })
+    }
+
+    /// Whether a better table may fit once other memory is free.
+    pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
+        self.refusals.contains(&Refusal::OutOfMemory)
     }
 
     #[cfg(test)]
@@ -88,6 +96,15 @@ impl PooledQualityBound {
         Self {
             ceiling: Ceiling::without_table(target),
             table: None,
+            refusals: vec![Refusal::TableTooLarge],
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::tropical) fn out_of_memory(target: u16) -> Self {
+        Self {
+            refusals: vec![Refusal::OutOfMemory, Refusal::GraphTooLarge],
+            ..Self::unavailable(target)
         }
     }
 

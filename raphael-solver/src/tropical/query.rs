@@ -55,8 +55,9 @@ impl Deref for CheckedSettings {
     }
 }
 
-/// One admission and one optional pooled build per solve. Rayon tasks borrow
-/// the finished table, never the cell or the caller's progress callback.
+/// One admission and one optional pooled build per solve, or two builds if the
+/// first ran out of memory. Rayon tasks borrow the finished table, never the
+/// cell or the caller's progress callback.
 /// Assigning settings or installing a different screen outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
 pub(super) struct Query<'a> {
@@ -127,6 +128,27 @@ impl<'a> Query<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(quality_bound)
+    }
+
+    /// Drop the bound if it ran out of memory, so that `quality_bound` builds it again. Call this
+    /// once Horizon has freed its tables.
+    pub(super) fn drop_bound_if_out_of_memory(&mut self) {
+        let bound = self.quality_bound.get();
+        if bound.is_some_and(PooledQualityBound::ran_out_of_memory) {
+            self.quality_bound.take();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_memory(self) -> Self {
+        assert!(
+            self.quality_bound
+                .set(PooledQualityBound::out_of_memory(
+                    self.settings.max_quality()
+                ))
+                .is_ok()
+        );
+        self
     }
 
     #[cfg(test)]
