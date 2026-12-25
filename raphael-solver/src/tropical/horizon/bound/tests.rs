@@ -232,6 +232,63 @@ fn extending_a_price_rechecks_the_unreachable_sentinel() {
     assert_eq!(table.values.count(), 38);
 }
 
+#[test]
+fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
+    let stop = AtomicFlag::new();
+    let mut prudent = settings(&[]);
+    prudent.simulator_settings.allowed_actions = ActionMask::none()
+        .add(Action::BasicSynthesis)
+        .add(Action::PrudentTouch)
+        .add(Action::WasteNot);
+    let mut all = settings(&[]);
+    all.simulator_settings.allowed_actions = ActionMask::all();
+    let mut adversarial = all;
+    adversarial.simulator_settings.adversarial = true;
+    // Without Basic Touch, only a state without Waste Not can use a touch.
+    for (s, axis, exact_heart, exact) in [
+        (all, Axis::Progress, true, true),
+        (all, Axis::Quality, false, true),
+        (adversarial, Axis::Quality, true, true),
+        (adversarial, Axis::Progress, false, true),
+        (prudent, Axis::Progress, false, false),
+    ] {
+        let g = graph(s, axis, exact_heart);
+        let root = SimulationState::new(&s.simulator_settings);
+        let priced = Prices {
+            cp: 100,
+            dur: 0,
+            tick: 50,
+            heart: 70,
+            slow: 30,
+        };
+        for price in [Prices::default(), priced] {
+            let shared = PriceTable::build(&g, 6, price, &stop).unwrap();
+            let mut full = PriceTable::build(&g, 0, price, &stop).unwrap();
+            full.values = LengthTable::new(g.shape(), |node| node).unwrap();
+            full.values
+                .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
+                .unwrap();
+            full.extend(&g, 6, &stop, &mut Statistics::default())
+                .unwrap();
+            assert!(shared.values.size() < full.values.size());
+            let mut equal = true;
+            for (k, id) in (0..=6).flat_map(|k| (0..g.edges.len()).map(move |id| (k, id))) {
+                let rows = [&shared, &full].map(|table| table.values.row(k, NodeId(id)));
+                for (a, b) in rows[0].iter().zip(rows[1]) {
+                    let [a, b] = [a, b].map(|v| v.0.max(NEG / 2));
+                    assert!(a >= b, "{k} {id}");
+                    equal &= a == b;
+                }
+            }
+            assert_eq!(equal, exact);
+            for (k, p) in (1..=6).flat_map(|k| (0..g.relaxation.rows).map(move |p| (k, p))) {
+                let [a, b] = [&shared, &full].map(|table| table.witness(&g, root, k, p));
+                assert_eq!(a, b, "{k} {p}");
+            }
+        }
+    }
+}
+
 fn scalar_check(table: &PriceTable, g: &Graph) {
     let size = table.values.size();
     for index in 0..table.values.count() * size {

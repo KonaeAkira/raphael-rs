@@ -271,6 +271,13 @@ impl Graph {
             width: self.relaxation.rows,
         }
     }
+
+    /// The same node without Waste Not, or `node` itself if the graph does not contain that one.
+    fn without_waste_not(&self, node: NodeId) -> NodeId {
+        let mut other = self.nodes()[node.0];
+        other.effects.set_waste_not(0);
+        self.find(other).unwrap_or(node)
+    }
 }
 
 // Prices in units of 1/UNIT reward points. All pruning uses integers.
@@ -637,11 +644,20 @@ impl PriceTable {
         if !Self::safe_length(radius, horizon) {
             return None;
         }
-        let mut values = LengthTable::new(g.shape())?;
+        // Waste Not only saves durability and prevents some actions. If durability is free, a state
+        // without it has every move of the state with it at the same price, so its row is an upper
+        // bound for both. `witness` never uses Waste Not here, because it prefers a tick.
+        let mut values = LengthTable::new(g.shape(), |node| {
+            if price.dur == 0 {
+                g.without_waste_not(node)
+            } else {
+                node
+            }
+        })?;
         values
             .add(MaxPlus(NEG), |_, _, row| row[0] = MaxPlus(0))
             .ok()?;
-        stats.bound_states += g.edges.len();
+        stats.bound_states += values.row_count();
         stats.bound_values += values.size();
         let perfection = [0, 1, 2, 3].map(|index| {
             price.perfection(
@@ -709,7 +725,7 @@ impl PriceTable {
             self.values
                 .add(MaxPlus(NEG), fill)
                 .map_err(|_| BoundError::Unavailable)?;
-            stats.bound_states += g.edges.len();
+            stats.bound_states += self.values.row_count();
             stats.bound_values += self.values.size();
         }
         Ok(())
@@ -799,8 +815,10 @@ pub(super) struct Bound {
 }
 
 impl Bound {
+    /// The number of values for one length in a table where no nodes share a row.
     pub(super) fn layer_size(&self) -> usize {
-        (self.prices.tables.last()).map_or(0, |table| table.values.size())
+        let Shape { nodes, width } = self.prices.g.shape();
+        nodes * width
     }
 
     pub(super) fn prices_slow_steps(&self) -> bool {

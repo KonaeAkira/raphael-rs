@@ -226,7 +226,7 @@ impl Table {
         let n = rows.len();
         // One vector for each node.
         let shape = Shape { nodes: n, width: 1 };
-        let mut values = LengthTable::new(shape).ok_or(BoundError::Unavailable)?;
+        let mut values = LengthTable::new(shape, |node| node).ok_or(BoundError::Unavailable)?;
         for k in 0..=usize::from(DEFAULT_HORIZON) {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
