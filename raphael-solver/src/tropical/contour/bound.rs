@@ -118,10 +118,9 @@ pub(in crate::tropical) struct Frozen<'a> {
 
 impl Bound {
     fn new(nodes: Nodes, table: Table, stats: &mut Statistics) -> Self {
-        debug_assert_eq!(nodes.by_id().len(), table.schedule.vertices.len());
-        debug_assert_eq!(nodes.relaxation, table.schedule.budget.specialists);
-        stats.bound_states = stats.bound_states.saturating_add(table.states);
-        stats.bound_values = stats.bound_values.saturating_add(table.values.len());
+        debug_assert_eq!(nodes.by_id().len(), table.schedule().vertices.len());
+        debug_assert_eq!(nodes.relaxation, table.schedule().budget.specialists);
+        table.count(stats);
         #[cfg(test)]
         table.check(&nodes);
         Self { nodes, table }
@@ -137,7 +136,7 @@ impl Bound {
         Some(Frozen {
             bound: self,
             place,
-            account: self.table.schedule.budget.account(effects, place.phase),
+            account: self.table.schedule().budget.account(effects, place.phase),
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
@@ -188,13 +187,13 @@ impl Bound {
     fn upper_in(&self, s: SimulationState, case: WorstCase) -> Option<u32> {
         match self.locate(case.node(s.effects)) {
             Some(place) => self.upper_at(place, s, case.earned()),
-            None => Some(u32::from(self.table.schedule.scale.target)),
+            None => Some(u32::from(self.table.schedule().scale.target)),
         }
     }
 
     fn locate(&self, node: Node) -> Option<Place> {
         let NodeId(i) = self.nodes.find(node)?;
-        let Vertex { row, phase, offset } = self.table.schedule.vertices[i];
+        let Vertex { row, phase, offset } = self.table.schedule().vertices[i];
         Some(Place {
             row: row?,
             phase,
@@ -205,7 +204,7 @@ impl Bound {
     #[inline]
     fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
         let nodes = &self.nodes;
-        let budget = self.table.schedule.budget;
+        let budget = self.table.schedule().budget;
         let t = (budget.state(s, place.phase) + place.offset) as usize;
         let need = i32::from(nodes.settings.max_progress())
             - i32::from(s.progress)
@@ -215,15 +214,6 @@ impl Bound {
             demand: budget.demand(need) as usize,
             earned,
         };
-        self.lookup(t, cell)
-    }
-
-    #[inline]
-    fn lookup(&self, t: usize, cell: Lookup) -> Option<u32> {
-        let schedule = &self.table.schedule;
-        if (cell.row.limit as usize) < t {
-            return Some(u32::from(schedule.scale.target));
-        }
         self.table.read(t, cell)
     }
 }
@@ -234,7 +224,7 @@ impl FrozenBound for Frozen<'_> {
     /// The unit is one point of quality. This is -1 if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
-        let budget = self.bound.table.schedule.budget;
+        let budget = self.bound.table.schedule().budget;
         let t = budget.layer(states.cp.at_least(0), states.durability, self.account)
             + self.place.offset;
         let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
@@ -246,7 +236,7 @@ impl FrozenBound for Frozen<'_> {
                 demand: demand[i] as usize,
                 earned: earned as u32,
             };
-            if let Some(value) = self.bound.lookup(t[i] as usize, cell) {
+            if let Some(value) = self.bound.table.read(t[i] as usize, cell) {
                 upper[i] = value as i32;
             }
         }

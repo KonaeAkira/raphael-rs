@@ -385,7 +385,7 @@ mod tests {
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.unwrap();
             assert_eq!(bound.nodes.relaxation, expected);
-            assert!(bound.table.blocks().count() < bound.table.schedule.strips.len());
+            assert!(bound.table.blocks().count() < bound.table.schedule().strips.len());
 
             let compile =
                 |specialists, node_limit| Graph::compile(settings, &stop, specialists, node_limit);
@@ -472,7 +472,8 @@ mod tests {
             let mut stats = Statistics::default();
             let (bound, refusals) = planned.build(&stop, &mut stats).unwrap();
             assert_eq!(refusals.0, []);
-            (bound.unwrap().table.values, stats.bound_values)
+            let blocks = bound.as_ref().unwrap().table.blocks();
+            (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
         };
         let mut too_large = planned();
         let (_, FittingPlan(plan)) = too_large.first.accepted.as_mut().unwrap();

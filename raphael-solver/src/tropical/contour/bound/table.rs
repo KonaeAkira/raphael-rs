@@ -11,6 +11,7 @@ use super::{
     strip::{Strip, W},
 };
 use crate::AtomicFlag;
+use crate::tropical::Statistics;
 use crate::tropical::contour::policy;
 #[cfg(test)]
 use crate::tropical::graph::NodeId;
@@ -19,10 +20,10 @@ use rayon::prelude::*;
 // A filled table. Only `build` creates one, so the cells always have the layout
 // of the schedule.
 pub(super) struct Table {
-    pub(super) schedule: Schedule,
-    pub(super) states: usize,
+    schedule: Schedule,
+    states: usize,
     blocks: Blocks,
-    pub(super) values: Vec<Code>,
+    values: Vec<Code>,
 }
 
 impl Table {
@@ -54,11 +55,24 @@ impl Table {
         Self::build(plan, stop).ok()
     }
 
+    pub(super) fn count(&self, stats: &mut Statistics) {
+        stats.bound_states = stats.bound_states.saturating_add(self.states);
+        stats.bound_values = stats.bound_values.saturating_add(self.values.len());
+    }
+
+    #[inline]
+    pub(super) fn schedule(&self) -> &Schedule {
+        &self.schedule
+    }
+
     #[inline]
     pub(super) fn read(&self, t: usize, cell: Lookup) -> Option<u32> {
         let Self {
             schedule, blocks, ..
         } = self;
+        if cell.row.limit() < t {
+            return Some(u32::from(schedule.scale.target));
+        }
         let b = blocks.index(t);
         // Outside its own strip a layer has a known answer. Another layer
         // of the block may hold a value there that does not cover this one.
@@ -102,7 +116,7 @@ impl Table {
         let mut nodes = vec![0; schedule.vertices.len()];
         for (i, vertex) in schedule.vertices.iter().enumerate() {
             if let Some(row) = vertex.row {
-                nodes[usize::from(row.id)] = i;
+                nodes[row.index()] = i;
             }
         }
         for slot in (0..values.len()).step_by(stride) {
@@ -136,7 +150,7 @@ impl Table {
                         return Code::CANNOT_FINISH;
                     }
                     let pos = origins[next]
-                        + usize::from(schedule.vertices[child].row.unwrap().id) * row.width()
+                        + schedule.vertices[child].row.unwrap().index() * row.width()
                         + idx
                         - row.lo();
                     assert!(next < t && pos < origins[next + 1]);
@@ -185,7 +199,7 @@ fn read_cell(
     if demand - lo >= width {
         return None;
     }
-    let code = values[origin + usize::from(row.id) * width + (demand - lo)];
+    let code = values[origin + row.index() * width + (demand - lo)];
     Some(earned + scale.quality(code)?)
 }
 
@@ -364,7 +378,7 @@ fn parallel_chunks<T: Sync>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{model::Specialists, schedule::RowId, tests::small_plan};
+    use super::super::{model::Specialists, tests::small_plan};
     use super::*;
     use crate::tropical::{CheckedSettings, tests::settings};
     use raphael_sim::{Action, ActionMask};
@@ -373,10 +387,7 @@ mod tests {
     fn read_cell_distinguishes_missing_lanes_from_zero() {
         let strip = Strip::unaligned(3, 0);
         let cell = |demand| Lookup {
-            row: ActiveRow {
-                id: RowId::new(0),
-                limit: 0,
-            },
+            row: ActiveRow::new(0, 0),
             demand,
             earned: 0,
         };
@@ -400,10 +411,7 @@ mod tests {
     fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
         let strip = Strip::unaligned(0, 1);
         let cell = |earned| Lookup {
-            row: ActiveRow {
-                id: RowId::new(0),
-                limit: 0,
-            },
+            row: ActiveRow::new(0, 0),
             demand: 0,
             earned,
         };
@@ -424,10 +432,7 @@ mod tests {
         let lo = usize::MAX - 1;
         let strip = Strip::unaligned(lo, 2);
         let cell = |demand| Lookup {
-            row: ActiveRow {
-                id: RowId::new(1),
-                limit: 0,
-            },
+            row: ActiveRow::new(1, 0),
             demand,
             earned: 4,
         };
@@ -494,10 +499,7 @@ mod tests {
                 for row in 0..(origins[t + 1] - origins[t]) / strip.width() {
                     for demand in strip.lo().saturating_sub(1)..=strip.lo() + strip.width() {
                         let cell = || Lookup {
-                            row: ActiveRow {
-                                id: RowId::new(row as u32),
-                                limit: 0,
-                            },
+                            row: ActiveRow::new(row as u32, u32::MAX),
                             demand,
                             earned: 0,
                         };

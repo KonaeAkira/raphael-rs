@@ -17,20 +17,13 @@ use std::num::NonZeroU16;
 /// Only reachable nodes get a row, in descending order of remaining budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub(super) struct RowId(u32);
+struct RowId(u32);
 
 /// A row in the order in which a layer is filled. The table stores the rows in the order of
 /// `RowId`. The fill is faster in this order, and lookups in the search are faster in that one.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
 pub(super) struct FillRow(u32);
-
-#[cfg(test)]
-impl RowId {
-    pub(super) fn new(row: u32) -> Self {
-        Self(row)
-    }
-}
 
 #[cfg(test)]
 impl FillRow {
@@ -314,9 +307,27 @@ pub(super) struct Rows {
 /// always belongs to this row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ActiveRow {
-    pub(super) id: RowId,
+    id: RowId,
     /// The highest layer that has this row.
-    pub(super) limit: u32,
+    limit: u32,
+}
+
+impl ActiveRow {
+    #[cfg(test)]
+    pub(super) fn new(id: u32, limit: u32) -> Self {
+        let id = RowId(id);
+        Self { id, limit }
+    }
+
+    #[inline]
+    pub(super) fn index(self) -> usize {
+        self.id.into()
+    }
+
+    #[inline]
+    pub(super) fn limit(self) -> usize {
+        self.limit as usize
+    }
 }
 
 // Only active effects have a row. Keep its address and the corresponding
