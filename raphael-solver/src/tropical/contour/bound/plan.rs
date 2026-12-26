@@ -381,6 +381,7 @@ pub(super) fn select<T>(
 mod tests {
     use super::super::{
         PlannedBound,
+        model::Potential,
         row::Added,
         schedule::{Arc, FillRow, Group, Row},
         strip::W,
@@ -534,7 +535,13 @@ mod tests {
         let rows = Rows {
             filled: vec![Row {
                 limit: 1,
-                group: Group::new(Effects::new(), 0, 0),
+                group: Group::new(
+                    Effects::new(),
+                    Potential {
+                        phase: 0,
+                        offset: 0,
+                    },
+                ),
                 arcs: Moves {
                     single: vec![arc],
                     either: Vec::new(),

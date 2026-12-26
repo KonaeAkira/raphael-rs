@@ -21,8 +21,8 @@ use crate::tropical::state_block::{StateBlock, StatesAfter};
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
+use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
@@ -150,14 +150,13 @@ pub(super) struct Bound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Place {
     row: ActiveRow,
-    phase: i32,
-    offset: i32,
+    potential: Potential,
 }
 
 /// What the table needs besides the states after an action.
 pub(in crate::tropical) struct Frozen<'a> {
     bound: &'a Bound,
-    place: Place,
+    row: ActiveRow,
     account: Account,
     /// The progress that a state without progress needs besides the bonus of Muscle Memory.
     progress_needed: i32,
@@ -176,14 +175,14 @@ impl Bound {
     /// Return `None` if the table has no row for `effects`.
     pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let nodes = &self.nodes;
-        let place = self.locate(Node {
+        let Place { row, potential } = self.locate(Node {
             effects,
             after_poor: false,
         })?;
         Some(Frozen {
             bound: self,
-            place,
-            account: self.table.schedule().budget.account(effects, place.phase),
+            row,
+            account: self.table.schedule().budget.account(effects, potential),
             progress_needed: i32::from(nodes.settings.max_progress())
                 - i32::from(nodes.muscle_memory(effects)),
         })
@@ -240,11 +239,10 @@ impl Bound {
 
     fn locate(&self, node: Node) -> Option<Place> {
         let NodeId(i) = self.nodes.find(node)?;
-        let Vertex { row, phase, offset } = self.table.schedule().vertices[i];
+        let Vertex { row, potential } = self.table.schedule().vertices[i];
         Some(Place {
             row: row?,
-            phase,
-            offset,
+            potential,
         })
     }
 
@@ -252,7 +250,7 @@ impl Bound {
     fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
         let nodes = &self.nodes;
         let budget = self.table.schedule().budget;
-        let t = (budget.state(s, place.phase) + place.offset) as usize;
+        let t = budget.state(s, place.potential) as usize;
         let need = i32::from(nodes.settings.max_progress())
             - i32::from(s.progress)
             - i32::from(nodes.muscle_memory(s.effects));
@@ -272,14 +270,13 @@ impl FrozenBound for Frozen<'_> {
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
         let budget = self.bound.table.schedule().budget;
-        let t = budget.layer(states.cp.at_least(0), states.durability, self.account)
-            + self.place.offset;
+        let t = budget.layer(states.cp.at_least(0), states.durability, self.account);
         let demand = budget.demand(i32x8::splat(self.progress_needed) - states.progress);
         let (t, demand) = (t.to_array(), demand.to_array());
         let mut upper = [-1; StateBlock::LEN];
         for (i, earned) in states.quality.to_array().into_iter().enumerate() {
             let cell = Lookup {
-                row: self.place.row,
+                row: self.row,
                 demand: demand[i] as usize,
                 earned: earned as u32,
             };

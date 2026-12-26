@@ -1,5 +1,5 @@
 use super::{
-    model::{Budget, Edge, Grid, Specialists},
+    model::{Budget, Edge, Grid, Potential, Specialists},
     refusal::TableError,
     row::{Added, Scale},
     strip::Strip,
@@ -162,10 +162,13 @@ impl Graph {
         let sim = &self.nodes.settings.simulator_settings;
         let budget = Budget::new(sim, grid, self.nodes.relaxation);
         let phase = self.phases(budget);
-        let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let costs = self.edge_costs(budget, &phase)?;
         let offset = costs.offsets()?;
-        let root_budget = usize::try_from(capacity + offset[0]).ok()?;
+        let root = Potential {
+            phase: phase[0],
+            offset: offset[0],
+        };
+        let root_budget = usize::try_from(budget.state(SimulationState::new(sim), root)).ok()?;
         let schedule = BudgetSchedule {
             budget,
             phase,
@@ -274,18 +277,16 @@ fn insert_pair(either: &mut Vec<[Arc; 2]>, new: [Arc; 2]) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Group {
     effects: Effects,
-    offset: i32,
-    phase: i32,
+    potential: Potential,
 }
 
 impl Group {
-    pub(super) fn new(effects: Effects, offset: i32, phase: i32) -> Self {
+    pub(super) fn new(effects: Effects, potential: Potential) -> Self {
         Self {
             effects: effects
                 .strip_quality_effects()
                 .with_special_quality_state(SpecialQualityState::Normal),
-            offset,
-            phase,
+            potential,
         }
     }
 }
@@ -334,8 +335,7 @@ impl ActiveRow {
 // budget transformation in a single lookup.
 #[derive(Clone, Copy)]
 pub(super) struct Vertex {
-    pub(super) phase: i32,
-    pub(super) offset: i32,
+    pub(super) potential: Potential,
     pub(super) row: Option<ActiveRow>,
 }
 
@@ -353,7 +353,20 @@ struct BudgetSchedule {
     root_budget: usize,
 }
 
+/// An edge from layer `t` of the parent reads layer `t - delay` of the child. `cost` is
+/// `EdgeCost::layers`, which can be negative for a refund.
+fn delay(parent_offset: i32, cost: i32, child_offset: i32) -> i32 {
+    parent_offset + cost - child_offset
+}
+
 impl BudgetSchedule {
+    fn potential(&self, NodeId(i): NodeId) -> Potential {
+        Potential {
+            phase: self.phase[i],
+            offset: self.offset[i],
+        }
+    }
+
     fn active(hi: &[i32]) -> Vec<(NodeId, u32)> {
         let mut active = Vec::new();
         for (i, &ceiling) in hi.iter().enumerate() {
@@ -371,8 +384,7 @@ impl BudgetSchedule {
         let mut vertices = Vec::with_capacity(self.phase.len());
         for i in 0..self.phase.len() {
             vertices.push(Vertex {
-                phase: self.phase[i],
-                offset: self.offset[i],
+                potential: self.potential(NodeId(i)),
                 row: None,
             });
         }
@@ -397,7 +409,7 @@ impl BudgetSchedule {
         // Largest effective budget reachable at each projected effect. Each
         // reduced cost is positive, so the first maximal pop is definitive.
         while let Some((t, NodeId(i))) = heap.pop() {
-            if t != hi[i] || t < offset[i] + budget.cost(0, 2, phase[i]) {
+            if t != hi[i] || t < offset[i] + budget.min_live_cost(phase[i]) {
                 continue;
             }
             for e in costs.of(NodeId(i)) {
@@ -437,16 +449,15 @@ impl RowIndex<'_> {
     fn pack(&self, NodeId(i): NodeId, e: &Edge) -> Option<Packed> {
         let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
-        let phase = budget_schedule.phase[i];
-        let offset = budget_schedule.offset[i];
-        let cost = budget_schedule
-            .budget
-            .cost(e.cp, e.dur, phase - budget_schedule.phase[child]);
-        let start = offset + cost.max(budget_schedule.budget.cost(0, 2, phase));
+        let Potential { phase, offset } = budget_schedule.potential(NodeId(i));
+        let after = budget_schedule.potential(e.child);
+        let budget = budget_schedule.budget;
+        let cost = budget.cost(e.cp, e.dur, phase - after.phase);
+        let start = offset + cost.max(budget.min_live_cost(phase));
         if start > self.hi[i] {
             return Some(Packed::Inactive);
         }
-        let delay = offset + cost - budget_schedule.offset[child];
+        let delay = delay(offset, cost, after.offset);
         if self.hi[i] - delay > self.hi[child] {
             return None;
         }
@@ -457,7 +468,7 @@ impl RowIndex<'_> {
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
             child: self.by_id[usize::from(self.vertices[child].row?.id)],
             added: Added {
-                gain: u16::try_from(budget_schedule.budget.demand(e.progress)).ok()?,
+                gain: u16::try_from(budget.demand(e.progress)).ok()?,
                 quality: u16::try_from(e.quality).ok()?,
             },
         }))
@@ -498,10 +509,12 @@ impl RowIndex<'_> {
         let edges = &self.graph.edges[i];
         let arcs = self.singles(node, &edges.single)?;
         let either = self.pairs(node, &edges.either)?;
-        let BudgetSchedule { offset, phase, .. } = &self.budget_schedule;
         Some(Row {
             limit,
-            group: Group::new(self.graph.nodes.by_id()[i].effects, offset[i], phase[i]),
+            group: Group::new(
+                self.graph.nodes.by_id()[i].effects,
+                self.budget_schedule.potential(node),
+            ),
             arcs: Moves {
                 single: arcs,
                 either,
@@ -521,7 +534,7 @@ impl RowIndex<'_> {
 mod tests {
     use super::*;
     use crate::tropical::tests::settings;
-    use raphael_sim::Combo;
+    use raphael_sim::{Action, Combo};
 
     #[test]
     fn active_rows_reorder_nodes_and_keep_discovery_order_at_ties() {
@@ -562,9 +575,96 @@ mod tests {
     }
 
     #[test]
+    fn a_sufficient_offset_is_one_with_a_positive_delay() {
+        for layers in -3..=4 {
+            let costs = EdgeCosts {
+                costs: vec![EdgeCost { child: 1, layers }],
+                origins: vec![0, 1, 1],
+            };
+            for parent in 0..6 {
+                for child in 0..6 {
+                    let required = costs.required_offset(&[parent, child], 0);
+                    assert!(required >= parent && delay(required, layers, child) > 0);
+                    assert_eq!(required == parent, delay(parent, layers, child) > 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn limits_and_packing_agree_on_the_first_layer_with_an_edge() {
+        // A repair makes durability cheap enough for a refund to have a negative cost.
+        let settings = CheckedSettings::new(settings(&[Action::MasterMend])).unwrap();
+        let stop = AtomicFlag::new();
+        let graph =
+            Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
+        for cp_step in policy::QUANTA {
+            let grid = Grid {
+                cp_step,
+                progress_scale: policy::WIDTHS[0],
+            };
+            let budget = Budget::new(&settings.simulator_settings, grid, Specialists::Exact);
+            for phase in [[0, 0], [0, 1], [1, 0]] {
+                for (cp, dur) in [(-20, 1), (0, 1), (0, 4), (7, 2), (18, 0), (24, 4)] {
+                    let edge = Edge {
+                        child: NodeId(1),
+                        cp,
+                        dur,
+                        ..Edge::default()
+                    };
+                    let layers = budget.cost(cp, dur, phase[0] - phase[1]);
+                    let costs = EdgeCosts {
+                        costs: vec![EdgeCost { child: 1, layers }],
+                        origins: vec![0, 1, 1],
+                    };
+                    assert_eq!(layers < 0, cp < 0);
+                    for child_offset in [0, 3] {
+                        let offset =
+                            vec![costs.required_offset(&[0, child_offset], 0), child_offset];
+                        let start = offset[0] + layers.max(budget.min_live_cost(phase[0]));
+                        for root in start - 1..start + 3 {
+                            let budget_schedule = BudgetSchedule {
+                                budget,
+                                phase: phase.to_vec(),
+                                offset: offset.clone(),
+                                root_budget: root as usize,
+                            };
+                            let hi = budget_schedule.limits(&costs);
+                            let filled = BudgetSchedule::active(&hi);
+                            let index = RowIndex {
+                                graph: &graph,
+                                vertices: budget_schedule.vertices(&filled).unwrap(),
+                                by_id: (0..filled.len() as u32).map(FillRow).collect(),
+                                budget_schedule,
+                                hi,
+                                filled,
+                            };
+                            match index.pack(NodeId(0), &edge).unwrap() {
+                                Packed::Inactive => {
+                                    assert!(root < start);
+                                    assert_eq!(index.hi, [root, -1]);
+                                }
+                                Packed::Active(arc) => {
+                                    assert_eq!(i32::from(arc.start), start);
+                                    assert_eq!(index.hi, [root, root - i32::from(arc.delay.get())]);
+                                    assert!(arc.start >= arc.delay.get() && index.hi[1] >= 0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_group_ignores_only_effects_on_quality() {
         let effects = Effects::new();
-        let same = |other| Group::new(effects, 0, 0) == Group::new(other, 0, 0);
+        let potential = Potential {
+            phase: 0,
+            offset: 0,
+        };
+        let same = |other| Group::new(effects, potential) == Group::new(other, potential);
         assert!(same(effects.with_inner_quiet(5)));
         assert!(same(effects.with_innovation(3)));
         assert!(same(effects.with_great_strides(2)));

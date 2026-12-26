@@ -61,6 +61,14 @@ impl Grid {
     }
 }
 
+/// A state with a budget of `C` units is in layer `floor((C + phase) / m) + offset` of its node,
+/// where `m` is the number of units per layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Potential {
+    pub(super) phase: i32,
+    pub(super) offset: i32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Budget {
     // Units are five durability points. Extra credit offsets repair overpricing.
@@ -149,6 +157,11 @@ impl Budget {
     pub(super) fn cost(self, cp: i32, d: i32, shift: i32) -> i32 {
         (cp * self.den + d * self.num + shift).div_euclid(self.grid.cp_step * self.den)
     }
+    /// The least layer of a state with positive durability, before the offset. The durability is at
+    /// least one unit, and `account` adds one for a final step that overdraws.
+    pub(super) fn min_live_cost(self, phase: i32) -> i32 {
+        self.cost(0, 2, phase)
+    }
     pub(super) fn phase(self, effects: Effects) -> i32 {
         policy::phase(self.num, effects.inner_quiet()).rem_euclid(self.grid.cp_step * self.den)
     }
@@ -158,8 +171,8 @@ impl Budget {
         (p.at_least(0) * 1000 + (column - 1)).quotient(column)
     }
 
-    /// The part of `state` that depends on the effects.
-    pub(super) fn account(self, effects: Effects, phase: i32) -> Account {
+    /// The part of `state` that does not depend on CP or durability.
+    pub(super) fn account(self, effects: Effects, potential: Potential) -> Account {
         let units = i32::from(effects.manipulation())
             + if effects.trained_perfection_available() || effects.trained_perfection_active() {
                 5
@@ -173,7 +186,10 @@ impl Budget {
             // the simulator can reach.
             heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE)
                 * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
-            scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
+            scaled: self.specialists.credit(effects) * self.den
+                + units * self.num
+                + potential.phase,
+            offset: potential.offset,
         }
     }
 
@@ -183,12 +199,12 @@ impl Budget {
         let extra = ((cp + account.heart_cp) * extra).quotient(refund);
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
-        scaled.quotient(self.grid.cp_step * self.den)
+        scaled.quotient(self.grid.cp_step * self.den) + account.offset
     }
 
     #[inline(always)]
-    pub(super) fn state(self, s: SimulationState, phase: i32) -> i32 {
-        let account = self.account(s.effects, phase);
+    pub(super) fn state(self, s: SimulationState, potential: Potential) -> i32 {
+        let account = self.account(s.effects, potential);
         self.layer(i32::from(s.cp), i32::from(s.durability), account)
     }
 }
@@ -197,6 +213,7 @@ impl Budget {
 pub(super) struct Account {
     heart_cp: i32,
     scaled: i32,
+    offset: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +411,7 @@ mod tests {
                                 ..SimulationState::new(&sim)
                             };
                             let phase = budget.phase(effects);
+                            let offset = rng.random_range(0..100);
                             let perfection = 4 * i32::from(effects.trained_perfection_available());
                             let units = i32::from(state.durability.div_ceil(5) + 1)
                                 + i32::from(effects.manipulation())
@@ -407,7 +425,19 @@ mod tests {
                                 units,
                                 all * budget.credit.extra / budget.credit.refund + phase,
                             );
-                            assert_eq!(budget.state(state, phase), expected, "{state:?}");
+                            let potential = Potential { phase, offset };
+                            let layer = budget.state(state, potential);
+                            assert_eq!(layer, expected + offset, "{state:?}");
+                            let least = SimulationState {
+                                cp: 0,
+                                durability: 1,
+                                effects: Effects::new().with_inner_quiet(effects.inner_quiet()),
+                                ..state
+                            };
+                            assert_eq!(
+                                budget.state(least, potential),
+                                budget.min_live_cost(phase) + offset
+                            );
                         }
                         let column = u32::from(sim.base_progress) * progress_scale as u32;
                         for progress in 0..=u16::MAX {

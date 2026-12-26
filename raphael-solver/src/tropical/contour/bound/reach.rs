@@ -266,7 +266,7 @@ pub(super) fn strips(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        model::{Grid, Specialists},
+        model::{Grid, Potential, Specialists},
         plan::Plan,
         row::{Added, Code},
         schedule::{Arc, FillRow, Graph, Group, Row},
@@ -279,7 +279,7 @@ mod tests {
     use raphael_sim::{Action, Effects};
 
     fn group(offset: i32) -> Group {
-        Group::new(Effects::new(), offset, 0)
+        Group::new(Effects::new(), Potential { phase: 0, offset })
     }
 
     fn row(limit: u32, single: Vec<Arc>) -> Row {

@@ -127,19 +127,20 @@ impl Table {
             let p = k % row.width() + row.lo();
             let i = nodes[j];
             let v = schedule.vertices[i];
-            let y = t as i32 - v.offset;
+            let y = t as i32 - v.potential.offset;
             let mut best = Code::CANNOT_FINISH;
-            if y >= schedule.budget.cost(0, 2, v.phase) {
+            if y >= schedule.budget.cost(0, 2, v.potential.phase) {
                 let value = |e: &Edge| {
                     let NodeId(child) = e.child;
-                    let cost =
-                        schedule
-                            .budget
-                            .cost(e.cp, e.dur, v.phase - schedule.vertices[child].phase);
+                    let cost = schedule.budget.cost(
+                        e.cp,
+                        e.dur,
+                        v.potential.phase - schedule.vertices[child].potential.phase,
+                    );
                     if y < cost {
                         return Code::CANNOT_FINISH;
                     }
-                    let next = (y - cost + schedule.vertices[child].offset) as usize;
+                    let next = (y - cost + schedule.vertices[child].potential.offset) as usize;
                     let r = schedule.budget.demand(e.progress) as usize;
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
