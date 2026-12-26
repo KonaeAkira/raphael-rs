@@ -462,9 +462,94 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
         };
         assert!(!is_due(enough - 1));
         assert_eq!(is_due(enough), !allowed);
-        query.quality_bound(&mut stats).unwrap();
-        assert!(!is_due(enough));
     }
+}
+
+#[test]
+fn lengths_compare_only_with_the_same_bounds() {
+    let none = OptionalBounds {
+        quality: false,
+        durability: false,
+        slow_steps: false,
+    };
+    let durability = OptionalBounds {
+        durability: true,
+        ..none
+    };
+    let slow_steps = OptionalBounds {
+        slow_steps: true,
+        ..none
+    };
+    let attempts = |lengths: &[(usize, OptionalBounds)]| {
+        let attempt = |&(expanded, bounds)| Attempt { expanded, bounds };
+        lengths.iter().map(attempt).collect::<Vec<_>>()
+    };
+    assert!(!stalled(
+        &attempts(&[(10, none), (30, none), (90, none)]),
+        none
+    ));
+    assert!(stalled(
+        &attempts(&[(10, none), (30, none), (50, none)]),
+        none
+    ));
+    assert!(stalled(&attempts(&[(30, none), (30, none)]), none));
+    assert!(!stalled(&attempts(&[(30, none), (30, none)]), durability));
+    let other = attempts(&[(30, slow_steps), (30, durability)]);
+    assert!(!stalled(&other, durability) && !stalled(&other, slow_steps));
+    let between = attempts(&[(10, none), (30, durability), (50, none)]);
+    assert!(!stalled(&between, none));
+    let oldest = attempts(&[(10, durability), (30, none), (50, none)]);
+    assert!(!stalled(&oldest, none));
+}
+
+#[test]
+fn a_quality_bound_without_a_table_is_not_in_use() {
+    // One Basic Synthesis and one Basic Touch finish this craft.
+    let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+    s.simulator_settings.max_progress = 100;
+    s.simulator_settings.max_quality = 100;
+    let stop = AtomicFlag::new();
+    let mut stats = Statistics::default();
+    for table in [true, false] {
+        let mut query = Query::new(s, &stop, &|_| {}).unwrap();
+        if !table {
+            query = query.without_table();
+        }
+        query.quality_bound(&mut stats).unwrap();
+        let settings = HorizonSettings::new(query.settings());
+        let bound = Bound::build(settings, Axis::Quality, &stop, &mut stats);
+        let solver = HorizonSolver {
+            query: &query,
+            settings,
+            bound: bound.unwrap().unwrap(),
+            durability: OnceCell::new(),
+        };
+        assert_eq!(solver.optional_bounds().quality, table);
+    }
+}
+
+#[test]
+fn a_solution_makes_the_quality_bound_unnecessary() {
+    // More than 8 labels wait when the search finds the first solution.
+    let mut s = settings(&[
+        Action::BasicSynthesis,
+        Action::CarefulSynthesis,
+        Action::PrudentSynthesis,
+        Action::BasicTouch,
+        Action::PrudentTouch,
+        Action::PreparatoryTouch,
+        Action::Reflect,
+        Action::HeartAndSoul,
+        Action::IntensiveSynthesis,
+    ]);
+    s.simulator_settings.base_progress = 100;
+    s.simulator_settings.max_progress = 240;
+    s.simulator_settings.max_quality = 100;
+    let stop = AtomicFlag::new();
+    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let result = HorizonSolver::solve(&query, &mut Statistics::default());
+    assert!(matches!(result, Ok(HorizonResult::Solved(_))));
+    assert!(query.cached_quality_bound().is_none());
 }
 
 #[test]

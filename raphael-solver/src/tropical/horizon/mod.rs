@@ -249,10 +249,7 @@ fn quality_bound_is_due(
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
     let small = if cfg!(test) { 0 } else { bound.layer_size() };
-    if stats.expanded_labels <= small
-        || query.settings().allow_non_max_quality_solutions
-        || query.cached_quality_bound().is_some()
-    {
+    if stats.expanded_labels <= small || query.settings().allow_non_max_quality_solutions {
         return Ok(false);
     }
     let updates = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
@@ -261,24 +258,34 @@ fn quality_bound_is_due(
     Ok(work.is_none_or(|work| updates >= work))
 }
 
+/// The bounds that remove labels and were not built at the start of the search.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct OptionalBounds {
+    quality: bool,
+    durability: bool,
+    slow_steps: bool,
+}
+
 /// A length that has no solution.
 #[derive(Clone, Copy)]
 struct Attempt {
     /// The number of labels that the search expanded. It is not zero, because the search
     /// expands the initial state.
     expanded: usize,
-    /// The number of optional bounds at the start.
-    bounds: usize,
+    /// The optional bounds at the start of this length.
+    bounds: OptionalBounds,
 }
 
 /// The work grows faster with each length until one succeeds. If the growth slows, full
 /// quality is probably out of reach. A bound built during these lengths removes labels,
 /// so the counts do not compare.
-fn stalled(attempts: &[Attempt], bounds: usize) -> bool {
+fn stalled(attempts: &[Attempt], bounds: OptionalBounds) -> bool {
+    let same = |last| attempts.iter().rev().take(last).all(|x| x.bounds == bounds);
     let shrinks = matches!(attempts, [.., older, recent]
-        if recent.expanded <= older.expanded && older.bounds == bounds);
+        if recent.expanded <= older.expanded && same(2));
     let slows = matches!(attempts, [.., oldest, older, recent]
-        if recent.expanded + oldest.expanded <= 2 * older.expanded && oldest.bounds == bounds);
+        if recent.expanded + oldest.expanded <= 2 * older.expanded
+            && same(3));
     shrinks || slows
 }
 
@@ -376,11 +383,13 @@ impl<'a> HorizonSolver<'a> {
         Ok(table.as_ref())
     }
 
-    // The number of bounds in use that were not built at the start.
-    fn optional_bounds(&self) -> usize {
-        usize::from(self.query.cached_quality_bound().is_some())
-            + usize::from(self.durability.get().is_some_and(Option::is_some))
-            + usize::from(self.bound.prices_slow_steps())
+    fn optional_bounds(&self) -> OptionalBounds {
+        let quality_bound = self.query.cached_quality_bound();
+        OptionalBounds {
+            quality: quality_bound.is_some_and(PooledQualityBound::has_table),
+            durability: self.durability.get().is_some_and(Option::is_some),
+            slow_steps: self.bound.prices_slow_steps(),
+        }
     }
 
     fn search(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
@@ -405,16 +414,21 @@ impl<'a> HorizonSolver<'a> {
         let mut price_slow = cfg!(test);
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
-            let has_quality_bound = query.cached_quality_bound().is_some();
-            if stalled && has_quality_bound {
+            let built_quality_bound = query.cached_quality_bound().is_some();
+            if stalled && built_quality_bound {
                 return Ok(HorizonResult::Handoff);
             }
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
-            let untested = !has_quality_bound && settings.allow_non_max_quality_solutions;
+            let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
             let probe = untested && (stalled || horizon - first >= MISSES || large);
-            if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
-                return Ok(HorizonResult::Handoff);
+            if probe {
+                let quality_bound = query.quality_bound(stats)?;
+                // A bound without a table removes no labels, so the search would stay stalled.
+                let useless = stalled && !quality_bound.has_table();
+                if useless || !quality_bound.root_may_reach_cap() {
+                    return Ok(HorizonResult::Handoff);
+                }
             }
             let before = stats.expanded_labels;
             // Policy only. Tables with a price for slow steps pay off only in a large search.
@@ -500,14 +514,22 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    let due = best.is_none() && quality_bound_is_due(query, bound, stats)?;
-                    if due || pending.exceeds_limit() {
+                    // A solution proves that the cap can be reached. The bound could still remove
+                    // labels, but do not build it only for that.
+                    if best.is_none()
+                        && checks.quality_bound.is_none()
+                        && (pending.exceeds_limit() || quality_bound_is_due(query, bound, stats)?)
+                    {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);
                         }
-                        if checks.quality_bound.is_none() {
-                            pending.retain(|v| quality_bound.may_reach_cap(v.state));
+                        pending.retain(|v| quality_bound.may_reach_cap(v.state));
+                    }
+                    if pending.exceeds_limit() {
+                        // Remove the labels that were added before `best` was found and are slower.
+                        if let Some(best) = best {
+                            pending.retain(|v| v.least_slow <= best.least_slow);
                         }
                         // A later batch cannot revive a dominated label.
                         pending.prune(())?;

@@ -97,7 +97,7 @@ impl PooledQualityBound {
         self.table.as_ref().expect("test requires a pooled table")
     }
 
-    pub(super) fn has_table(&self) -> bool {
+    pub(in crate::tropical) fn has_table(&self) -> bool {
         self.table.is_some()
     }
 
