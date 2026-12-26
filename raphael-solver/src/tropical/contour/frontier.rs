@@ -156,7 +156,9 @@ impl Frontier {
             }
             None => (0, u16::MAX),
         };
-        let lowest = self.lower.as_ref().map_or(floor, LowerBands::floor);
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let lowest = self.lower.as_ref().map_or(floor, |lower| lower.floor());
         Cut::new(Limits {
             incumbent: current,
             best_steps,

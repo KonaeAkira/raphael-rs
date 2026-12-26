@@ -1,7 +1,7 @@
 //! One pass over increasing primitive lengths. The current labels are
 //! removed before expansion. Every child is strictly deeper.
 use super::{
-    ContourSolver, Label, LabelsByDepth, Statistics, Trace,
+    ContourSolver, LabelsByDepth, Statistics, Trace,
     expand::{Expansion, SearchMode},
     frontier::{Frontier, LayerExpansion},
     layers, policy,
@@ -62,7 +62,9 @@ impl SearchState {
                 return Ok(Break(()));
             }
         }
-        let sources = self.trace.record(&sources, Label::entry)?;
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let sources = self.trace.record(&sources, |label| label.entry())?;
         let layer = LayerExpansion {
             expansion: Expansion {
                 settings,

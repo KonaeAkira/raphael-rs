@@ -167,8 +167,10 @@ impl Skyline for Label {
     }
 }
 
+// The closure makes formal verification easier than a method path does.
+#[expect(clippy::redundant_closure_for_method_calls)]
 fn order_labels(v: &mut [Label]) {
-    v.par_sort_unstable_by_key(Label::key);
+    v.par_sort_unstable_by_key(|label| label.key());
 }
 
 fn prune(v: &mut Vec<Label>, ceiling: Ceiling) {
