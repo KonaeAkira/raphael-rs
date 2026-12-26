@@ -51,6 +51,12 @@ impl Ceiling {
     }
 }
 
+/// This only writes to the log. Formal verification treats it as a function without a body, so
+/// keep the logging out of `PooledQualityBound::build`.
+fn warn_unavailable(refusals: &Refusals) {
+    log::warn!("Searching without a pooled bound: {refusals:?}");
+}
+
 impl PooledQualityBound {
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
@@ -61,16 +67,16 @@ impl PooledQualityBound {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
         let (table, refusals) = planned.build(stop, stats)?;
-        if table.is_none() {
-            log::warn!("Searching without a pooled bound: {refusals:?}");
-        }
         let target = sim.max_quality;
         let ceiling = match &table {
             Some(bound) => {
                 let root = bound.upper(SimulationState::new(&sim));
                 Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
-            None => Ceiling::without_table(target),
+            None => {
+                warn_unavailable(&refusals);
+                Ceiling::without_table(target)
+            }
         };
         Ok(Self {
             ceiling,
