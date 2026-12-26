@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::{
-    model::{Edge, Grid},
+    model::{Edge, Grid, Potential},
     schedule::{Graph, Nodes},
 };
 use super::{
@@ -113,10 +113,12 @@ impl Table {
         let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX).unwrap();
         assert!(g.nodes.by_id() == nodes.by_id());
         // The node of each row.
-        let mut nodes = vec![0; schedule.vertices.len()];
-        for (i, vertex) in schedule.vertices.iter().enumerate() {
-            if let Some(row) = vertex.row {
-                nodes[row.index()] = i;
+        let mut nodes = vec![0; schedule.places.len()];
+        for (i, place) in schedule.places.iter().enumerate() {
+            if let Some(place) = place {
+                let phase = schedule.budget.phase(g.nodes.by_id()[i].effects);
+                assert_eq!(place.potential.phase, phase);
+                nodes[place.row.index()] = i;
             }
         }
         for slot in (0..values.len()).step_by(stride) {
@@ -126,21 +128,19 @@ impl Table {
             let j = k / row.width();
             let p = k % row.width() + row.lo();
             let i = nodes[j];
-            let v = schedule.vertices[i];
-            let y = t as i32 - v.potential.offset;
+            let Potential { phase, offset } = schedule.places[i].unwrap().potential;
+            let y = t as i32 - offset;
             let mut best = Code::CANNOT_FINISH;
-            if y >= schedule.budget.cost(0, 2, v.potential.phase) {
+            if y >= schedule.budget.cost(0, 2, phase) {
                 let value = |e: &Edge| {
                     let NodeId(child) = e.child;
-                    let cost = schedule.budget.cost(
-                        e.cp,
-                        e.dur,
-                        v.potential.phase - schedule.vertices[child].potential.phase,
-                    );
+                    let child_phase = schedule.budget.phase(g.nodes.by_id()[child].effects);
+                    let cost = schedule.budget.cost(e.cp, e.dur, phase - child_phase);
                     if y < cost {
                         return Code::CANNOT_FINISH;
                     }
-                    let next = (y - cost + schedule.vertices[child].potential.offset) as usize;
+                    let place = schedule.places[child].unwrap();
+                    let next = (y - cost + place.potential.offset) as usize;
                     let r = schedule.budget.demand(e.progress) as usize;
                     let row = schedule.strips[next];
                     let idx = p.saturating_sub(r);
@@ -150,10 +150,7 @@ impl Table {
                     if idx - row.lo() >= row.width() {
                         return Code::CANNOT_FINISH;
                     }
-                    let pos = origins[next]
-                        + schedule.vertices[child].row.unwrap().index() * row.width()
-                        + idx
-                        - row.lo();
+                    let pos = origins[next] + place.row.index() * row.width() + idx - row.lo();
                     assert!(next < t && pos < origins[next + 1]);
                     let mut child = values[pos];
                     if p <= r && e.progress > 0 {

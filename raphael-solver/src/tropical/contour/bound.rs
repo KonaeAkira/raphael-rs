@@ -21,12 +21,12 @@ use crate::tropical::state_block::{StateBlock, StatesAfter};
 use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
+use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
-use model::{Account, Potential};
 use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
-use schedule::{ActiveRow, Nodes, Vertex};
+use schedule::{ActiveRow, Nodes, Place};
 use table::{Lookup, Table};
 use wide::i32x8;
 
@@ -147,12 +147,6 @@ pub(super) struct Bound {
     table: Table,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Place {
-    row: ActiveRow,
-    potential: Potential,
-}
-
 /// What the table needs besides the states after an action.
 pub(in crate::tropical) struct Frozen<'a> {
     bound: &'a Bound,
@@ -164,7 +158,7 @@ pub(in crate::tropical) struct Frozen<'a> {
 
 impl Bound {
     fn new(nodes: Nodes, table: Table, stats: &mut Statistics) -> Self {
-        debug_assert_eq!(nodes.by_id().len(), table.schedule().vertices.len());
+        debug_assert_eq!(nodes.by_id().len(), table.schedule().places.len());
         debug_assert_eq!(nodes.relaxation, table.schedule().budget.specialists);
         table.count(stats);
         #[cfg(test)]
@@ -239,11 +233,7 @@ impl Bound {
 
     fn locate(&self, node: Node) -> Option<Place> {
         let NodeId(i) = self.nodes.find(node)?;
-        let Vertex { row, potential } = self.table.schedule().vertices[i];
-        Some(Place {
-            row: row?,
-            potential,
-        })
+        self.table.schedule().places[i]
     }
 
     #[inline]

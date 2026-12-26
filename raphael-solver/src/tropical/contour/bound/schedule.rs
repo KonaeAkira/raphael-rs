@@ -182,12 +182,9 @@ impl Graph {
     fn reindex(&self, grid: Grid) -> Option<RowIndex<'_>> {
         let (budget_schedule, hi) = self.budget_schedule(grid)?;
         let active = BudgetSchedule::active(&hi);
-        let vertices = budget_schedule.vertices(&active)?;
+        let places = budget_schedule.places(&active)?;
         // All delays are positive, so the root is the unique maximal row.
-        debug_assert!(matches!(
-            vertices[0].row,
-            Some(ActiveRow { id: RowId(0), .. })
-        ));
+        debug_assert_eq!(places[0].map(|place| place.row.id), Some(RowId(0)));
         // Consecutive rows with similar effects read children that are close in memory. Rows that
         // differ only in Inner Quiet are consecutive, because it is in the lowest bits of
         // `Effects`.
@@ -198,7 +195,7 @@ impl Graph {
         });
         let mut by_id = vec![FillRow(0); filled.len()];
         for (row, &(NodeId(i), _)) in (0..).zip(&filled) {
-            by_id[usize::from(vertices[i].row?.id)] = FillRow(row);
+            by_id[usize::from(places[i]?.row.id)] = FillRow(row);
         }
         Some(RowIndex {
             graph: self,
@@ -206,20 +203,20 @@ impl Graph {
             hi,
             filled,
             by_id,
-            vertices,
+            places,
         })
     }
 
-    pub(super) fn pack_rows(&self, grid: Grid) -> Option<(Budget, Vec<Vertex>, Rows)> {
+    pub(super) fn pack_rows(&self, grid: Grid) -> Option<(Budget, Vec<Option<Place>>, Rows)> {
         let index = self.reindex(grid)?;
         let filled = index.rows()?;
         let RowIndex {
             budget_schedule: BudgetSchedule { budget, .. },
-            vertices,
+            places,
             by_id,
             ..
         } = index;
-        Some((budget, vertices, Rows { filled, by_id }))
+        Some((budget, places, Rows { filled, by_id }))
     }
 
     #[cfg(test)]
@@ -333,16 +330,17 @@ impl ActiveRow {
 
 // Only active effects have a row. Keep its address and the corresponding
 // budget transformation in a single lookup.
-#[derive(Clone, Copy)]
-pub(super) struct Vertex {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Place {
     pub(super) potential: Potential,
-    pub(super) row: Option<ActiveRow>,
+    pub(super) row: ActiveRow,
 }
 
 pub(super) struct Schedule {
     pub(super) scale: Scale,
     pub(super) budget: Budget,
-    pub(super) vertices: Vec<Vertex>,
+    /// Indexed by `NodeId`.
+    pub(super) places: Vec<Option<Place>>,
     pub(super) strips: Vec<Strip>,
 }
 
@@ -380,21 +378,18 @@ impl BudgetSchedule {
         active
     }
 
-    fn vertices(&self, active: &[(NodeId, u32)]) -> Option<Vec<Vertex>> {
-        let mut vertices = Vec::with_capacity(self.phase.len());
-        for i in 0..self.phase.len() {
-            vertices.push(Vertex {
-                potential: self.potential(NodeId(i)),
-                row: None,
-            });
-        }
+    fn places(&self, active: &[(NodeId, u32)]) -> Option<Vec<Option<Place>>> {
+        let mut places = vec![None; self.phase.len()];
         for (j, &(node, limit)) in active.iter().enumerate() {
-            vertices[node.0].row = Some(ActiveRow {
-                id: RowId(u32::try_from(j).ok()?),
-                limit,
+            places[node.0] = Some(Place {
+                potential: self.potential(node),
+                row: ActiveRow {
+                    id: RowId(u32::try_from(j).ok()?),
+                    limit,
+                },
             });
         }
-        Some(vertices)
+        Some(places)
     }
 
     fn limits(&self, costs: &EdgeCosts) -> Vec<i32> {
@@ -437,7 +432,7 @@ struct RowIndex<'a> {
     filled: Vec<(NodeId, u32)>,
     /// Indexed by `RowId`.
     by_id: Vec<FillRow>,
-    vertices: Vec<Vertex>,
+    places: Vec<Option<Place>>,
 }
 
 enum Packed {
@@ -466,7 +461,7 @@ impl RowIndex<'_> {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
-            child: self.by_id[usize::from(self.vertices[child].row?.id)],
+            child: self.by_id[usize::from(self.places[child]?.row.id)],
             added: Added {
                 gain: u16::try_from(budget.demand(e.progress)).ok()?,
                 quality: u16::try_from(e.quality).ok()?,
@@ -565,13 +560,13 @@ mod tests {
             offset: vec![0; nodes.len()],
             root_budget: 0,
         };
-        let id = |vertices: &[Vertex], i: usize| vertices[i].row.map(|row| row.id);
-        let vertices = schedule.vertices(&nodes[..=last]).unwrap();
-        assert_eq!(id(&vertices, last), Some(RowId(u32::from(u16::MAX))));
-        assert_eq!(id(&vertices, last + 1), None);
-        let vertices = schedule.vertices(&nodes).unwrap();
-        assert_eq!(id(&vertices, 0), Some(RowId(0)));
-        assert_eq!(id(&vertices, last + 1).map(usize::from), Some(last + 1));
+        let id = |places: &[Option<Place>], i: usize| places[i].map(|place| place.row.id);
+        let places = schedule.places(&nodes[..=last]).unwrap();
+        assert_eq!(id(&places, last), Some(RowId(u32::from(u16::MAX))));
+        assert_eq!(id(&places, last + 1), None);
+        let places = schedule.places(&nodes).unwrap();
+        assert_eq!(id(&places, 0), Some(RowId(0)));
+        assert_eq!(id(&places, last + 1).map(usize::from), Some(last + 1));
     }
 
     #[test]
@@ -633,7 +628,7 @@ mod tests {
                             let filled = BudgetSchedule::active(&hi);
                             let index = RowIndex {
                                 graph: &graph,
-                                vertices: budget_schedule.vertices(&filled).unwrap(),
+                                places: budget_schedule.places(&filled).unwrap(),
                                 by_id: (0..filled.len() as u32).map(FillRow).collect(),
                                 budget_schedule,
                                 hi,

@@ -231,3 +231,79 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
         }
     }
 }
+
+#[test]
+fn scalar_and_frozen_lookups_agree_on_both_sides_of_the_limit() {
+    use Action::*;
+    let mut settings = settings(&[BasicSynthesis, BasicTouch, Innovation, WasteNot, MasterMend]);
+    // No macro reaches this quality, so a lookup returns it only if it reads no cell.
+    let target = 10_000;
+    settings.simulator_settings.max_quality = target;
+    let sim = settings.simulator_settings;
+    let stop = AtomicFlag::new();
+    let progress: [u16; StateBlock::LEN] = std::array::from_fn(|i| 45 * i as u16);
+    let quality: [u16; StateBlock::LEN] = std::array::from_fn(|i| 7 * i as u16);
+    for cp_step in policy::QUANTA {
+        let grid = Grid {
+            cp_step,
+            progress_scale: policy::WIDTHS[0],
+        };
+        let graph = Graph::compile(
+            CheckedSettings::new(settings).unwrap(),
+            &stop,
+            Specialists::Exact,
+            policy::GRAPH_LIMIT,
+        )
+        .unwrap();
+        let table = Table::try_grid(&graph, grid, 1, &stop).unwrap();
+        let bound = Bound::new(graph.nodes, table, &mut Statistics::default());
+        let schedule = bound.table.schedule();
+        // `Table::check` can notice a wrong phase only in a table with a phase that is not 0.
+        let has_phase = |place: &Place| place.potential.phase != 0;
+        assert_eq!(
+            schedule.places.iter().flatten().any(has_phase),
+            cp_step == 2
+        );
+        let (mut without_row, mut within, mut above) = (0, 0, 0);
+        for &node in bound.nodes.by_id() {
+            let state = |cp, i: usize| SimulationState {
+                effects: node.effects,
+                cp,
+                progress: progress[i],
+                quality: quality[i],
+                ..SimulationState::new(&sim)
+            };
+            let Some(place) = bound.locate(node) else {
+                assert!(bound.freeze(node.effects).is_none());
+                assert_eq!(bound.upper(state(sim.max_cp, 0)), Some(target.into()));
+                without_row += 1;
+                continue;
+            };
+            let frozen = bound.freeze(node.effects).unwrap();
+            for cp in 0..=sim.max_cp {
+                let upper = frozen.upper(StatesAfter {
+                    cp: i32x8::splat(cp.into()),
+                    durability: i32x8::splat(sim.max_durability.into()),
+                    progress: i32x8::new(progress.map(i32::from)),
+                    quality: i32x8::new(quality.map(i32::from)),
+                });
+                let expected: [i32; StateBlock::LEN] =
+                    std::array::from_fn(|i| bound.upper(state(cp, i)).map_or(-1, |v| v as i32));
+                assert_eq!(upper.to_array(), expected, "{node:?} {cp}");
+                let layer = schedule.budget.state(state(cp, 0), place.potential) as usize;
+                if layer > place.row.limit() {
+                    assert_eq!(expected, [i32::from(target); StateBlock::LEN]);
+                    above += 1;
+                } else {
+                    // The other states may need less progress than the first column of the layer.
+                    assert!(expected[0] < i32::from(target), "{node:?} {cp}");
+                    within += 1;
+                }
+            }
+        }
+        assert!(
+            without_row > 0 && within > 0 && above > 0,
+            "{without_row} {within} {above}"
+        );
+    }
+}

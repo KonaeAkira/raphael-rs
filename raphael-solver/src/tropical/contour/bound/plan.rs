@@ -32,7 +32,7 @@ impl Plan {
         stop: &AtomicFlag,
     ) -> Result<Self, TableError> {
         let sim = &graph.nodes.settings.simulator_settings;
-        let (budget, vertices, rows) = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
+        let (budget, places, rows) = graph.pack_rows(grid).ok_or(Refusal::Unrepresentable)?;
         let target = budget.demand(i32::from(sim.max_progress)) as usize;
         let strips = reach::strips(&rows, target, stop)?;
         let schedule = Schedule {
@@ -40,7 +40,7 @@ impl Plan {
                 target: sim.max_quality,
             },
             budget,
-            vertices,
+            places,
             strips,
         };
         Self::new(schedule, rows).ok_or(TableError::Refused(Refusal::TableTooLarge))
