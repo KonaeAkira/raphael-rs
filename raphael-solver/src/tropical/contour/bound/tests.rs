@@ -1,6 +1,5 @@
 use super::*;
 use crate::tropical::tests::settings;
-use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::cell::RefCell;
 
 #[test]
@@ -23,8 +22,9 @@ fn read_cell_distinguishes_missing_lanes_from_zero() {
         None
     );
     let one = Strip::unaligned(3, 1);
+    let scale = Scale { target: 13 };
     assert_eq!(
-        read_cell(&[Code(65522)], 0, one, cell(3), Scale { target: 13 }),
+        read_cell(&[scale.finish()], 0, one, cell(3), scale),
         Some(0)
     );
 }
@@ -50,7 +50,10 @@ fn read_cell_reports_a_craft_that_cannot_finish_and_keeps_raw_quality() {
 
 #[test]
 fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
-    let values = [0, 0, 0, 65534, 65535].map(Code);
+    let scale = Scale { target: 5 };
+    let skipped = Code::CANNOT_FINISH;
+    let below = scale.finish().before(4);
+    let values = [skipped, skipped, skipped, below, Code::TARGET];
     let lo = usize::MAX - 1;
     let strip = Strip::unaligned(lo, 2);
     let cell = |demand| Lookup {
@@ -61,46 +64,11 @@ fn read_cell_subtracts_the_strip_origin_before_adding_the_row_offset() {
         demand,
         earned: 4,
     };
+    assert_eq!(read_cell(&values, 1, strip, cell(lo), scale), Some(8));
     assert_eq!(
-        read_cell(&values, 1, strip, cell(lo), Scale { target: 5 }),
-        Some(8)
-    );
-    assert_eq!(
-        read_cell(&values, 1, strip, cell(usize::MAX), Scale { target: 5 }),
+        read_cell(&values, 1, strip, cell(usize::MAX), scale),
         Some(9)
     );
-}
-
-#[test]
-fn shifted_budget_covers_refunds_and_zero_balance() {
-    for step in [1, 2] {
-        let b = Budget {
-            num: 17,
-            den: 2,
-            grid: Grid {
-                cp_step: step,
-                progress_scale: 300,
-            },
-            base: 100,
-            extra: 0,
-            refund: 1,
-            specialists: Specialists::Exact,
-        };
-        let m = step * b.den;
-        for i in 0..m {
-            for j in 0..m {
-                for cp in [-20, 0, 7, 18, 25] {
-                    for d in 0..=4 {
-                        let raw = cp * b.den + d * b.num;
-                        for c in raw.max(0)..=raw.max(0) + m {
-                            let next = (c + i) / m - b.cost(cp, d, i - j);
-                            assert!(next >= (c - raw + j) / m);
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[test]
@@ -139,99 +107,6 @@ fn packing_keeps_rows_on_both_sides_of_the_u16_boundary_distinct() {
     let vertices = schedule.vertices(&nodes).unwrap();
     assert_eq!(id(&vertices, 0), Some(RowId(0)));
     assert_eq!(id(&vertices, last + 1).map(usize::from), Some(last + 1));
-}
-
-#[test]
-fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
-    // Include states that cannot finish and sums that saturate.
-    let row = [
-        5, 12, 65500, 65535, 6, 8, 7, 99, 8, 65534, 9, 6, 5, 70, 7, 6,
-    ];
-    for finishable in [0, 3, 8, 12, 16] {
-        let mut src = row;
-        src[finishable..].fill(0);
-        // At the first target, the lowest code is 5, which is also the smallest one in `row`.
-        for target in [u16::MAX - 5, u16::MAX] {
-            check_packed_updates(src, target);
-        }
-    }
-}
-
-fn check_packed_updates(src: [u16; 16], target: u16) {
-    let finish = Scale { target }.finish();
-    let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
-    // Each earlier case: `low`, the source strip, what the arc adds and the expected cells.
-    let mut others: Vec<(usize, Strip, Added, [u16; 24])> = Vec::new();
-    for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
-        for gain in [0, 1, 3, 8, 11, 24] {
-            for quality in [0, 1, 100] {
-                let added = Added { gain, quality };
-                let mut dst = start.map(Code);
-                let mut expected = start;
-                for (i, cell) in expected.iter_mut().enumerate() {
-                    let demand = low + i;
-                    let remaining = demand.saturating_sub(usize::from(gain));
-                    if remaining < from {
-                        *cell = u16::MAX;
-                    } else if let Some(&suffix) = src.get(remaining - from) {
-                        let terminal = gain > 0 && remaining == 0;
-                        let value = suffix.max(if terminal { finish.0 } else { 0 });
-                        if value != 0 {
-                            *cell = (*cell).max(value.saturating_add(quality));
-                        }
-                    }
-                }
-                let to = Strip::covering(low, low + dst.len() - 1);
-                let source = Strip::covering(from, from + src.len() - 1);
-                let row = SourceRow {
-                    strip: source,
-                    cells: &src.map(Code),
-                };
-                others.push((low, source, added, expected));
-                for (_, strip, other, cells) in others.iter().filter(|other| other.0 == low) {
-                    let mut raised = start.map(Code);
-                    let a = OutcomeRow::new(to, row, added, finish);
-                    let b = OutcomeRow::new(
-                        to,
-                        SourceRow {
-                            strip: *strip,
-                            ..row
-                        },
-                        *other,
-                        finish,
-                    );
-                    raise_to_smaller(raised.as_chunks_mut().0, &a, &b);
-                    let smaller = std::array::from_fn(|i| Code(expected[i].min(cells[i])));
-                    assert_eq!(
-                        raised, smaller,
-                        "low={low}, from={from}, {gain} {}",
-                        other.gain
-                    );
-                }
-                relax_strip(&mut dst, to, row, added, finish);
-                assert_eq!(
-                    dst,
-                    expected.map(Code),
-                    "low={low}, from={from}, gain={gain}, quality={quality}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn a_scale_covers_every_quality_up_to_its_target() {
-    for target in [0, 1, 1000, u16::MAX - 1, u16::MAX] {
-        let scale = Scale { target };
-        // Only the largest target has no room for `CANNOT_FINISH`.
-        let excess = u32::from(target == u16::MAX);
-        assert_eq!(scale.quality(Code::CANNOT_FINISH), None);
-        assert_eq!(scale.quality(Code::TARGET), Some(u32::from(target)));
-        for quality in 0..=target {
-            let bound = scale.quality(scale.finish().before(quality)).unwrap();
-            assert_eq!(bound, (u32::from(quality) + excess).min(u32::from(target)));
-        }
-    }
 }
 
 fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: bool) {
@@ -674,73 +549,6 @@ fn the_cells_of_recent_layers_do_not_wrap() {
     };
     assert_eq!(cells(W), 3 * W);
     assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
-}
-
-#[test]
-fn budget_and_demand_match_integer_division() {
-    let mut rng = StdRng::seed_from_u64(0);
-    let mut sim = settings(&[]).simulator_settings;
-    for actions in [
-        ActionMask::all(),
-        ActionMask::all().remove(Action::ImmaculateMend),
-        ActionMask::all().remove(Action::Manipulation),
-        ActionMask::none().add(Action::MasterMend),
-        ActionMask::none(),
-    ] {
-        sim.allowed_actions = actions;
-        for max_durability in [1, 10, 37, 100] {
-            sim.max_durability = max_durability;
-            for (cp_step, progress_scale) in policy::QUANTA
-                .into_iter()
-                .flat_map(|q| policy::WIDTHS.map(|w| (q, w)))
-            {
-                sim.base_progress = rng.random_range(1..=9999);
-                let grid = Grid {
-                    cp_step,
-                    progress_scale,
-                };
-                let specialists = Specialists::priced(&sim).unwrap_or(Specialists::Exact);
-                for specialists in [Specialists::Exact, specialists] {
-                    let budget = Budget::new(&sim, grid, specialists);
-                    for _ in 0..1000 {
-                        let effects = Effects::new()
-                            .with_inner_quiet(rng.random_range(0..=10))
-                            .with_manipulation(rng.random_range(0..=8))
-                            .with_trained_perfection_available(rng.random())
-                            .with_heart_and_soul_available(rng.random())
-                            .with_heart_and_soul_active(rng.random())
-                            .with_quick_innovation_available(rng.random());
-                        let state = SimulationState {
-                            cp: rng.random_range(0..=2000),
-                            durability: rng.random_range(0..=max_durability),
-                            effects,
-                            ..SimulationState::new(&sim)
-                        };
-                        let phase = budget.phase(effects);
-                        let perfection = 4 * i32::from(effects.trained_perfection_available());
-                        let units = i32::from(state.durability.div_ceil(5) + 1)
-                            + i32::from(effects.manipulation())
-                            + perfection;
-                        let cp = i32::from(state.cp);
-                        let heart =
-                            effects.heart_and_soul_available() || effects.heart_and_soul_active();
-                        let all = cp + 20 * i32::from(heart);
-                        let expected = budget.cost(
-                            cp + specialists.credit(effects),
-                            units,
-                            all * budget.extra / budget.refund + phase,
-                        );
-                        assert_eq!(budget.state(state, phase), expected, "{state:?}");
-                    }
-                    let column = u32::from(sim.base_progress) * progress_scale as u32;
-                    for progress in 0..=u16::MAX {
-                        let expected = (u32::from(progress) * 1000).div_ceil(column);
-                        assert_eq!(budget.demand(i32::from(progress)), expected as i32);
-                    }
-                }
-            }
-        }
-    }
 }
 
 #[test]

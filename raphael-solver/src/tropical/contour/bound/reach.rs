@@ -3,8 +3,13 @@
 //! Rows that differ only in effects on quality are merged, because there are far fewer of those.
 //! A merged row has the moves of all its rows, so the result can be too high but never too low.
 //! Formal verification therefore does not depend on which rows are merged.
-use super::{Lanes, Refusal, Rows, TableError, W, policy, strip::Strip};
+use super::{
+    Rows,
+    refusal::{Refusal, TableError},
+    strip::{Lanes, Strip, W},
+};
 use crate::AtomicFlag;
+use crate::tropical::contour::policy;
 use crate::tropical::skyline::{self, Skyline};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
