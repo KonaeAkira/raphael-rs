@@ -1,5 +1,5 @@
 use super::{
-    model::{Grid, Specialists},
+    model::{ColumnWidth, Grid, Specialists, widths},
     reach,
     refusal::{Refusal, Refusals, TableError},
     row::Scale,
@@ -91,6 +91,10 @@ impl Plan {
 impl FittingPlan {
     pub(super) fn into_plan(self) -> Plan {
         self.0
+    }
+
+    pub(super) fn column_width(&self) -> ColumnWidth {
+        self.0.schedule.budget.grid.column_width()
     }
 
     /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
@@ -308,25 +312,21 @@ pub(super) fn select<T>(
 ) -> Result<Selection<T>, SolverException> {
     let priced = Specialists::priced(&settings.simulator_settings)
         .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT));
-    // In measurements, wider columns cost more labels than pricing did.
-    let exact_widths = if priced.is_some() {
-        1
-    } else {
-        policy::WIDTHS.len()
-    };
-    let node_limit = match &priced {
-        Some(Ok(graph)) => exact_node_limit(graph, policy::WIDTHS[exact_widths - 1], stop)?,
+    let all_widths = widths(settings)?;
+    let (exact_widths, node_limit) = match &priced {
+        // In measurements, wider columns cost more labels than pricing did.
+        Some(Ok(graph)) => (
+            &policy::WIDTHS[..1],
+            exact_node_limit(graph, policy::WIDTHS[0], stop)?,
+        ),
         Some(Err(error)) => {
             error.refusal()?;
-            policy::GRAPH_LIMIT
+            (&all_widths[..], policy::GRAPH_LIMIT)
         }
-        None => policy::GRAPH_LIMIT,
+        None => (&all_widths[..], policy::GRAPH_LIMIT),
     };
     let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit);
-    let choices = [
-        (Some(exact), &policy::WIDTHS[..exact_widths]),
-        (priced, &policy::WIDTHS[..]),
-    ];
+    let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
     let mut refusals = Refusals::default();
     for (graph, widths) in choices {
         let graph = match graph {
@@ -416,50 +416,62 @@ mod tests {
 
     #[test]
     fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
-        let settings = settings(&[Action::BasicSynthesis, Action::HeartAndSoul]);
-        let priced = Specialists::priced(&settings.simulator_settings).unwrap();
-        let tried = RefCell::new(Vec::new());
-        let selection = select(
-            CheckedSettings::new(settings).unwrap(),
-            &AtomicFlag::new(),
-            |plan| {
-                let plan = plan.into_plan();
-                let budget = plan.schedule.budget;
-                let layers = plan.blocks.layers.get();
-                let Grid {
-                    cp_step,
-                    progress_scale,
-                } = budget.grid;
-                let table = (budget.specialists, progress_scale, cp_step, layers);
-                tried.borrow_mut().push(table);
-                Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
-            },
-        )
-        .unwrap();
-        let mut expected = Vec::new();
-        for (specialists, width) in [
-            (Specialists::Exact, 300),
+        use Specialists::Exact;
+        let actions = [Action::BasicSynthesis, Action::HeartAndSoul];
+        let priced = Specialists::priced(&settings(&actions).simulator_settings).unwrap();
+        let only_exact = vec![(Exact, 300), (Exact, 625), (Exact, 1250), (Exact, 2500)];
+        let both = vec![
+            (Exact, 300),
             (priced, 300),
             (priced, 625),
             (priced, 1250),
-        ] {
-            for (cp_step, layers) in [
-                (1, 1),
-                (2, 1),
-                (1, 2),
-                (1, 3),
-                (1, 4),
-                (1, 5),
-                (1, 6),
-                (2, 2),
-                (2, 3),
-            ] {
-                expected.push((specialists, width, cp_step, layers));
+            (priced, 2500),
+        ];
+        for (actions, widths) in [(&actions[..1], only_exact), (&actions, both)] {
+            let mut settings = settings(actions);
+            let sim = &mut settings.simulator_settings;
+            // At a width of 1250 the progress needs 12 columns, so one wider table is tried. The
+            // durability is enough for the progress, so that a table is planned at every width.
+            (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
+            let tried = RefCell::new(Vec::new());
+            let selection = select(
+                CheckedSettings::new(settings).unwrap(),
+                &AtomicFlag::new(),
+                |plan| {
+                    let plan = plan.into_plan();
+                    let budget = plan.schedule.budget;
+                    let layers = plan.blocks.layers.get();
+                    let Grid {
+                        cp_step,
+                        progress_scale,
+                    } = budget.grid;
+                    let table = (budget.specialists, progress_scale, cp_step, layers);
+                    tried.borrow_mut().push(table);
+                    Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
+                },
+            )
+            .unwrap();
+            let mut expected = Vec::new();
+            for (specialists, width) in widths {
+                for (cp_step, layers) in [
+                    (1, 1),
+                    (2, 1),
+                    (1, 2),
+                    (1, 3),
+                    (1, 4),
+                    (1, 5),
+                    (1, 6),
+                    (2, 2),
+                    (2, 3),
+                ] {
+                    expected.push((specialists, width, cp_step, layers));
+                }
             }
+            let refusals = vec![Refusal::OutOfMemory; expected.len()];
+            assert_eq!(tried.into_inner(), expected);
+            assert!(selection.accepted.is_none());
+            assert_eq!(selection.refusals.0, refusals);
         }
-        assert_eq!(tried.into_inner(), expected);
-        assert!(selection.accepted.is_none());
-        assert_eq!(selection.refusals.0, vec![Refusal::OutOfMemory; 36]);
     }
 
     #[test]

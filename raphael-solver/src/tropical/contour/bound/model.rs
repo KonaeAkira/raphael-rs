@@ -1,14 +1,64 @@
+use super::strip::W;
 use crate::actions::ActionCombo;
+use crate::tropical::CheckedSettings;
 use crate::tropical::contour::policy;
 use crate::tropical::graph::{NodeId, Outcome, Relaxation, Step};
+use crate::tropical::label_list::append;
 use crate::tropical::number::{Number, durability_units};
 use crate::tropical::repair::Repair;
 use raphael_sim::*;
+use std::collections::TryReserveError;
 
 #[derive(Clone, Copy)]
 pub(super) struct Grid {
     pub(super) cp_step: i32,
     pub(super) progress_scale: i32,
+}
+
+/// The values of `Grid::progress_scale` to try. After `policy::WIDTHS`, each one is twice as large
+/// as the one before. With the last one, the demand of `max_progress` is below `W`. A strip has at
+/// least `W` columns, so wider columns would not make the table smaller.
+///
+/// The loop ends, because `CheckedSettings` ensures that `base_progress` is positive.
+pub(super) fn widths(settings: CheckedSettings) -> Result<Vec<i32>, TryReserveError> {
+    let sim = &settings.simulator_settings;
+    let mut widths = Vec::new();
+    append(&mut widths, &policy::WIDTHS)?;
+    let [.., mut width] = policy::WIDTHS;
+    // The products are largest at this width. After a doubling they are below
+    // `2 * 1000 * max_progress`.
+    const {
+        let [.., widest] = policy::WIDTHS;
+        assert!((W as i64 - 1) * u16::MAX as i64 * widest as i64 <= i32::MAX as i64);
+        assert!(2 * 1000 * u16::MAX as i64 <= i32::MAX as i64);
+    }
+    while (W as i32 - 1) * i32::from(sim.base_progress) * width < 1000 * i32::from(sim.max_progress)
+    {
+        width *= 2;
+        append(&mut widths, &[width])?;
+    }
+    Ok(widths)
+}
+
+/// The width of the progress columns of a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tropical) enum ColumnWidth {
+    /// One of `policy::WIDTHS`.
+    Narrow,
+    /// Wider than `policy::WIDTHS`. The table removes fewer labels, and its bound of the initial
+    /// state is often the quality cap even if the cap is out of reach.
+    Wide,
+}
+
+impl Grid {
+    pub(super) fn column_width(self) -> ColumnWidth {
+        let [.., widest] = policy::WIDTHS;
+        if self.progress_scale <= widest {
+            ColumnWidth::Narrow
+        } else {
+            ColumnWidth::Wide
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -273,6 +323,34 @@ mod tests {
     }
 
     #[test]
+    fn the_widths_double_until_the_columns_fit_in_one_block() {
+        let mut s = settings(&[Action::BasicSynthesis]);
+        for base in [1, 7, 300, u16::MAX] {
+            for max in [1, 6_600, u16::MAX] {
+                let sim = &mut s.simulator_settings;
+                (sim.base_progress, sim.max_progress) = (base, max);
+                let widths = widths(CheckedSettings::new(s).unwrap()).unwrap();
+                let columns =
+                    |width: i32| (1000 * u64::from(max)).div_ceil(u64::from(base) * width as u64);
+                let (first, wider) = widths.split_at(policy::WIDTHS.len());
+                assert_eq!(first, policy::WIDTHS);
+                assert!(columns(widths[widths.len() - 1]) < W as u64);
+                for (before, &width) in widths[first.len() - 1..].iter().zip(wider) {
+                    assert!(width == 2 * before && columns(*before) >= W as u64);
+                }
+                for &progress_scale in &widths {
+                    let grid = Grid {
+                        cp_step: 1,
+                        progress_scale,
+                    };
+                    let narrow = grid.column_width() == ColumnWidth::Narrow;
+                    assert_eq!(narrow, first.contains(&progress_scale));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn budget_and_demand_match_integer_division() {
         let mut rng = StdRng::seed_from_u64(0);
         let mut sim = settings(&[]).simulator_settings;
@@ -286,11 +364,15 @@ mod tests {
             sim.allowed_actions = actions;
             for max_durability in [1, 10, 37, 100] {
                 sim.max_durability = max_durability;
+                sim.base_progress = rng.random_range(1..=9999);
+                let mut s = settings(&[]);
+                s.simulator_settings = sim;
+                s.simulator_settings.max_progress = u16::MAX;
+                let widths = widths(CheckedSettings::new(s).unwrap()).unwrap();
                 for (cp_step, progress_scale) in policy::QUANTA
                     .into_iter()
-                    .flat_map(|q| policy::WIDTHS.map(|w| (q, w)))
+                    .flat_map(|q| widths.iter().map(move |&w| (q, w)))
                 {
-                    sim.base_progress = rng.random_range(1..=9999);
                     let grid = Grid {
                         cp_step,
                         progress_scale,

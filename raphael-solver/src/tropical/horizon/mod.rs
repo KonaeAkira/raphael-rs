@@ -11,7 +11,7 @@ mod settings;
 
 use super::{
     Candidate, CheckedSettings, Query, Score, Statistics, best_quality, bound_table,
-    contour::PooledQualityBound,
+    contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,
     layer::{Pending, PendingLabel, PrunedLayer},
@@ -38,7 +38,8 @@ const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const NODE_LIMIT: usize = 24_000;
 const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
-/// Build the pooled bound before a length that is expected to expand more labels than this.
+/// Build the pooled bound before a length that is expected to expand more labels than this, unless
+/// the columns of its table are wide.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 /// The number of cell updates (see `FittingPlan::work`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
@@ -239,9 +240,17 @@ fn forecast_large(attempts: &[Attempt]) -> bool {
     predicted > LARGE_LENGTH
 }
 
-/// Whether to build Contour's bound now, because quality is required and the search has cost as
-/// much as filling the table of the bound. A craft that Horizon solves sooner pays at most for the
-/// plan. If lower quality is allowed then `search` checks the bound before a length instead.
+/// When to build Contour's bound if the search has not stalled and memory does not run short.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BoundTiming {
+    /// Before a length that is expected to be large, or after `MISSES` lengths without a solution.
+    BeforeLength,
+    /// Once the search has cost as much as filling the table of the bound. A craft that Horizon
+    /// solves sooner pays at most for the plan.
+    AfterEqualWork,
+}
+
+/// Whether the search has cost as much as filling the table of Contour's bound.
 fn quality_bound_is_due(
     query: &Query<'_>,
     bound: LayerBound<'_>,
@@ -249,7 +258,7 @@ fn quality_bound_is_due(
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
     let small = if cfg!(test) { 0 } else { bound.layer_size() };
-    if stats.expanded_labels <= small || query.settings().allow_non_max_quality_solutions {
+    if stats.expanded_labels <= small {
         return Ok(false);
     }
     let updates = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
@@ -410,6 +419,13 @@ impl<'a> HorizonSolver<'a> {
         let mut attempts: Vec<Attempt> = Vec::new();
         let lengths = self.bound.candidate_lengths.clone();
         let first = *lengths.start();
+        // If lower quality is allowed and the cap is out of reach then Contour needs the bound
+        // anyway, so building it early saves the rest of this search.
+        let mut timing = if settings.allow_non_max_quality_solutions {
+            BoundTiming::BeforeLength
+        } else {
+            BoundTiming::AfterEqualWork
+        };
         // Tests start with a limit of zero. Every macro has a slow step, so the limit has to rise.
         let mut price_slow = cfg!(test);
         for horizon in lengths {
@@ -421,8 +437,16 @@ impl<'a> HorizonSolver<'a> {
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
             let untested = !built_quality_bound && settings.allow_non_max_quality_solutions;
-            let probe = untested && (stalled || horizon - first >= MISSES || large);
-            if probe {
+            let expensive = horizon - first >= MISSES || large;
+            // A table with wide columns seldom shows that the cap is out of reach.
+            if untested
+                && expensive
+                && timing == BoundTiming::BeforeLength
+                && query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
+            {
+                timing = BoundTiming::AfterEqualWork;
+            }
+            if untested && (stalled || expensive && timing == BoundTiming::BeforeLength) {
                 let quality_bound = query.quality_bound(stats)?;
                 // A bound without a table removes no labels, so the search would stay stalled.
                 let useless = stalled && !quality_bound.has_table();
@@ -520,7 +544,9 @@ impl<'a> HorizonSolver<'a> {
                     // labels, but do not build it only for that.
                     if best.is_none()
                         && checks.quality_bound.is_none()
-                        && (pending.exceeds_limit() || quality_bound_is_due(query, bound, stats)?)
+                        && (pending.exceeds_limit()
+                            || timing == BoundTiming::AfterEqualWork
+                                && quality_bound_is_due(query, bound, stats)?)
                     {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {

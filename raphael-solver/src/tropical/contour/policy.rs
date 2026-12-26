@@ -10,7 +10,9 @@ use std::cmp::Reverse;
 //
 // Widths are in thousandths of base progress. Most actions are a multiple
 // of the first. Rapid Synthesis is a multiple of the other two.
+// If no table fits at these widths then `model::widths` doubles the last one.
 pub(super) const WIDTHS: [i32; 3] = [300, 625, 1250];
+const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // CP per budget layer. Try whole CP first.
 pub(super) const QUANTA: [i32; 2] = [1, 2];
 // Largest CP span of a stored block. A lookup in a block can round the

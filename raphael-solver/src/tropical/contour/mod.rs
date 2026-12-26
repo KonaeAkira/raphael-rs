@@ -36,7 +36,7 @@ use crate::{
     },
     utils::ScopedTimer,
 };
-pub(super) use bound::PlannedBound;
+pub(super) use bound::{ColumnWidth, PlannedBound};
 use expand::SearchMode;
 use frontier::{BandPlan, Frontier, LowerBands};
 use layers::LabelsByDepth;

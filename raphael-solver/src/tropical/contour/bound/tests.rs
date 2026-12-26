@@ -43,6 +43,7 @@ mod priced_examples {
             (1, policy::WIDTHS[0]),
             (2, policy::WIDTHS[1]),
             (2, policy::WIDTHS[2]),
+            (2, 2 * policy::WIDTHS[2]),
         ] {
             let grid = Grid {
                 cp_step,

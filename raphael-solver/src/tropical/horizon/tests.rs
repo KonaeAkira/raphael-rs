@@ -448,22 +448,48 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
         .unwrap();
     let mut layers = bound.prepare(5, &stop, &mut stats).unwrap();
     let layer = layers.next_layer(0).unwrap();
-    for allowed in [true, false] {
-        s.allow_non_max_quality_solutions = allowed;
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-        let work = query.quality_bound_work().unwrap().unwrap();
-        let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
-        assert!(enough > 1);
-        let is_due = |expanded_labels| {
-            let stats = Statistics {
-                expanded_labels,
-                ..Statistics::default()
-            };
-            quality_bound_is_due(&query, layer, &stats).unwrap()
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let work = query.quality_bound_work().unwrap().unwrap();
+    let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
+    assert!(enough > 1);
+    let is_due = |expanded_labels| {
+        let stats = Statistics {
+            expanded_labels,
+            ..Statistics::default()
         };
-        assert!(!is_due(enough - 1));
-        assert_eq!(is_due(enough), !allowed);
-    }
+        quality_bound_is_due(&query, layer, &stats).unwrap()
+    };
+    assert!(!is_due(enough - 1));
+    assert!(is_due(enough));
+}
+
+#[test]
+fn a_table_with_wide_columns_is_built_later() {
+    let mut s = settings(&[
+        Action::CarefulSynthesis,
+        Action::Groundwork,
+        Action::BasicTouch,
+        Action::PreparatoryTouch,
+        Action::Innovation,
+        Action::Veneration,
+    ]);
+    // The cap is out of reach, and a table with columns of either width shows it. So the search
+    // ends as soon as it builds the table.
+    let sim = &mut s.simulator_settings;
+    (sim.max_cp, sim.max_durability) = (150, 80);
+    (sim.base_progress, sim.max_progress) = (100, 900);
+    (sim.base_quality, sim.max_quality) = (100, 1300);
+    let stop = AtomicFlag::new();
+    let query = || Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let [narrow, wide] = [query(), query().with_wide_columns()].map(|query| {
+        let mut stats = Statistics::default();
+        let result = HorizonSolver::solve(&query, &mut stats);
+        assert!(matches!(result, Ok(HorizonResult::Handoff)));
+        let bound = query.cached_quality_bound().unwrap();
+        assert!(bound.has_table() && !bound.root_may_reach_cap());
+        stats.expanded_labels
+    });
+    assert!(narrow < wide, "{narrow} {wide}");
 }
 
 #[test]

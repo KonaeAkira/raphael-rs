@@ -22,6 +22,7 @@ use crate::tropical::{CheckedSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use model::Account;
+pub(in crate::tropical) use model::ColumnWidth;
 use plan::{FittingPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
@@ -43,13 +44,17 @@ impl PlannedBound {
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
         let first = select(settings, stop, Ok)?;
+        Ok(Self::from_selection(settings, first))
+    }
+
+    fn from_selection(settings: CheckedSettings, first: Selection<FittingPlan>) -> Self {
         let accepted = first.accepted.as_ref();
         let work = accepted.map(|(_, plan)| plan.work());
-        Ok(Self {
+        Self {
             settings,
             first,
             work,
-        })
+        }
     }
 
     pub(super) fn settings(&self) -> CheckedSettings {
@@ -61,8 +66,29 @@ impl PlannedBound {
         self.work
     }
 
+    /// Return `None` if no table fits.
+    pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
+        let (_, plan) = self.first.accepted.as_ref()?;
+        Some(plan.column_width())
+    }
+
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
         self.first.refusals.out_of_memory()
+    }
+
+    /// A plan for the first table with wide columns.
+    #[cfg(test)]
+    pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
+        let first = select(self.settings, stop, |plan| match plan.column_width() {
+            ColumnWidth::Narrow => Err((
+                refusal::Refusal::TableTooLarge.into(),
+                Box::new(plan.into_plan()),
+            )),
+            ColumnWidth::Wide => Ok(plan),
+        })
+        .unwrap();
+        assert!(first.accepted.is_some());
+        Self::from_selection(self.settings, first)
     }
 
     #[cfg(test)]
