@@ -1,7 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::tropical::{horizon::Label, tests::settings};
+use crate::tropical::{CraftSettings, horizon::Label, tests::settings};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -79,7 +79,7 @@ fn continue_after_every_initial_length_is_excluded() {
     let stop = AtomicFlag::new();
     for progress in [120, 3600] {
         s.simulator_settings.max_progress = progress;
-        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
+        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
         let bound = Bound::build(checked, Axis::Progress, &stop, &mut stats)
             .unwrap()
@@ -137,7 +137,7 @@ fn freed_lengths_do_not_change_the_bound() {
         s.simulator_settings.max_quality = 1000;
         s.simulator_settings.adversarial = adversarial;
         let sim = s.simulator_settings;
-        let checked = HorizonSettings::new(CheckedSettings::new(s).unwrap());
+        let checked = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
         let mut freed = Bound::build(checked, axis, &stop, &mut stats)
             .unwrap()
@@ -848,7 +848,7 @@ fn least_slow_steps_never_exclude_a_real_macro() {
         let sim = &s.simulator_settings;
         let steps = actions.iter().map(|a| a.steps()).sum();
         let slow: u8 = actions.iter().map(|a| a.slow_steps()).sum();
-        let settings = HorizonSettings::new(CheckedSettings::new(s).unwrap());
+        let settings = HorizonSettings::new(CraftSettings::new(s).unwrap());
         let mut stats = Statistics::default();
         let mut bound = Bound::build(settings, axis, &stop, &mut stats)
             .unwrap()

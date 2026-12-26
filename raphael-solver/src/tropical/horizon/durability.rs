@@ -105,14 +105,14 @@ impl Graph {
 // without a step limit. A progress shortfall excludes a completion at
 // *every* quality. Only a completed table supplies an upper bound.
 pub(super) fn progress_upper_bound(
-    settings: CheckedSettings,
+    settings: CraftSettings,
     stop: &AtomicFlag,
     stats: &mut Statistics,
 ) -> Result<u16, BoundError> {
     use wide::u16x8;
     const W: usize = 8;
     let sim = &settings.simulator_settings;
-    let Graph { rows, index } = Graph::compile(settings, stop)?;
+    let Graph { rows, index } = Graph::compile(*settings, stop)?;
     let n = rows.len();
     let mut credit = vec![0; n];
     for ((_, effects), &NodeId(id)) in &index {
@@ -355,7 +355,7 @@ mod tests {
             s.simulator_settings.max_durability = 25;
             s.simulator_settings.max_progress = 900;
             let t = Table::build(
-                HorizonSettings::new(CheckedSettings::new(s).unwrap()),
+                HorizonSettings::new(CraftSettings::new(s).unwrap()),
                 &stop,
                 &mut Statistics::default(),
             )
@@ -372,7 +372,7 @@ mod tests {
                     // the clip never justifies declaring it impossible.
                     assert!(
                         progress_upper_bound(
-                            CheckedSettings::new(probe).unwrap(),
+                            CraftSettings::new(probe).unwrap(),
                             &stop,
                             &mut Statistics::default()
                         )
@@ -398,7 +398,7 @@ mod tests {
         s.simulator_settings.max_cp = 1000;
         s.simulator_settings.max_durability = 25;
         s.simulator_settings.max_progress = u16::MAX;
-        let checked = CheckedSettings::new(s).unwrap();
+        let checked = CraftSettings::new(s).unwrap();
         let stop = AtomicFlag::new();
         let table = Table::build(
             HorizonSettings::new(checked),
@@ -428,7 +428,7 @@ mod tests {
             s.simulator_settings.max_progress = target;
             assert_eq!(
                 progress_upper_bound(
-                    CheckedSettings::new(s).unwrap(),
+                    CraftSettings::new(s).unwrap(),
                     &stop,
                     &mut Statistics::default()
                 )

@@ -39,7 +39,7 @@ impl SearchState {
         stats: &mut Statistics,
     ) -> Result<ControlFlow<()>, SolverException> {
         let solver = pass.solver;
-        let settings = solver.query.settings();
+        let settings = *solver.query.settings();
         let cut = self
             .frontier
             .cut(settings.simulator_settings.max_quality, pass.floor);

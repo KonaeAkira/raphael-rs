@@ -6,7 +6,7 @@ use super::{
     schedule::{Graph, Nodes, Rows, Schedule},
     strip::Strip,
 };
-use crate::tropical::CheckedSettings;
+use crate::tropical::CraftSettings;
 use crate::tropical::contour::policy;
 use crate::{AtomicFlag, SolverException};
 use std::num::{NonZeroU16, NonZeroUsize};
@@ -306,13 +306,13 @@ fn choose<T>(
 
 /// Try the plans of each graph in order, until `accept` takes one.
 pub(super) fn select<T>(
-    settings: CheckedSettings,
+    settings: CraftSettings,
     stop: &AtomicFlag,
     accept: impl Fn(FittingPlan) -> Result<T, (TableError, Box<Plan>)>,
 ) -> Result<Selection<T>, SolverException> {
     let priced = Specialists::priced(&settings.simulator_settings)
-        .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT));
-    let all_widths = widths(settings)?;
+        .map(|priced| Graph::compile(*settings, stop, priced, policy::GRAPH_LIMIT));
+    let all_widths = widths(*settings)?;
     let (exact_widths, node_limit) = match &priced {
         // In measurements, wider columns cost more labels than pricing did.
         Some(Ok(graph)) => (
@@ -325,7 +325,7 @@ pub(super) fn select<T>(
         }
         None => (&all_widths[..], policy::GRAPH_LIMIT),
     };
-    let exact = Graph::compile(settings, stop, Specialists::Exact, node_limit);
+    let exact = Graph::compile(*settings, stop, Specialists::Exact, node_limit);
     let choices = [(Some(exact), exact_widths), (priced, &all_widths[..])];
     let mut refusals = Refusals::default();
     for (graph, widths) in choices {
@@ -380,7 +380,7 @@ mod tests {
         sim.stellar_steady_hand_charges = 3;
         for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
             settings.simulator_settings.max_progress = max_progress;
-            let settings = CheckedSettings::new(settings).unwrap();
+            let settings = CraftSettings::new(settings).unwrap();
             let planned = PlannedBound::new(settings, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.table().unwrap();
@@ -388,7 +388,7 @@ mod tests {
             assert!(bound.table.blocks().count() < bound.table.schedule().strips.len());
 
             let compile =
-                |specialists, node_limit| Graph::compile(settings, &stop, specialists, node_limit);
+                |specialists, node_limit| Graph::compile(*settings, &stop, specialists, node_limit);
             let graph = compile(priced, policy::GRAPH_LIMIT).unwrap();
             let limit = exact_node_limit(&graph, policy::WIDTHS[0], &stop).unwrap();
             assert!(compile(Specialists::Exact, policy::GRAPH_LIMIT).is_ok());
@@ -435,7 +435,7 @@ mod tests {
             (sim.base_progress, sim.max_progress, sim.max_durability) = (100, 1_500, 200);
             let tried = RefCell::new(Vec::new());
             let selection = select(
-                CheckedSettings::new(settings).unwrap(),
+                CraftSettings::new(settings).unwrap(),
                 &AtomicFlag::new(),
                 |plan| {
                     let plan = plan.into_plan();
@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn a_table_that_does_not_fit_in_memory_is_replaced() {
         let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
-        let settings = CheckedSettings::new(settings).unwrap();
+        let settings = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
         let planned = || PlannedBound::new(settings, &stop).unwrap();
         let build = |planned: PlannedBound| {

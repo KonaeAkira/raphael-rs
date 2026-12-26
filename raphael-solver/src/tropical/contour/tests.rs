@@ -208,7 +208,7 @@ fn only_a_proposal_may_truncate_a_layer() {
         .unwrap()
         .without_table();
     let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
-    let breakpoints = Breakpoints::new(query.settings());
+    let breakpoints = Breakpoints::new(*query.settings());
     for (mode, expected) in [
         (SearchMode::Proposal, policy::PROPOSAL),
         (SearchMode::Exhaustive(&breakpoints), policy::PROPOSAL + 1),
@@ -308,7 +308,7 @@ fn expansion_matches_the_simulator() {
         let floor = *[floor, sim.max_quality].choose(&mut rng).unwrap();
         let (depth, best_steps) = (10, rng.random_range(10..14));
         let expansion = Expansion {
-            settings: query.settings(),
+            settings: *query.settings(),
             depth,
             cut: Cut::new(Limits {
                 incumbent: incumbent.min(floor),

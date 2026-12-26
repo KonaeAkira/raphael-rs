@@ -18,7 +18,7 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
-use query::{Candidate, CheckedSettings, ProgressReporter, Query, Score};
+use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
 #[derive(Debug, Default, Clone, Copy)]

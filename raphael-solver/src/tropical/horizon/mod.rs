@@ -10,7 +10,7 @@ mod length_table;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, Query, Score, Statistics, best_quality, bound_table,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality, bound_table,
     contour::{ColumnWidth, PooledQualityBound},
     graph::{BoundError, NodeId},
     label_list::append,

@@ -18,7 +18,7 @@ use crate::tropical::bound_table::{Finished, FrozenBound};
 use crate::tropical::graph::{Node, NodeId, WorstCase};
 use crate::tropical::number::Number;
 use crate::tropical::state_block::{StateBlock, StatesAfter};
-use crate::tropical::{CheckedSettings, Statistics};
+use crate::tropical::{CraftSettings, Statistics};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use model::Account;
@@ -32,14 +32,14 @@ use wide::i32x8;
 
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
-    settings: CheckedSettings,
+    settings: CraftSettings,
     first: Selection<FittingPlan>,
     work: Option<u64>,
 }
 
 impl PlannedBound {
     pub(in crate::tropical) fn new(
-        settings: CheckedSettings,
+        settings: CraftSettings,
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
@@ -47,7 +47,7 @@ impl PlannedBound {
         Ok(Self::from_selection(settings, first))
     }
 
-    fn from_selection(settings: CheckedSettings, first: Selection<FittingPlan>) -> Self {
+    fn from_selection(settings: CraftSettings, first: Selection<FittingPlan>) -> Self {
         let accepted = first.accepted.as_ref();
         let work = accepted.map(|(_, plan)| plan.work());
         Self {
@@ -57,7 +57,7 @@ impl PlannedBound {
         }
     }
 
-    pub(super) fn settings(&self) -> CheckedSettings {
+    pub(super) fn settings(&self) -> CraftSettings {
         self.settings
     }
 
@@ -209,7 +209,7 @@ impl Bound {
         stats: &mut Statistics,
     ) -> Option<Self> {
         let graph = schedule::Graph::compile(
-            query.settings(),
+            *query.settings(),
             query.stop(),
             model::Specialists::Exact,
             policy::GRAPH_LIMIT,

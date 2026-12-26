@@ -28,7 +28,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, Query, Score, Statistics, best_quality,
+        Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
         label_list::{LabelList, append},
         layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, QueuedLayer},
         skyline::{self, Skyline},
@@ -320,7 +320,7 @@ impl QualityInterval {
 
     fn begin(
         self,
-        settings: CheckedSettings,
+        settings: CraftSettings,
         ceiling: Ceiling,
         incumbent: Option<Candidate>,
         plan: Option<BandPlan>,
@@ -382,7 +382,7 @@ impl<'a> QualitySweep<'a> {
         incumbent: Option<Candidate>,
     ) -> Self {
         Self {
-            breakpoints: Breakpoints::new(solver.query.settings()),
+            breakpoints: Breakpoints::new(*solver.query.settings()),
             solver,
             plan: BandPlan {
                 span,

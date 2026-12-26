@@ -185,7 +185,7 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let s = query.settings();
     let sim = &s.simulator_settings;
     let mut best = None;
-    enumerate(*s, SimulationState::new(sim), 0, 0, &mut best);
+    enumerate(**s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
     let HorizonResult::Solved(candidate) = HorizonSolver::solve(query, &mut stats).unwrap() else {
         panic!("Horizon should settle this small search");
@@ -306,7 +306,7 @@ fn expansion_matches_the_simulator() {
             allow_non_max_quality_solutions: false,
         };
         let stop = AtomicFlag::new();
-        let settings = HorizonSettings::new(CheckedSettings::new(settings).unwrap());
+        let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
         let mut bound = Bound::build(settings, axis, &stop, &mut stats)
             .unwrap()
@@ -442,7 +442,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     s.simulator_settings.max_cp = 200;
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
-    let horizon = HorizonSettings::new(CheckedSettings::new(s).unwrap());
+    let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
     let mut bound = Bound::build(horizon, Axis::Quality, &stop, &mut stats)
         .unwrap()
         .unwrap();

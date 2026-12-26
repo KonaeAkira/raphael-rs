@@ -33,14 +33,28 @@ impl CheckedSettings {
             self.max_quality()
         }
     }
+}
+
+/// The settings of the craft, with all of its CP and durability. `for_steps` can lower both, and
+/// then a proof about macros of any length may not hold for the craft. Outside tests, only
+/// `Query::new` creates this type.
+#[derive(Clone, Copy)]
+pub(super) struct CraftSettings(CheckedSettings);
+
+impl CraftSettings {
+    #[cfg(test)]
+    pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
+        CheckedSettings::new(settings).map(Self)
+    }
 
     /// Lower the CP and the durability to what `steps` steps cannot use up. Every macro of at
     /// most `steps` steps has the same result as before.
-    pub(super) fn for_steps(mut self, steps: u8) -> Self {
-        let sim = &mut self.0.simulator_settings;
+    pub(super) fn for_steps(self, steps: u8) -> CheckedSettings {
+        let Self(mut settings) = self;
+        let sim = &mut settings.0.simulator_settings;
         sim.max_cp = sim.max_cp.min(u16::from(steps) * MAX_STEP_CP);
         sim.max_durability = (sim.max_durability).min((u16::from(steps) + 1) * MAX_STEP_DURABILITY);
-        self
+        settings
     }
 }
 
@@ -57,6 +71,14 @@ impl Deref for CheckedSettings {
     type Target = SolverSettings;
 
     fn deref(&self) -> &SolverSettings {
+        &self.0
+    }
+}
+
+impl Deref for CraftSettings {
+    type Target = CheckedSettings;
+
+    fn deref(&self) -> &CheckedSettings {
         &self.0
     }
 }
@@ -84,7 +106,7 @@ impl<'a> ProgressReporter<'a> {
 /// Assigning settings or installing a different screen outside this module
 /// must fail to compile, even when both calls happen to use the same cap.
 pub(super) struct Query<'a> {
-    settings: CheckedSettings,
+    settings: CraftSettings,
     stop: &'a AtomicFlag,
     progress: ProgressReporter<'a>,
     /// The plan of the bound, from `quality_bound_work` or `quality_bound_column_width` until the
@@ -115,7 +137,7 @@ impl<'a> Query<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(Self {
-            settings: CheckedSettings::new(settings)?,
+            settings: CraftSettings(CheckedSettings::new(settings)?),
             stop,
             progress,
             planned: Cell::new(None),
@@ -123,7 +145,7 @@ impl<'a> Query<'a> {
         })
     }
 
-    pub(super) fn settings(&self) -> CheckedSettings {
+    pub(super) fn settings(&self) -> CraftSettings {
         self.settings
     }
 
@@ -277,11 +299,11 @@ fn lowered_settings_give_the_same_macro_results() {
     let sim = &mut settings.simulator_settings;
     sim.allowed_actions = raphael_sim::ActionMask::all();
     (sim.max_cp, sim.max_durability, sim.max_quality) = (u16::MAX, u16::MAX, u16::MAX);
-    let settings = CheckedSettings::new(settings).unwrap();
+    let settings = CraftSettings::new(settings).unwrap();
     for action in [Action::PreparatoryTouch, Action::ImmaculateMend] {
         for steps in [1, 7, 60] {
             let actions = vec![action; steps.into()];
-            let [before, after] = [settings, settings.for_steps(steps)].map(|settings| {
+            let [before, after] = [*settings, settings.for_steps(steps)].map(|settings| {
                 let sim = &settings.simulator_settings;
                 let state = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(!state.is_final(sim));
@@ -304,7 +326,7 @@ fn zero_target_matches_enumeration() {
     }
 }
 
-pub(super) fn replay_valid(settings: CheckedSettings, candidate: &Candidate) -> bool {
+pub(super) fn replay_valid(settings: CraftSettings, candidate: &Candidate) -> bool {
     let actions: &[Action] = &candidate.actions;
     let score = candidate.score;
     if actions.len() != usize::from(score.steps) {

@@ -1,5 +1,5 @@
 //! The settings of Horizon, and what a proof for them shows about the craft.
-use super::{CheckedSettings, MAX_HORIZON, bound::Excluded};
+use super::{CheckedSettings, CraftSettings, MAX_HORIZON, bound::Excluded};
 use std::ops::Deref;
 
 /// The settings with only the CP and durability that `MAX_HORIZON` steps can use. The search
@@ -27,11 +27,11 @@ enum Budget {
 pub(super) struct CapExcluded(());
 
 impl HorizonSettings {
-    pub(super) fn new(settings: CheckedSettings) -> Self {
+    pub(super) fn new(settings: CraftSettings) -> Self {
         let lowered = settings.for_steps(MAX_HORIZON);
         Self {
             settings: lowered,
-            budget: if lowered == settings {
+            budget: if lowered == *settings {
                 Budget::Full
             } else {
                 Budget::Lowered
@@ -73,7 +73,7 @@ mod tests {
         ] {
             s.simulator_settings.max_cp = cp;
             s.simulator_settings.max_durability = durability;
-            let s = CheckedSettings::new(s).unwrap();
+            let s = CraftSettings::new(s).unwrap();
             assert_eq!(HorizonSettings::new(s).budget, budget);
         }
     }

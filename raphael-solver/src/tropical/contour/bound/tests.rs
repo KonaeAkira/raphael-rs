@@ -4,7 +4,7 @@ use super::{
     schedule::Graph,
     *,
 };
-use crate::tropical::tests::settings;
+use crate::tropical::{CheckedSettings, tests::settings};
 
 mod priced_examples {
     use super::*;
@@ -198,7 +198,7 @@ fn cancellation_stops_planning() {
     stop.set();
     let specialist = [Action::BasicSynthesis, Action::HeartAndSoul];
     for actions in [&specialist[..1], &specialist] {
-        let settings = CheckedSettings::new(settings(actions)).unwrap();
+        let settings = CraftSettings::new(settings(actions)).unwrap();
         let error = PlannedBound::new(settings, &stop).err();
         assert_eq!(error, Some(SolverException::Interrupted));
     }
@@ -221,7 +221,7 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
                 durability: 40,
                 ..SimulationState::new(sim)
             };
-            let settings = CheckedSettings::new(s).unwrap();
+            let settings = CraftSettings::new(s).unwrap();
             let planned = PlannedBound::new(settings, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.table().unwrap();
