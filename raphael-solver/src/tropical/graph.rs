@@ -3,7 +3,7 @@
 use super::{CheckedSettings, best_quality};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use raphael_sim::{Action, Combo, Effects, Settings, SimulationState};
+use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
 
 const CP: u16 = 2000;
@@ -286,7 +286,8 @@ impl<R: Relaxation> Graph<R> {
         let mut sim = *settings;
         let mm = crate::utils::maximum_muscle_memory_utilization(&sim.simulator_settings) + 1;
         let start = Node::initial(&sim.simulator_settings);
-        sim.simulator_settings.max_cp = CP + 20;
+        // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
+        sim.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
         sim.simulator_settings.max_durability = DUR;
         sim.simulator_settings.max_progress = u16::MAX;
         let mut graph = Self {

@@ -2,6 +2,7 @@
 //! No test in this module can certify feasibility or optimality.
 
 use super::Label;
+use raphael_sim::TricksOfTheTrade;
 use std::cmp::Reverse;
 
 // The pooled table is the first one that fits in TABLE_CELLS. Widen the
@@ -28,7 +29,7 @@ pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 // Both were chosen by measurement.
 pub(super) const HEART_PRICE: i32 = 34;
 pub(super) const INNOVATION_PRICE: i32 = 8;
-const _: () = assert!(HEART_PRICE > 20);
+const _: () = assert!(HEART_PRICE > TricksOfTheTrade::CP_RESTORE as i32);
 
 // Most effect states in a graph. This stops a large graph before the size of
 // its table is known.

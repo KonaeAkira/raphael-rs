@@ -172,7 +172,7 @@ impl Budget {
             // never reads the bound of a state where it is active, but counting it here makes
             // formal verification easier, because the bound is then correct for every state that
             // the simulator can reach.
-            heart_cp: 20
+            heart_cp: i32::from(TricksOfTheTrade::CP_RESTORE)
                 * i32::from(effects.heart_and_soul_available() || effects.heart_and_soul_active()),
             scaled: self.specialists.credit(effects) * self.den + units * self.num + phase,
         }

@@ -6,7 +6,7 @@ use super::{
     length_table::{LengthTable, Shape},
     *,
 };
-use raphael_sim::{Effects, SpecialQualityState};
+use raphael_sim::{Effects, SpecialQualityState, TricksOfTheTrade};
 use rustc_hash::FxHashMap;
 use wide::i32x4;
 
@@ -50,7 +50,8 @@ impl Graph {
         let mut rows = vec![];
         let mut settings = *settings;
         settings.simulator_settings.max_progress = u16::MAX;
-        settings.simulator_settings.max_cp = CP + 20;
+        // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
+        settings.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
         while rows.len() < todo.len() {
             if stop.is_set() {
                 return Err(BoundError::Interrupted);
@@ -116,7 +117,8 @@ pub(super) fn progress_upper_bound(
     let n = rows.len();
     let mut credit = vec![0; n];
     for ((_, effects), &NodeId(id)) in &index {
-        credit[id] = 20 * i32::from(effects.heart_and_soul_available());
+        credit[id] =
+            i32::from(TricksOfTheTrade::CP_RESTORE) * i32::from(effects.heart_and_soul_available());
     }
     let limit = i32::from(sim.max_cp) + credit[0];
     let mut parents = vec![vec![]; n];

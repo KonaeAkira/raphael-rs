@@ -66,7 +66,11 @@ impl<'alloc> QualityUbSolver<'alloc> {
             let tricks_allowed = settings
                 .simulator_settings
                 .is_action_allowed::<TricksOfTheTrade>();
-            if hs_allowed && tricks_allowed { 20 } else { 0 }
+            if hs_allowed && tricks_allowed {
+                TricksOfTheTrade::CP_RESTORE
+            } else {
+                0
+            }
         };
         settings.simulator_settings.max_cp = initial_reduced_state.cp + tricks_headroom;
         Self {
