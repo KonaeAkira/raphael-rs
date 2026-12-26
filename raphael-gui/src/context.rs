@@ -88,6 +88,13 @@ impl RecipeSearchState {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Solver {
+    #[default]
+    Stock,
+    Tropical,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SolverConfig {
     pub quality_target: QualityTarget,
     pub backload_progress: bool,
@@ -96,6 +103,8 @@ pub struct SolverConfig {
     pub must_reach_target_quality: bool,
     #[serde(default)]
     pub stellar_steady_hand_charges: u8,
+    #[serde(default)]
+    pub solver: Solver,
 }
 
 pub struct AppContext {

@@ -114,7 +114,16 @@ impl ActionCombo {
     }
 
     pub fn duration(self) -> u8 {
-        self.actions().iter().map(|action| action.time_cost()).sum()
+        let mut seconds = 0;
+        for action in self.actions() {
+            seconds += action.time_cost();
+        }
+        seconds
+    }
+
+    /// The number of steps that take 3 seconds. The others take 2.
+    pub fn slow_steps(self) -> u8 {
+        self.duration() - 2 * self.steps()
     }
 }
 
@@ -170,6 +179,10 @@ pub fn use_action_combo(
     for action in action_combo.actions() {
         state = state.use_action(*action, Condition::Normal, &settings.simulator_settings)?;
     }
+    Ok(finish_combo(state))
+}
+
+fn finish_combo(mut state: SimulationState) -> SimulationState {
     // All combos are already implemented as ActionCombo, so we reset the combo to None for cases
     // where the full combo is not used, reducing state space.
     if state.effects.combo() != Combo::SynthesisBegin {
@@ -179,5 +192,5 @@ pub fn use_action_combo(
     if state.effects.stellar_steady_hand() == 0 {
         state.effects.set_expedience(false);
     }
-    Ok(state)
+    state
 }

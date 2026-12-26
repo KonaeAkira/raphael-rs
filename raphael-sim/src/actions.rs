@@ -151,7 +151,8 @@ impl ActionImpl for MasterMend {
     }
 
     fn transform(state: &mut SimulationState, settings: &Settings, _condition: Condition) {
-        state.durability = std::cmp::min(settings.max_durability, state.durability + 30);
+        state.durability =
+            std::cmp::min(settings.max_durability, state.durability.saturating_add(30));
     }
 }
 
@@ -172,6 +173,9 @@ impl ActionImpl for Observe {
 }
 
 pub struct TricksOfTheTrade {}
+impl TricksOfTheTrade {
+    pub const CP_RESTORE: u16 = 20;
+}
 impl ActionImpl for TricksOfTheTrade {
     const LEVEL_REQUIREMENT: u8 = 13;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TricksOfTheTrade);
@@ -194,7 +198,7 @@ impl ActionImpl for TricksOfTheTrade {
     }
 
     fn transform(state: &mut SimulationState, settings: &Settings, condition: Condition) {
-        state.cp = std::cmp::min(settings.max_cp, state.cp + 20);
+        state.cp = std::cmp::min(settings.max_cp, state.cp.saturating_add(Self::CP_RESTORE));
         if condition != Condition::Good && condition != Condition::Excellent {
             state.effects.set_heart_and_soul_active(false);
         }
