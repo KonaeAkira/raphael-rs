@@ -36,7 +36,7 @@ struct QualityUbSolverContext<'alloc> {
 #[derive(Debug, Clone, Default)]
 struct TemplateRecord<'alloc> {
     /// Indexed by `(cp - min_solved_cp) / 2`
-    slots: Vec<Option<QualityCurve<'alloc>>>,
+    slots: Vec<Option<QualityCurve<'alloc, u16>>>,
     /// Minimum CP at which the template reaches max Progress and max Quality,
     /// or `None` if it never does.
     required_cp_for_max: Option<u16>,
@@ -150,7 +150,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
         2 * self.context.durability_cost
     }
 
-    fn lookup_slot(&self, state: &ReducedState) -> Option<QualityCurve<'alloc>> {
+    fn lookup_slot(&self, state: &ReducedState) -> Option<QualityCurve<'alloc, u16>> {
         let data = TemplateData::new(state.effects, state.compressed_unreliable_quality);
         let record = self.templates.get(&data)?;
         let cp = record
@@ -273,10 +273,10 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
     fn solve_precompute_state(
         &self,
-        curve_builder: &mut QualityCurveBuilder,
+        curve_builder: &mut QualityCurveBuilder<u16>,
         allocator: &BumpPoolGuard<'alloc>,
         state: ReducedState,
-    ) -> Result<QualityCurve<'alloc>, SolverException> {
+    ) -> Result<QualityCurve<'alloc, u16>, SolverException> {
         let max_useful_quality =
             self.context.settings.max_quality().saturating_sub(
                 self.context.iq_quality_lut[usize::from(state.effects.inner_quiet())],
