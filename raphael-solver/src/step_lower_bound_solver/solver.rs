@@ -291,13 +291,12 @@ fn construct_solution<'alloc>(
         let new_step_budget = state.steps_budget.get() - action.steps();
         if let Ok(child_state) = use_action_combo(&context.settings, state.to_state(), action) {
             let (progress, quality) = (child_state.progress, child_state.quality);
-            let gain = context.scale.round_up(progress);
             if let Ok(new_step_budget) = NonZeroU8::try_from(new_step_budget)
                 && !child_state.is_final(&context.settings.simulator_settings)
             {
                 let child_state = ReducedState::from_state(child_state, new_step_budget);
                 if let Some(child_curve) = get_solution(child_state) {
-                    curve_builder.push(child_curve, gain, quality);
+                    curve_builder.push(child_curve, progress, quality);
                 } else {
                     return Err(internal_error!(
                         "Required child state does not exist.",
@@ -308,7 +307,7 @@ fn construct_solution<'alloc>(
                     ));
                 }
             } else if progress != 0 {
-                curve_builder.push_final(gain, quality);
+                curve_builder.push_final(progress, quality);
             }
         }
     }

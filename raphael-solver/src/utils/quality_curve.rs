@@ -32,7 +32,7 @@ impl ProgressScale {
         }
     }
 
-    pub fn round_up(&self, progress: u16) -> usize {
+    fn round_up(&self, progress: u16) -> usize {
         let units = (u32::from(progress) * 1000).div_ceil(self.unit_size) as usize;
         units.min(self.max_units)
     }
@@ -121,8 +121,10 @@ impl QualityCurveBuilder {
         self.first = self.buffer.len();
     }
 
+    /// Adds an action that leads to a state with the curve `child`.
     #[inline]
-    pub fn push(&mut self, child: QualityCurve, gain: usize, quality: u16) {
+    pub fn push(&mut self, child: QualityCurve, progress: u16, quality: u16) {
+        let gain = self.scale.round_up(progress);
         let scale = self.scale;
         for (child_units, value) in child.iter(&scale) {
             self.add(
@@ -134,8 +136,8 @@ impl QualityCurveBuilder {
 
     /// Adds an action after which no more actions can be used.
     #[inline]
-    pub fn push_final(&mut self, gain: usize, quality: u16) {
-        self.add(self.scale.max_units.saturating_sub(gain), quality);
+    pub fn push_final(&mut self, progress: u16, quality: u16) {
+        self.add(self.scale.current_units(progress), quality);
     }
 
     #[inline]
@@ -235,7 +237,6 @@ mod tests {
                 1..5 => 16 * rng.random_range(1..=9) + rng.random_range(0..=2) - 1,
                 _ => rng.random_range(0..=150),
             };
-            // One progress unit is 3 Progress.
             let settings = solver_settings(3 * num_units, 10);
             let scale = ProgressScale::new(&settings);
             let last = usize::from(num_units);
@@ -256,17 +257,19 @@ mod tests {
                         2 => rng.random_range(0..=last.min(20)),
                         _ => rng.random_range(0..=last),
                     };
+                    // One progress unit is 3 Progress.
+                    let progress = 3 * gain as u16;
                     let quality = rng.random_range(0..=max_value);
                     if !curves.is_empty() && rng.random_bool(0.6) {
                         let (curve, child) = &curves[rng.random_range(0..curves.len())];
-                        builder.push(*curve, gain, quality);
+                        builder.push(*curve, progress, quality);
                         for missing_units in 0..=last {
                             let value = child[missing_units.saturating_sub(gain)];
                             let value = value.map(|value| value.saturating_add(quality));
                             expected[missing_units] = expected[missing_units].max(value);
                         }
                     } else {
-                        builder.push_final(gain, quality);
+                        builder.push_final(progress, quality);
                         for value in &mut expected[..=gain] {
                             *value = (*value).max(Some(quality));
                         }

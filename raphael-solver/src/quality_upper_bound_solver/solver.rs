@@ -289,10 +289,9 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 self.context.durability_cost,
                 self.context.largest_progress_increase,
             ) {
-                let gain = self.context.scale.round_up(progress);
                 if !new_state.is_final(self.context.durability_cost) {
                     if let Some(child_curve) = self.lookup_slot(&new_state) {
-                        curve_builder.push(child_curve, gain, quality);
+                        curve_builder.push(child_curve, progress, quality);
                     } else {
                         return Err(internal_error!(
                             "Required precompute state does not exist.",
@@ -303,7 +302,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                         ));
                     }
                 } else if progress != 0 {
-                    curve_builder.push_final(gain, quality);
+                    curve_builder.push_final(progress, quality);
                 }
                 if curve_builder.is_maximal(max_useful_quality) {
                     break;
