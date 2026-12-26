@@ -167,7 +167,7 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
                 let arc = Arc {
                     start: 0,
                     delay: NonZeroU16::MIN,
-                    child: RowId(0),
+                    child: FillRow(0),
                     gain,
                     quality,
                 };
@@ -547,9 +547,9 @@ fn a_layout_whose_size_overflows_does_not_fit() {
             origins: vec![0],
         },
     };
-    assert!(layout(1).fitting().is_some());
+    assert!(layout(1).fits());
     // Two slots of this size add up to 0 if the sum wraps.
-    assert!(layout(1 << (usize::BITS - 1)).fitting().is_none());
+    assert!(!layout(1 << (usize::BITS - 1)).fits());
 }
 
 #[test]

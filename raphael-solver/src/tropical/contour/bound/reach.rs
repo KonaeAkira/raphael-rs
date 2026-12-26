@@ -3,7 +3,7 @@
 //! Rows that differ only in effects on quality are merged, because there are far fewer of those.
 //! A merged row has the moves of all its rows, so the result can be too high but never too low.
 //! Formal verification therefore does not depend on which rows are merged.
-use super::{Lanes, Refusal, Row, W, policy, strip::Strip};
+use super::{Lanes, Refusal, Rows, W, policy, strip::Strip};
 use crate::tropical::skyline::{self, Skyline};
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::{Effects, SpecialQualityState};
@@ -76,17 +76,16 @@ impl Walk {
 struct Merged(Vec<Vec<Move>>);
 
 impl Merged {
-    fn new(rows: &[Row]) -> Self {
+    fn new(rows: &Rows) -> Self {
         let mut index = FxHashMap::default();
-        let ids: Vec<usize> = rows
-            .iter()
-            .map(|row| {
-                let next = index.len();
-                *index.entry(row.group).or_insert(next)
-            })
-            .collect();
+        let mut ids = vec![0; rows.filled.len()];
+        for &row in &rows.by_id {
+            let row = usize::from(row);
+            let next = index.len();
+            ids[row] = *index.entry(rows.filled[row].group).or_insert(next);
+        }
         let mut merged = vec![Vec::new(); index.len()];
-        for (row, &id) in rows.iter().zip(&ids) {
+        for (row, &id) in rows.filled.iter().zip(&ids) {
             for arc in row.arcs.iter() {
                 let child = ids[usize::from(arc.child)];
                 // Skip a move that adds no progress and stays in the same row.
@@ -228,8 +227,8 @@ struct Reach {
 }
 
 impl Reach {
-    fn new(rows: &[Row], stop: &AtomicFlag) -> Result<Result<Self, Refusal>, SolverException> {
-        let h = rows[0].limit as usize;
+    fn new(rows: &Rows, stop: &AtomicFlag) -> Result<Result<Self, Refusal>, SolverException> {
+        let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
         let merged = Merged::new(rows);
         let mut table = match Values::new(merged.0.len(), h) {
             Ok(table) => table,
@@ -267,13 +266,13 @@ impl Reach {
     }
 }
 
-/// The columns of each layer up to the budget of the root, which must be the first row. The first
-/// column never decreases from one layer to the next.
+/// The columns of each layer up to the budget of the root. The first column never decreases from
+/// one layer to the next.
 ///
 /// Return `NoSolution` if `Reach` shows that no macro makes the progress of `target`. The limits of
 /// `Reach` can be too high, so the table can still show this for other crafts.
 pub(super) fn strips(
-    rows: &[Row],
+    rows: &Rows,
     target: usize,
     stop: &AtomicFlag,
 ) -> Result<Result<Vec<Strip>, Refusal>, SolverException> {
@@ -294,7 +293,7 @@ pub(super) fn strips(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Arc, Code, Graph, Grid, Layout, RowId, Specialists, Table};
+    use super::super::{Arc, Code, FillRow, Graph, Grid, Layout, Row, Specialists, Table};
     use super::*;
     use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS};
     use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
@@ -319,7 +318,7 @@ mod tests {
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
-            child: RowId(child),
+            child: FillRow(child),
             gain,
             delay: delay.try_into().unwrap(),
             start,
@@ -327,7 +326,13 @@ mod tests {
         }
     }
 
-    fn reach(rows: &[Row]) -> Reach {
+    /// Rows for which `FillRow` and `RowId` are the same order.
+    fn rows(filled: Vec<Row>) -> Rows {
+        let by_id = (0..filled.len() as u32).map(FillRow).collect();
+        Rows { filled, by_id }
+    }
+
+    fn reach(rows: &Rows) -> Reach {
         Reach::new(rows, &AtomicFlag::new()).unwrap().unwrap()
     }
 
@@ -364,7 +369,7 @@ mod tests {
                 let (delay, start) = (rng.random_range(1..=20), rng.random_range(0..=30));
                 arc(child, gain, delay, start)
             };
-            let mut rows: Vec<_> = (0..n)
+            let filled = (0..n)
                 .map(|i| Row {
                     limit: h,
                     group: group(i as i32),
@@ -374,9 +379,10 @@ mod tests {
                     },
                 })
                 .collect();
-            let from_root = reference(&rows, Walk::ToState);
+            let mut rows = rows(filled);
+            let from_root = reference(&rows.filled, Walk::ToState);
             let from_root: Vec<_> = from_root.iter().map(|row| Most(row[0])).collect();
-            let from_any = reference(&rows, Walk::FromState);
+            let from_any = reference(&rows.filled, Walk::FromState);
             let of_macro = Most(from_any[h as usize][0]);
             let from_any: Vec<_> = (from_any.iter())
                 .map(|row| Most(*row.iter().max().unwrap()))
@@ -387,7 +393,7 @@ mod tests {
             assert_eq!(exact.from_any, from_any);
             assert_eq!(exact.of_macro, of_macro);
 
-            for row in &mut rows {
+            for row in &mut rows.filled {
                 row.group = group(rng.random_range(0..3));
             }
             let merged = reach(&rows);
@@ -482,7 +488,7 @@ mod tests {
 
     #[test]
     fn an_action_before_a_state_can_need_more_budget_than_the_walk_used() {
-        let reach = reach(&[row(10, vec![arc(0, 50, 2, 10)])]);
+        let reach = reach(&rows(vec![row(10, vec![arc(0, 50, 2, 10)])]));
         assert_eq!(reach.from_root[..5], [0, 0, 50, 50, 100].map(Most));
         assert_eq!(reach.from_any[9..], [0, 50].map(Most));
         assert_eq!(reach.of_macro, Most(50));
@@ -493,7 +499,7 @@ mod tests {
     #[test]
     fn a_craft_without_enough_budget_has_no_solution() {
         // Five actions fit in the budget.
-        let rows = [row(10, vec![arc(0, 50, 2, 2)])];
+        let rows = rows(vec![row(10, vec![arc(0, 50, 2, 2)])]);
         let stop = AtomicFlag::new();
         assert!(matches!(strips(&rows, 250, &stop), Ok(Ok(_))));
         let result = strips(&rows, 251, &stop);
@@ -502,7 +508,7 @@ mod tests {
 
     #[test]
     fn a_saturated_limit_keeps_every_column() {
-        let strip = reach(&[row(4, vec![arc(0, 40_000, 1, 1)])]).strip(2, 70_000);
+        let strip = reach(&rows(vec![row(4, vec![arc(0, 40_000, 1, 1)])])).strip(2, 70_000);
         assert!(strip.contains(0) && strip.contains(70_000));
     }
 
@@ -510,7 +516,7 @@ mod tests {
     fn cancellation_abandons_strip_construction() {
         let stop = AtomicFlag::new();
         stop.set();
-        let result = strips(&[row(419, Vec::new())], 112, &stop);
+        let result = strips(&rows(vec![row(419, Vec::new())]), 112, &stop);
         assert!(matches!(result, Err(SolverException::Interrupted)));
     }
 }
