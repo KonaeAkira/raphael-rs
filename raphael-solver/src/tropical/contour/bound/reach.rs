@@ -3,9 +3,9 @@
 //! Rows that differ only in effects on quality are merged, because there are far fewer of those.
 //! A merged row has the moves of all its rows, so the result can be too high but never too low.
 //! Formal verification therefore does not depend on which rows are merged.
-use super::{Lanes, Refusal, Rows, W, policy, strip::Strip};
+use super::{Lanes, Refusal, Rows, TableError, W, policy, strip::Strip};
+use crate::AtomicFlag;
 use crate::tropical::skyline::{self, Skyline};
-use crate::{AtomicFlag, SolverException};
 use raphael_sim::{Effects, SpecialQualityState};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -108,16 +108,11 @@ impl Merged {
     }
 
     /// Compute the most progress of a walk from each row with each budget.
-    fn fill(
-        &self,
-        walk: Walk,
-        table: &mut Values,
-        stop: &AtomicFlag,
-    ) -> Result<(), SolverException> {
+    fn fill(&self, walk: Walk, table: &mut Values, stop: &AtomicFlag) -> Result<(), TableError> {
         table.reset();
         for t in (0..table.stride - W).step_by(W) {
             if stop.is_set() {
-                return Err(SolverException::Interrupted);
+                return Err(TableError::Interrupted);
             }
             // A move with a delay below `W` reads this block. Every delay is positive, so each
             // round completes at least one more budget, and the last round changes nothing.
@@ -227,13 +222,10 @@ struct Reach {
 }
 
 impl Reach {
-    fn new(rows: &Rows, stop: &AtomicFlag) -> Result<Result<Self, Refusal>, SolverException> {
+    fn new(rows: &Rows, stop: &AtomicFlag) -> Result<Self, TableError> {
         let h = rows.filled[usize::from(rows.by_id[0])].limit as usize;
         let merged = Merged::new(rows);
-        let mut table = match Values::new(merged.0.len(), h) {
-            Ok(table) => table,
-            Err(reason) => return Ok(Err(reason)),
-        };
+        let mut table = Values::new(merged.0.len(), h)?;
         merged.fill(Walk::ToState, &mut table, stop)?;
         let start = table.position(0, 0);
         let from_root = (table.values[start..=start + h].iter())
@@ -247,11 +239,11 @@ impl Reach {
                 *most = value.max(*most);
             }
         }
-        Ok(Ok(Self {
+        Ok(Self {
             from_root,
             from_any: from_any.into_iter().map(Most).collect(),
             of_macro,
-        }))
+        })
     }
 
     /// The columns of the layer with budget `t`. A state in this layer still needs at least
@@ -275,20 +267,17 @@ pub(super) fn strips(
     rows: &Rows,
     target: usize,
     stop: &AtomicFlag,
-) -> Result<Result<Vec<Strip>, Refusal>, SolverException> {
-    let reach = match Reach::new(rows, stop)? {
-        Ok(reach) => reach,
-        Err(reason) => return Ok(Err(reason)),
-    };
+) -> Result<Vec<Strip>, TableError> {
+    let reach = Reach::new(rows, stop)?;
     if reach.of_macro.within(target) < target {
-        return Err(SolverException::NoSolution);
+        return Err(TableError::NoSolution);
     }
     let strips: Vec<_> = (0..reach.from_any.len())
         .map(|t| reach.strip(t, target))
         .collect();
     // `relax_strip` subtracts the first column of an earlier layer from that of a later one.
     debug_assert!(strips.is_sorted_by_key(|strip| strip.lo()));
-    Ok(Ok(strips))
+    Ok(strips)
 }
 
 #[cfg(test)]
@@ -333,7 +322,7 @@ mod tests {
     }
 
     fn reach(rows: &Rows) -> Reach {
-        Reach::new(rows, &AtomicFlag::new()).unwrap().unwrap()
+        Reach::new(rows, &AtomicFlag::new()).unwrap()
     }
 
     /// One budget and one row at a time.
@@ -424,16 +413,15 @@ mod tests {
             sim.max_progress = rng.random_range(100..=1500);
             sim.adversarial = rng.random();
             let settings = CheckedSettings::new(settings).unwrap();
-            let graph = Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT)
-                .unwrap()
-                .unwrap();
+            let graph =
+                Graph::compile(settings, &stop, Specialists::Exact, policy::GRAPH_LIMIT).unwrap();
             let grid = Grid {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
             };
             let mut plan = match graph.plan(grid, &stop) {
-                Err(SolverException::NoSolution) => continue,
-                plan => plan.unwrap().unwrap(),
+                Err(TableError::NoSolution) => continue,
+                plan => plan.unwrap(),
             };
             tables += 1;
             let limit = reach(&plan.rows).from_any;
@@ -447,7 +435,7 @@ mod tests {
             plan.layout =
                 Layout::plan(&plan.rows, &plan.schedule.strips, NonZeroUsize::MIN).unwrap();
             let plan = plan.fitting().ok().unwrap();
-            let table = Table::build(plan, &stop).unwrap().ok().unwrap();
+            let table = Table::build(plan, &stop).ok().unwrap();
             for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
                 for row in table.values[layer[0]..layer[1]].chunks(every_column.width()) {
                     let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
@@ -501,9 +489,9 @@ mod tests {
         // Five actions fit in the budget.
         let rows = rows(vec![row(10, vec![arc(0, 50, 2, 2)])]);
         let stop = AtomicFlag::new();
-        assert!(matches!(strips(&rows, 250, &stop), Ok(Ok(_))));
+        assert!(strips(&rows, 250, &stop).is_ok());
         let result = strips(&rows, 251, &stop);
-        assert!(matches!(result, Err(SolverException::NoSolution)));
+        assert!(matches!(result, Err(TableError::NoSolution)));
     }
 
     #[test]
@@ -517,6 +505,6 @@ mod tests {
         let stop = AtomicFlag::new();
         stop.set();
         let result = strips(&rows(vec![row(419, Vec::new())]), 112, &stop);
-        assert!(matches!(result, Err(SolverException::Interrupted)));
+        assert!(matches!(result, Err(TableError::Interrupted)));
     }
 }

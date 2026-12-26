@@ -258,7 +258,6 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         Specialists::Exact,
         policy::GRAPH_LIMIT,
     )
-    .unwrap()
     .unwrap();
     let grid = Grid {
         cp_step: 1,
@@ -359,9 +358,8 @@ mod priced_examples {
             assert_eq!(bound.nodes.relaxation, expected);
             assert!(bound.table.blocks.layers.get() > 1);
 
-            let compile = |specialists, node_limit| {
-                Graph::compile(settings, &stop, specialists, node_limit).unwrap()
-            };
+            let compile =
+                |specialists, node_limit| Graph::compile(settings, &stop, specialists, node_limit);
             let limit = compile(priced, policy::GRAPH_LIMIT)
                 .unwrap()
                 .exact_node_limit(policy::WIDTHS[0], &stop)
@@ -416,7 +414,6 @@ mod priced_examples {
                     priced,
                     policy::GRAPH_LIMIT,
                 )
-                .unwrap()
                 .unwrap();
                 let table = graph.try_grid(grid, layers, &stop).unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
