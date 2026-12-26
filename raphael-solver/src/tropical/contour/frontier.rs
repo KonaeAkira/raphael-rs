@@ -191,6 +191,20 @@ impl Frontier {
         Ok(())
     }
 
+    /// Aeneas cannot translate a loop with `?` inside another loop, so this is separate from
+    /// `collect`.
+    fn accept_all(
+        &mut self,
+        expansion: Expansion,
+        trace: &Trace,
+        batch: &[Label],
+    ) -> Result<(), TryReserveError> {
+        for child in batch {
+            self.accept(expansion, trace, *child)?;
+        }
+        Ok(())
+    }
+
     pub fn collect(
         &mut self,
         expansion: Expansion,
@@ -200,9 +214,7 @@ impl Frontier {
     ) -> Result<(), TryReserveError> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            for child in batch {
-                self.accept(expansion, trace, *child)?;
-            }
+            self.accept_all(expansion, trace, batch)?;
         }
         Ok(())
     }

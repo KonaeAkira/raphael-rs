@@ -51,11 +51,7 @@ impl SearchState {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         let mut queued = self.frontier.pending.advance();
-        for chunk in self.saved.take(depth).chunks {
-            for label in chunk {
-                queued.layer.push(label)?;
-            }
-        }
+        queued.layer.push_list(self.saved.take(depth))?;
         let mut sources = layers::into_sources(queued, cut, solver.quality_bound.ceiling())?;
         self.frontier
             .admit(depth, &mut sources, solver.quality_bound.ceiling())?;

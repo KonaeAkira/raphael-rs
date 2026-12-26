@@ -92,6 +92,24 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups[EffectsKey::new(label.effects()).group()].push(label)
     }
 
+    /// Add the labels of `list`. Each chunk is freed before the next one is copied.
+    ///
+    /// Aeneas cannot translate a loop with `?` inside another loop or before other code, so
+    /// `push_list` and `push_all` have one loop each and only return `Ok(())` after it.
+    pub fn push_list(&mut self, list: LabelList<L>) -> Result<(), TryReserveError> {
+        for chunk in list.chunks {
+            self.push_all(&chunk)?;
+        }
+        Ok(())
+    }
+
+    fn push_all(&mut self, labels: &[L]) -> Result<(), TryReserveError> {
+        for &label in labels {
+            self.push(label)?;
+        }
+        Ok(())
+    }
+
     // The closure makes formal verification easier than a method path does.
     #[expect(clippy::redundant_closure_for_method_calls)]
     pub fn count(&self) -> usize {
