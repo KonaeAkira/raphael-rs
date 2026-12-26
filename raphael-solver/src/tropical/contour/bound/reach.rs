@@ -440,6 +440,7 @@ mod tests {
             plan.schedule.strips.fill(every_column);
             plan.layout =
                 Layout::plan(&plan.rows, &plan.schedule.strips, NonZeroUsize::MIN).unwrap();
+            let plan = plan.fitting().ok().unwrap();
             let table = Table::build(plan, &stop).unwrap().ok().unwrap();
             for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
                 for row in table.values[layer[0]..layer[1]].chunks(every_column.width()) {

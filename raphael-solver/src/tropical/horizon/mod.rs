@@ -40,6 +40,10 @@ const MAXIMUM_TABLE_BYTES: usize = 1300 << 20;
 const CHUNK: usize = 96;
 /// Build the pooled bound before a length that is expected to expand more labels than this.
 const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
+/// The number of cell updates (see `Plan::work`) that filling Contour's table does in the time in
+/// which Horizon expands one label. This is the median of 476 crafts in a native build on a GitHub
+/// runner.
+const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
 
@@ -235,6 +239,28 @@ fn forecast_large(attempts: &[Attempt]) -> bool {
     predicted > LARGE_LENGTH
 }
 
+/// Whether to build Contour's bound now, because quality is required and the search has cost as
+/// much as filling the table of the bound. A craft that Horizon solves sooner pays at most for the
+/// plan. If lower quality is allowed then `search` checks the bound before a length instead.
+fn quality_bound_is_due(
+    query: &Query<'_>,
+    bound: LayerBound<'_>,
+    stats: &Statistics,
+) -> Result<bool, SolverException> {
+    // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
+    let small = if cfg!(test) { 0 } else { bound.layer_size() };
+    if stats.expanded_labels <= small
+        || query.settings().allow_non_max_quality_solutions
+        || query.cached_quality_bound().is_some()
+    {
+        return Ok(false);
+    }
+    let updates = (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL);
+    // If no table fits then the bound costs nothing, and `search` stops once its work slows.
+    let work = query.quality_bound_work()?;
+    Ok(work.is_none_or(|work| updates >= work))
+}
+
 /// A length that has no solution.
 #[derive(Clone, Copy)]
 struct Attempt {
@@ -258,7 +284,7 @@ fn stalled(attempts: &[Attempt], bounds: usize) -> bool {
 
 pub(super) enum HorizonResult {
     Solved(Candidate),
-    /// Only the query's cached bound and the counters survive a handoff.
+    /// Only the query's plan or bound and the counters survive a handoff.
     Handoff,
 }
 
@@ -379,13 +405,13 @@ impl<'a> HorizonSolver<'a> {
         let mut price_slow = cfg!(test);
         for horizon in lengths {
             let stalled = stalled(&attempts, self.optional_bounds());
-            let untested =
-                query.cached_quality_bound().is_none() && settings.allow_non_max_quality_solutions;
-            if stalled && !untested {
+            let has_quality_bound = query.cached_quality_bound().is_some();
+            if stalled && has_quality_bound {
                 return Ok(HorizonResult::Handoff);
             }
             let large =
                 stats.expanded_labels > self.bound.layer_size() || forecast_large(&attempts);
+            let untested = !has_quality_bound && settings.allow_non_max_quality_solutions;
             let probe = untested && (stalled || horizon - first >= MISSES || large);
             if probe && !query.quality_bound(stats)?.root_may_reach_cap() {
                 return Ok(HorizonResult::Handoff);
@@ -474,7 +500,8 @@ impl<'a> HorizonSolver<'a> {
                             }
                         }
                     }
-                    if pending.exceeds_limit() {
+                    let due = best.is_none() && quality_bound_is_due(query, bound, stats)?;
+                    if due || pending.exceeds_limit() {
                         let quality_bound = query.quality_bound(stats)?;
                         if !quality_bound.root_may_reach_cap() {
                             return Ok(HorizonResult::Handoff);

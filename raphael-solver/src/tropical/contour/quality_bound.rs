@@ -1,18 +1,18 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
-    CheckedSettings, Effects, Query, SimulationState, Statistics,
-    bound::{self, Frozen, Refusal},
+    Effects, SimulationState, Statistics,
+    bound::{self, Frozen, PlannedBound, Refusals},
 };
-use crate::SolverException;
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
+use crate::{AtomicFlag, SolverException};
 use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     table: Option<bound::Bound>,
     /// Why better tables were not built.
-    refusals: Vec<Refusal>,
+    refusals: Refusals,
 }
 
 #[derive(Clone, Copy)]
@@ -54,20 +54,13 @@ impl Ceiling {
 impl PooledQualityBound {
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
-        query: &Query<'_>,
+        planned: PlannedBound,
+        stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
-        Self::construct(query.settings(), query.stop(), stats)
-    }
-
-    fn construct(
-        settings: CheckedSettings,
-        stop: &crate::AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<Self, SolverException> {
-        let sim = settings.simulator_settings;
-        let (table, refusals) = bound::Bound::construct(settings, stop, stats)?;
+        let sim = planned.settings().simulator_settings;
+        let (table, refusals) = planned.build(stop, stats)?;
         if table.is_none() {
             log::warn!("Searching without a pooled bound: {refusals:?}");
         }
@@ -86,9 +79,8 @@ impl PooledQualityBound {
         })
     }
 
-    /// Whether a better table may fit once other memory is free.
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
-        self.refusals.contains(&Refusal::OutOfMemory)
+        self.refusals.out_of_memory()
     }
 
     #[cfg(test)]
@@ -96,15 +88,7 @@ impl PooledQualityBound {
         Self {
             ceiling: Ceiling::without_table(target),
             table: None,
-            refusals: vec![Refusal::TableTooLarge],
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::tropical) fn out_of_memory(target: u16) -> Self {
-        Self {
-            refusals: vec![Refusal::OutOfMemory, Refusal::GraphTooLarge],
-            ..Self::unavailable(target)
+            refusals: Refusals::table_too_large(),
         }
     }
 

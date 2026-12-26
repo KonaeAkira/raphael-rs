@@ -353,7 +353,8 @@ mod priced_examples {
         for (max_progress, expected) in [(2500, Specialists::Exact), (16000, priced)] {
             settings.simulator_settings.max_progress = max_progress;
             let settings = CheckedSettings::new(settings).unwrap();
-            let (bound, _) = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
+            let planned = PlannedBound::new(settings, &stop).unwrap();
+            let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.unwrap();
             assert_eq!(bound.graph.relaxation, expected);
             assert!(bound.table.blocks.layers.get() > 1);
@@ -636,7 +637,8 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
                 ..SimulationState::new(sim)
             };
             let settings = CheckedSettings::new(s).unwrap();
-            let (bound, _) = Bound::construct(settings, &stop, &mut Statistics::default()).unwrap();
+            let planned = PlannedBound::new(settings, &stop).unwrap();
+            let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.unwrap();
             for quality in [0, target / 2, target] {
                 assert_eq!(bound.upper(SimulationState { quality, ..state }), None);

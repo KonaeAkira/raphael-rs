@@ -1,8 +1,14 @@
-use std::{cell::OnceCell, ops::Deref};
+use std::{
+    cell::{Cell, OnceCell},
+    ops::Deref,
+};
 
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
-use super::{Statistics, contour::PooledQualityBound};
+use super::{
+    Statistics,
+    contour::{PlannedBound, PooledQualityBound},
+};
 use crate::{AtomicFlag, SolverException, SolverSettings};
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
@@ -64,6 +70,8 @@ pub(super) struct Query<'a> {
     settings: CheckedSettings,
     stop: &'a AtomicFlag,
     progress: &'a dyn Fn(usize),
+    /// The plan of the bound, from `quality_bound_work` until the bound is built.
+    planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
 }
 
@@ -92,6 +100,7 @@ impl<'a> Query<'a> {
             settings: CheckedSettings::new(settings)?,
             stop,
             progress,
+            planned: Cell::new(None),
             quality_bound: OnceCell::new(),
         })
     }
@@ -112,6 +121,21 @@ impl<'a> Query<'a> {
         self.quality_bound.get()
     }
 
+    fn take_plan(&self) -> Result<PlannedBound, SolverException> {
+        match self.planned.take() {
+            Some(planned) => Ok(planned),
+            None => PlannedBound::new(self.settings, self.stop),
+        }
+    }
+
+    /// See `PlannedBound::work`.
+    pub(super) fn quality_bound_work(&self) -> Result<Option<u64>, SolverException> {
+        let planned = self.take_plan()?;
+        let work = planned.work();
+        self.planned.set(Some(planned));
+        Ok(work)
+    }
+
     // A cache hit must not charge construction work to the second search.
     pub(super) fn quality_bound(
         &self,
@@ -120,7 +144,8 @@ impl<'a> Query<'a> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
-                let built = PooledQualityBound::build(self, stats)?;
+                let planned = self.take_plan()?;
+                let built = PooledQualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
         };
@@ -130,24 +155,27 @@ impl<'a> Query<'a> {
         Ok(quality_bound)
     }
 
-    /// Drop the bound if it ran out of memory, so that `quality_bound` builds it again. Call this
-    /// once Horizon has freed its tables.
+    /// Drop the plan and the bound if they ran out of memory, so that `quality_bound` makes them
+    /// again. Call this once Horizon has freed its tables.
     pub(super) fn drop_bound_if_out_of_memory(&mut self) {
+        let planned = self.planned.get_mut();
+        if planned
+            .as_ref()
+            .is_some_and(PlannedBound::ran_out_of_memory)
+        {
+            *planned = None;
+        }
         let bound = self.quality_bound.get();
         if bound.is_some_and(PooledQualityBound::ran_out_of_memory) {
             self.quality_bound.take();
         }
     }
 
+    /// A query whose plan ran out of memory.
     #[cfg(test)]
     pub(super) fn without_memory(self) -> Self {
-        assert!(
-            self.quality_bound
-                .set(PooledQualityBound::out_of_memory(
-                    self.settings.max_quality()
-                ))
-                .is_ok()
-        );
+        let planned = self.take_plan().unwrap().without_memory();
+        self.planned.set(Some(planned));
         self
     }
 

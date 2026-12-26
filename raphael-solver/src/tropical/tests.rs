@@ -106,12 +106,15 @@ fn a_bound_that_ran_out_of_memory_is_built_again() {
     let mut too_large = query().without_table();
     too_large.drop_bound_if_out_of_memory();
     assert!(too_large.cached_quality_bound().is_some());
-    let mut without_memory = query().without_memory();
-    without_memory.drop_bound_if_out_of_memory();
-    assert!(without_memory.cached_quality_bound().is_none());
     let mut stats = Statistics::default();
-    let bound = without_memory.quality_bound(&mut stats).unwrap();
-    assert!(!bound.ran_out_of_memory() && stats.bound_values > 0);
+    let planned = query().without_memory();
+    let built = query().without_memory();
+    assert!(built.quality_bound(&mut stats).unwrap().ran_out_of_memory());
+    for mut query in [planned, built] {
+        query.drop_bound_if_out_of_memory();
+        assert!(query.cached_quality_bound().is_none());
+        assert!(!query.quality_bound(&mut stats).unwrap().ran_out_of_memory());
+    }
 }
 
 #[test]

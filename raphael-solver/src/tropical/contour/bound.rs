@@ -17,6 +17,7 @@ use crate::tropical::repair::Repair;
 use crate::tropical::skyline::{self, Skyline};
 use crate::tropical::state_block::{StateBlock, StatesAfter};
 use crate::tropical::{CheckedSettings, Statistics};
+use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -802,6 +803,124 @@ struct Plan {
     layout: Layout,
 }
 
+/// A plan whose table has at most `TABLE_CELLS` cells. Only `Plan::fitting` creates one.
+struct FittingPlan(Plan);
+
+impl Plan {
+    #[expect(clippy::result_large_err, reason = "the caller tries another layout")]
+    fn fitting(self) -> Result<FittingPlan, Self> {
+        if self.layout.fitting().is_some() {
+            Ok(FittingPlan(self))
+        } else {
+            Err(self)
+        }
+    }
+
+    /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
+    /// cell at most once for each arc. This does not count the copies that `store` makes.
+    fn work(&self) -> u64 {
+        let mut arcs = Vec::with_capacity(self.rows.len() + 1);
+        arcs.push(0);
+        for row in &self.rows {
+            arcs.push(arcs[arcs.len() - 1] + row.arcs.iter().count() as u64);
+        }
+        (self.layout.live.iter().zip(&self.schedule.strips))
+            .map(|(&live, strip)| arcs[live] * strip.width() as u64)
+            .sum()
+    }
+}
+
+/// The reason for each graph and table that was refused before the accepted one.
+#[derive(Debug, Default)]
+pub(super) struct Refusals(Vec<Refusal>);
+
+impl Refusals {
+    #[cfg(test)]
+    pub(super) fn table_too_large() -> Self {
+        Self(vec![Refusal::TableTooLarge])
+    }
+
+    /// Whether a better table may fit once other memory is free.
+    pub(super) fn out_of_memory(&self) -> bool {
+        self.0.contains(&Refusal::OutOfMemory)
+    }
+}
+
+/// The first graph and plan that were accepted, with what was made from the plan.
+struct Selection<T> {
+    accepted: Option<(Graph, T)>,
+    refusals: Refusals,
+}
+
+/// The first table that fits, before it is filled.
+pub(in crate::tropical) struct PlannedBound {
+    settings: CheckedSettings,
+    first: Selection<FittingPlan>,
+    work: Option<u64>,
+}
+
+impl PlannedBound {
+    pub(in crate::tropical) fn new(
+        settings: CheckedSettings,
+        stop: &AtomicFlag,
+    ) -> Result<Self, SolverException> {
+        let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
+        let mut first = Bound::select(settings, stop, |plan| Ok(Ok(plan)))?;
+        let work = first.accepted.as_mut().map(|(graph, FittingPlan(plan))| {
+            // The rows hold what the fill needs. Only the check in tests reads the edges.
+            if !cfg!(test) {
+                graph.edges = Vec::new();
+            }
+            plan.work()
+        });
+        Ok(Self {
+            settings,
+            first,
+            work,
+        })
+    }
+
+    pub(super) fn settings(&self) -> CheckedSettings {
+        self.settings
+    }
+
+    /// See `Plan::work`. Return `None` if no table fits.
+    pub(in crate::tropical) fn work(&self) -> Option<u64> {
+        self.work
+    }
+
+    pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
+        self.first.refusals.out_of_memory()
+    }
+
+    #[cfg(test)]
+    pub(in crate::tropical) fn without_memory(mut self) -> Self {
+        self.first.refusals.0.push(Refusal::OutOfMemory);
+        self
+    }
+
+    pub(super) fn build(
+        self,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<(Option<Bound>, Refusals), SolverException> {
+        let Selection { accepted, refusals } = self.first;
+        let Some((graph, plan)) = accepted else {
+            return Ok((None, refusals));
+        };
+        if let Ok(table) = Table::build(plan, stop)? {
+            return Ok((Some(graph.finish(table, stats)), refusals));
+        }
+        // There was not enough memory for this table. Fill the first one for which there is. This
+        // compiles the graphs again.
+        drop(graph);
+        let Selection { accepted, refusals } =
+            Bound::select(self.settings, stop, |plan| Table::build(plan, stop))?;
+        let bound = accepted.map(|(graph, table)| graph.finish(table, stats));
+        Ok((bound, refusals))
+    }
+}
+
 pub(super) struct Bound {
     graph: Graph,
     table: Table,
@@ -1210,9 +1329,8 @@ impl Graph {
     #[cfg(test)]
     fn try_grid(&self, grid: Grid, layers: usize, stop: &AtomicFlag) -> Option<Table> {
         let plan = self.plan(grid, stop).ok()?.ok()?;
-        Table::build(plan.with_blocks(layers.try_into().ok()?)?, stop)
-            .ok()?
-            .ok()
+        let plan = plan.with_blocks(layers.try_into().ok()?)?.fitting().ok()?;
+        Table::build(plan, stop).ok()?.ok()
     }
 
     /// The most nodes with which the smallest table of the exact graph is likely to fit.
@@ -1246,13 +1364,19 @@ impl Graph {
     // tighter bound than single layers at 2 CP, because a block rounds the
     // budget up once per lookup and the CP step rounds it on every arc. They
     // also fill twice as many layers, and trying them first was slower overall
-    // in measurements. `refusals` gets the reason for each table that is refused.
-    fn choose(
+    // in measurements. Return the first plan that `accept` takes. `refusals` gets
+    // the reason for each table that is refused.
+    fn choose<T>(
         &self,
         progress_scale: i32,
         stop: &AtomicFlag,
-        refusals: &mut Vec<Refusal>,
-    ) -> Result<Option<Table>, SolverException> {
+        refusals: &mut Refusals,
+        accept: &impl Fn(FittingPlan) -> Result<Result<T, (Refusal, Plan)>, SolverException>,
+    ) -> Result<Option<T>, SolverException> {
+        let accept = |plan: Plan| match plan.fitting() {
+            Ok(plan) => accept(plan),
+            Err(plan) => Ok(Err((Refusal::TableTooLarge, plan))),
+        };
         let mut plans = Vec::with_capacity(policy::QUANTA.len());
         for cp_step in policy::QUANTA {
             let grid = Grid {
@@ -1262,14 +1386,14 @@ impl Graph {
             let plan = match self.plan(grid, stop)? {
                 Ok(plan) => plan,
                 Err(reason) => {
-                    refusals.push(reason);
+                    refusals.0.push(reason);
                     continue;
                 }
             };
-            match Table::build(plan, stop)? {
-                Ok(table) => return Ok(Some(table)),
+            match accept(plan)? {
+                Ok(accepted) => return Ok(Some(accepted)),
                 Err((reason, plan)) => {
-                    refusals.push(reason);
+                    refusals.0.push(reason);
                     plans.push(plan);
                 }
             }
@@ -1278,13 +1402,13 @@ impl Graph {
             let largest = policy::BLOCK_CP / plan.schedule.budget.grid.cp_step;
             for layers in (2..=largest as usize).filter_map(NonZeroUsize::new) {
                 let Some(planned) = plan.with_blocks(layers) else {
-                    refusals.push(Refusal::TableTooLarge);
+                    refusals.0.push(Refusal::TableTooLarge);
                     break;
                 };
-                match Table::build(planned, stop)? {
-                    Ok(table) => return Ok(Some(table)),
+                match accept(planned)? {
+                    Ok(accepted) => return Ok(Some(accepted)),
                     Err((reason, refused)) => {
-                        refusals.push(reason);
+                        refusals.0.push(reason);
                         plan = refused;
                     }
                 }
@@ -1463,24 +1587,25 @@ impl Plan {
         }
         Ok(())
     }
+}
 
+impl FittingPlan {
     fn fill(&self, stop: &AtomicFlag) -> Result<Result<Vec<Code>, Refusal>, SolverException> {
+        let Self(plan) = self;
         if stop.is_set() {
             return Err(SolverException::Interrupted);
         }
-        let Some(layout) = self.layout.fitting() else {
-            return Ok(Err(Refusal::TableTooLarge));
-        };
-        let len = self.layout.stored();
+        let layout = FittingLayout(&plan.layout);
+        let len = plan.layout.stored();
         let mut values = Vec::new();
         if values.try_reserve_exact(len).is_err() {
             return Ok(Err(Refusal::OutOfMemory));
         }
         // Use all threads, because this is the first write to up to 1 GiB of memory.
         values.par_extend(rayon::iter::repeat_n(Code::CANNOT_FINISH, len));
-        if self.layout.blocks.store_each_layer() {
-            self.fill_all(stop, &mut values)?;
-        } else if let Err(reason) = self.fill_blocks(layout, stop, &mut values)? {
+        if plan.layout.blocks.store_each_layer() {
+            plan.fill_all(stop, &mut values)?;
+        } else if let Err(reason) = plan.fill_blocks(layout, stop, &mut values)? {
             return Ok(Err(reason));
         }
         Ok(Ok(values))
@@ -1500,10 +1625,12 @@ impl Table {
     // Return the plan with the reason if it is refused, so that the caller
     // can try another layout.
     fn build(
-        plan: Plan,
+        plan: FittingPlan,
         stop: &AtomicFlag,
     ) -> Result<Result<Self, (Refusal, Plan)>, SolverException> {
-        Ok(match plan.fill(stop)? {
+        let filled = plan.fill(stop)?;
+        let FittingPlan(plan) = plan;
+        Ok(match filled {
             Ok(values) => Ok(Self {
                 schedule: plan.schedule,
                 states: plan.layout.states,
@@ -1594,17 +1721,16 @@ impl FrozenBound for Frozen<'_> {
 impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
-        Self::construct(query.settings(), query.stop(), stats)
-            .ok()?
-            .0
+        let planned = PlannedBound::new(query.settings(), query.stop()).ok()?;
+        planned.build(query.stop(), stats).ok()?.0
     }
 
-    /// Also return the reason for each graph and table that was refused before this one.
-    pub(super) fn construct(
+    /// Try the plans of each graph in order, until `accept` takes one.
+    fn select<T>(
         settings: CheckedSettings,
         stop: &AtomicFlag,
-        stats: &mut Statistics,
-    ) -> Result<(Option<Self>, Vec<Refusal>), SolverException> {
+        accept: impl Fn(FittingPlan) -> Result<Result<T, (Refusal, Plan)>, SolverException>,
+    ) -> Result<Selection<T>, SolverException> {
         let priced = Specialists::priced(&settings.simulator_settings)
             .map(|priced| Graph::compile(settings, stop, priced, policy::GRAPH_LIMIT))
             .transpose()?;
@@ -1623,7 +1749,7 @@ impl Bound {
             (Some(exact), &policy::WIDTHS[..exact_widths]),
             (priced, &policy::WIDTHS[..]),
         ];
-        let mut refusals = Vec::new();
+        let mut refusals = Refusals::default();
         for (graph, widths) in choices {
             let Some(graph) = graph else {
                 continue;
@@ -1631,17 +1757,23 @@ impl Bound {
             let graph = match graph {
                 Ok(graph) => graph,
                 Err(reason) => {
-                    refusals.push(reason);
+                    refusals.0.push(reason);
                     continue;
                 }
             };
             for &width in widths {
-                if let Some(table) = graph.choose(width, stop, &mut refusals)? {
-                    return Ok((Some(graph.finish(table, stats)), refusals));
+                if let Some(accepted) = graph.choose(width, stop, &mut refusals, &accept)? {
+                    return Ok(Selection {
+                        accepted: Some((graph, accepted)),
+                        refusals,
+                    });
                 }
             }
         }
-        Ok((None, refusals))
+        Ok(Selection {
+            accepted: None,
+            refusals,
+        })
     }
 
     #[cfg(test)]

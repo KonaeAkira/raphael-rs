@@ -435,6 +435,39 @@ pub(super) fn random_craft(rng: &mut StdRng, actions: usize) -> (SolverSettings,
 }
 
 #[test]
+fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
+    let mut s = settings(&[]);
+    s.simulator_settings.allowed_actions = ActionMask::regular();
+    s.simulator_settings.max_cp = 200;
+    let stop = AtomicFlag::new();
+    let mut stats = Statistics::default();
+    let horizon = HorizonSettings::new(CheckedSettings::new(s).unwrap());
+    let mut bound = Bound::build(horizon, Axis::Quality, &stop, &mut stats)
+        .unwrap()
+        .unwrap();
+    let mut layers = bound.prepare(5, &stop, &mut stats).unwrap();
+    let layer = layers.next_layer(0).unwrap();
+    for allowed in [true, false] {
+        s.allow_non_max_quality_solutions = allowed;
+        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let work = query.quality_bound_work().unwrap().unwrap();
+        let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
+        assert!(enough > 1);
+        let is_due = |expanded_labels| {
+            let stats = Statistics {
+                expanded_labels,
+                ..Statistics::default()
+            };
+            quality_bound_is_due(&query, layer, &stats).unwrap()
+        };
+        assert!(!is_due(enough - 1));
+        assert_eq!(is_due(enough), !allowed);
+        query.quality_bound(&mut stats).unwrap();
+        assert!(!is_due(enough));
+    }
+}
+
+#[test]
 fn horizon_and_contour_agree_on_random_crafts() {
     let mut rng = StdRng::seed_from_u64(0);
     let stop = AtomicFlag::new();
