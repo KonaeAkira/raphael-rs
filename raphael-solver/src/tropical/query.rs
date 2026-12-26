@@ -61,6 +61,23 @@ impl Deref for CheckedSettings {
     }
 }
 
+/// The caller's progress callback. It can set the stop flag, but it cannot change the search in any
+/// other way.
+///
+/// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
+/// opaque, so that it can translate `Query`.
+pub(super) struct ProgressReporter<'a>(&'a dyn Fn(usize));
+
+impl<'a> ProgressReporter<'a> {
+    pub(super) fn new(callback: &'a dyn Fn(usize)) -> Self {
+        Self(callback)
+    }
+
+    fn report(&self, processed: usize) {
+        (self.0)(processed);
+    }
+}
+
 /// One admission and one optional pooled build per solve, or two builds if the
 /// first ran out of memory. Rayon tasks borrow the finished table, never the
 /// cell or the caller's progress callback.
@@ -69,7 +86,7 @@ impl Deref for CheckedSettings {
 pub(super) struct Query<'a> {
     settings: CheckedSettings,
     stop: &'a AtomicFlag,
-    progress: &'a dyn Fn(usize),
+    progress: ProgressReporter<'a>,
     /// The plan of the bound, from `quality_bound_work` until the bound is built.
     planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
@@ -91,7 +108,7 @@ impl<'a> Query<'a> {
     pub(super) fn new(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
-        progress: &'a dyn Fn(usize),
+        progress: ProgressReporter<'a>,
     ) -> Result<Self, SolverException> {
         if stop.is_set() {
             return Err(SolverException::Interrupted);
@@ -114,7 +131,7 @@ impl<'a> Query<'a> {
     }
 
     pub(super) fn report(&self, processed: usize) {
-        (self.progress)(processed);
+        self.progress.report(processed);
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
@@ -258,7 +275,7 @@ fn zero_target_matches_enumeration() {
         let mut settings = enumeration_settings();
         settings.simulator_settings.max_quality = 0;
         settings.simulator_settings.backload_progress = backload;
-        check_enumeration(&Query::new(settings, &stop, &|_| {}).unwrap());
+        check_enumeration(&Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap());
     }
 }
 

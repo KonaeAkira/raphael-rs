@@ -18,7 +18,7 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use contour::ContourSolver;
 use horizon::HorizonSolver;
-use query::{Candidate, CheckedSettings, Query, Score};
+use query::{Candidate, CheckedSettings, ProgressReporter, Query, Score};
 use raphael_sim::{Action, SimulationState};
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -86,7 +86,7 @@ impl<'a> TropicalSolver<'a> {
         let mut query = Query::new(
             self.settings,
             &self.interrupt_signal,
-            &*self.progress_callback,
+            ProgressReporter::new(&*self.progress_callback),
         )?;
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match HorizonSolver::solve(&query, stats)? {

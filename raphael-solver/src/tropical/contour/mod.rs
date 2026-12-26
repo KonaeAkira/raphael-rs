@@ -456,6 +456,7 @@ mod tests;
 #[cfg(test)]
 mod feasibility {
     use super::*;
+    use crate::tropical::ProgressReporter;
 
     #[test]
     fn a_zero_quality_finish_beats_an_empty_language() {
@@ -477,7 +478,7 @@ mod feasibility {
         };
         let stop = AtomicFlag::new();
         let run = |s| {
-            let query = Query::new(s, &stop, &|_| {})?;
+            let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
             query.replay(ContourSolver::solve(&query, &mut Statistics::default())?)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
@@ -489,6 +490,7 @@ mod feasibility {
 #[cfg(test)]
 mod stellar {
     use super::*;
+    use crate::tropical::ProgressReporter;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
@@ -555,7 +557,7 @@ mod stellar {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, &|_| {}).unwrap();
+                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
                 let table = bound::Bound::build(&query, &mut stats).unwrap();
                 let value = exact(&settings, SimulationState::new(sim), &table);
                 for &scale in &policy::WIDTHS[1..] {
@@ -615,7 +617,7 @@ mod stellar {
                 };
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, &|_| {}).unwrap();
+                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
                 let bound = query.quality_bound(&mut stats).unwrap().table();
                 let Some(best) = exact(&settings, SimulationState::new(sim), bound) else {
                     continue;

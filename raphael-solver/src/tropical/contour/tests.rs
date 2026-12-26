@@ -1,6 +1,7 @@
 use super::expand::{Cut, Expansion, Limits};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
+use crate::tropical::ProgressReporter;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
 fn input(target: u16) -> SolverSettings {
@@ -29,7 +30,7 @@ fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for target in [1, 100, 1] {
-        let query = Query::new(input(target), &stop, &|_| {}).unwrap();
+        let query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
             query.quality_bound(&mut stats).unwrap().ceiling().upper(),
             target
@@ -50,7 +51,7 @@ fn progress_and_quality_use_different_targets() {
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
-    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let quality_bound = query.quality_bound(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
@@ -80,7 +81,7 @@ fn at_cap<'a>(query: &'a Query<'a>, span: NonZeroU16, stats: &mut Statistics) ->
 fn one_pass_saves_crossings_for_every_lower_interval() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
-    let query = Query::new(synthesis_only(), &stop, &|_| {})
+    let query = Query::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
         .unwrap()
         .without_table();
     let first = at_cap(&query, NonZeroU16::new(5).unwrap(), &mut stats);
@@ -98,7 +99,7 @@ fn one_pass_saves_crossings_for_every_lower_interval() {
 fn a_rejected_root_cannot_supply_crossings() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
-    let query = Query::new(synthesis_only(), &stop, &|_| {}).unwrap();
+    let query = Query::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {})).unwrap();
     assert_eq!(
         query.quality_bound(&mut stats).unwrap().ceiling().upper(),
         0
@@ -128,7 +129,7 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         for mut settings in [short, second] {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
-            let query = Query::new(settings, &stop, &|_| {}).unwrap();
+            let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
             let result = ContourSolver::solve(&query, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
@@ -173,7 +174,7 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     assert_eq!(x.key(), y.key());
     assert!(x.quality > y.quality && x.duration > y.duration);
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let ceiling = query
         .quality_bound(&mut Statistics::default())
         .unwrap()
@@ -190,7 +191,7 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
-    let query = Query::new(input(100), &stop, &cancel).unwrap();
+    let query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
         ContourSolver::solve(&query, &mut stats),
         Err(SolverException::Interrupted)
@@ -203,7 +204,7 @@ fn only_a_proposal_may_truncate_a_layer() {
     settings.simulator_settings.max_progress = 3000;
     settings.simulator_settings.max_durability = 5;
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, &|_| {})
+    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {}))
         .unwrap()
         .without_table();
     let solver = ContourSolver::new(&query, &mut Statistics::default()).unwrap();
@@ -265,7 +266,7 @@ fn expansion_matches_the_simulator() {
         allow_non_max_quality_solutions: true,
     };
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     let quality_bound = query.quality_bound(&mut stats).unwrap();
     assert!(quality_bound.has_table());

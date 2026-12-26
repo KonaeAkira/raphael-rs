@@ -66,7 +66,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let mut s = settings(&[Action::BasicSynthesis]);
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
         HorizonSolver::solve(&query, &mut stats),
@@ -102,7 +102,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
 fn a_bound_that_ran_out_of_memory_is_built_again() {
     let s = settings(&[Action::BasicSynthesis]);
     let stop = AtomicFlag::new();
-    let query = || Query::new(s, &stop, &|_| {}).unwrap();
+    let query = || Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut too_large = query().without_table();
     too_large.drop_bound_if_out_of_memory();
     assert!(too_large.cached_quality_bound().is_some());
@@ -127,7 +127,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     s.simulator_settings.base_quality = 48;
     s.simulator_settings.max_progress = 16;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     assert!(matches!(
         HorizonSolver::solve(&query, &mut stats),
@@ -137,7 +137,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     let built = stats.bound_values;
 
     let mut fresh = Statistics::default();
-    let fresh_query = Query::new(s, &stop, &|_| {}).unwrap();
+    let fresh_query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let cold = ContourSolver::solve(&fresh_query, &mut fresh).unwrap();
     assert!(fresh.bound_values > 0);
     let expanded = stats.expanded_labels;
@@ -286,7 +286,7 @@ fn replay_rejects_an_inconsistent_witness() {
     let mut s = settings(&[Action::BasicSynthesis]);
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut candidate = ContourSolver::solve(&query, &mut Statistics::default()).unwrap();
     candidate.score.duration += 1;
     assert!(matches!(

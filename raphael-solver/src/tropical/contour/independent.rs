@@ -1,5 +1,6 @@
 //! The oracle has no search combos, bounds, proposals, dominance or interval state.
 use super::*;
+use crate::tropical::ProgressReporter;
 use crate::tropical::horizon::{HorizonResult, HorizonSolver};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
@@ -56,7 +57,7 @@ fn compare(sim: Settings) {
     for allow in [false, true] {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
-        let query = Query::new(settings, &stop, &|_| {}).unwrap();
+        let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let fixed = match HorizonSolver::solve(&query, &mut stats) {
             Ok(HorizonResult::Solved(winner)) => {
                 let replayed = score(&sim, &winner.actions);
@@ -72,7 +73,7 @@ fn compare(sim: Settings) {
         };
         assert_eq!(fixed, full, "fixed length {settings:?}");
         for use_table in [false, true] {
-            let query = Query::new(settings, &stop, &|_| {}).unwrap();
+            let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
             let query = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
@@ -418,7 +419,7 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        let query = Query::new(s, &stop, &|_| {})?.without_table();
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
         query.replay(ContourSolver::solve(&query, st)?)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));
@@ -439,7 +440,7 @@ fn a_macro_too_long_for_its_duration_is_an_error() {
     (sim.max_progress, sim.max_quality) = (22_000, 0);
     (sim.base_progress, sim.base_quality) = (1, 1);
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, &|_| {}).unwrap();
+    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     let result = ContourSolver::new(&query, &mut stats)
         .unwrap()

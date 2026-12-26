@@ -1,6 +1,7 @@
 use super::*;
 use crate::SolverSettings;
 use crate::tropical::{
+    ProgressReporter,
     contour::ContourSolver,
     layer::{Layer, QueuedLayer},
 };
@@ -108,7 +109,7 @@ fn exact_length_wait_and_overflow_match_unpruned_enumeration() {
                 s.simulator_settings.adversarial = adversarial;
                 s.simulator_settings.max_quality = target;
                 let stop = AtomicFlag::new();
-                check_enumeration(&Query::new(s, &stop, &|_| {}).unwrap());
+                check_enumeration(&Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap());
             }
         }
     }
@@ -133,7 +134,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         s.simulator_settings.max_progress = progress;
         s.simulator_settings.max_quality = quality;
         s.allow_non_max_quality_solutions = !strict;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
         let axis = Axis::select(&s.simulator_settings);
@@ -159,7 +160,7 @@ fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     (sim.base_progress, sim.max_progress) = (100, 18_000);
     sim.max_quality = 0;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let result = HorizonSolver::solve(&query, &mut Statistics::default());
     assert!(matches!(result, Ok(HorizonResult::Handoff)));
 }
@@ -449,7 +450,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let layer = layers.next_layer(0).unwrap();
     for allowed in [true, false] {
         s.allow_non_max_quality_solutions = allowed;
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let work = query.quality_bound_work().unwrap().unwrap();
         let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
         assert!(enough > 1);
@@ -511,7 +512,7 @@ fn a_quality_bound_without_a_table_is_not_in_use() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for table in [true, false] {
-        let mut query = Query::new(s, &stop, &|_| {}).unwrap();
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         if !table {
             query = query.without_table();
         }
@@ -546,7 +547,7 @@ fn a_solution_makes_the_quality_bound_unnecessary() {
     s.simulator_settings.max_progress = 240;
     s.simulator_settings.max_quality = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, &|_| {}).unwrap();
+    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let result = HorizonSolver::solve(&query, &mut Statistics::default());
     assert!(matches!(result, Ok(HorizonResult::Solved(_))));
     assert!(query.cached_quality_bound().is_none());
@@ -560,7 +561,7 @@ fn horizon_and_contour_agree_on_random_crafts() {
     for _ in 0..12 {
         let (s, _) = random_craft(&mut rng, 7);
         let mut stats = Statistics::default();
-        let query = Query::new(s, &stop, &|_| {}).unwrap();
+        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let result = HorizonSolver::solve(&query, &mut stats).unwrap();
         let HorizonResult::Solved(horizon) = result else {
             continue;
