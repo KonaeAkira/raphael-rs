@@ -160,18 +160,12 @@ fn packed_updates_match_a_cell_at_a_time_across_strip_boundaries() {
 fn check_packed_updates(src: [u16; 16], target: u16) {
     let finish = Scale { target }.finish();
     let start: [u16; 24] = std::array::from_fn(|i| if i % 3 == 0 { 7 } else { 0 });
-    // Each earlier case: `low`, the source strip, the arc and the expected cells.
-    let mut others: Vec<(usize, Strip, Arc, [u16; 24])> = Vec::new();
+    // Each earlier case: `low`, the source strip, what the arc adds and the expected cells.
+    let mut others: Vec<(usize, Strip, Added, [u16; 24])> = Vec::new();
     for (low, from) in [(0, 0), (8, 0), (8, 8), (16, 8)] {
         for gain in [0, 1, 3, 8, 11, 24] {
             for quality in [0, 1, 100] {
-                let arc = Arc {
-                    start: 0,
-                    delay: NonZeroU16::MIN,
-                    child: FillRow(0),
-                    gain,
-                    quality,
-                };
+                let added = Added { gain, quality };
                 let mut dst = start.map(Code);
                 let mut expected = start;
                 for (i, cell) in expected.iter_mut().enumerate() {
@@ -193,17 +187,17 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
                     strip: source,
                     cells: &src.map(Code),
                 };
-                others.push((low, source, arc, expected));
+                others.push((low, source, added, expected));
                 for (_, strip, other, cells) in others.iter().filter(|other| other.0 == low) {
                     let mut raised = start.map(Code);
-                    let a = OutcomeRow::new(to, row, &arc, finish);
+                    let a = OutcomeRow::new(to, row, added, finish);
                     let b = OutcomeRow::new(
                         to,
                         SourceRow {
                             strip: *strip,
                             ..row
                         },
-                        other,
+                        *other,
                         finish,
                     );
                     raise_to_smaller(raised.as_chunks_mut().0, &a, &b);
@@ -214,7 +208,7 @@ fn check_packed_updates(src: [u16; 16], target: u16) {
                         other.gain
                     );
                 }
-                relax_strip(&mut dst, to, row, &arc, finish);
+                relax_strip(&mut dst, to, row, added, finish);
                 assert_eq!(
                     dst,
                     expected.map(Code),
@@ -264,7 +258,7 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
     };
-    let exact = graph.try_grid(grid, 1, &stop).unwrap();
+    let exact = Table::try_grid(&graph, grid, 1, &stop).unwrap();
     let origins = &exact.blocks.origins;
     for (t, strip) in exact.schedule.strips.iter().enumerate() {
         for row in exact.values[origins[t]..origins[t + 1]].chunks(strip.width()) {
@@ -274,7 +268,7 @@ fn check_blocks(allowed_actions: ActionMask, max_progress: u16, adversarial: boo
         }
     }
     for size in [2, 3, 6] {
-        let table = graph.try_grid(grid, size, &stop).unwrap();
+        let table = Table::try_grid(&graph, grid, size, &stop).unwrap();
         let blocks = &table.blocks;
         let mut expected = vec![Code::CANNOT_FINISH; table.values.len()];
         for (t, strip) in exact.schedule.strips.iter().enumerate() {
@@ -361,10 +355,8 @@ mod priced_examples {
 
             let compile =
                 |specialists, node_limit| Graph::compile(settings, &stop, specialists, node_limit);
-            let limit = compile(priced, policy::GRAPH_LIMIT)
-                .unwrap()
-                .exact_node_limit(policy::WIDTHS[0], &stop)
-                .unwrap();
+            let graph = compile(priced, policy::GRAPH_LIMIT).unwrap();
+            let limit = exact_node_limit(&graph, policy::WIDTHS[0], &stop).unwrap();
             assert!(compile(Specialists::Exact, policy::GRAPH_LIMIT).is_ok());
             let fits = compile(Specialists::Exact, limit).is_ok();
             assert_eq!(fits, expected == Specialists::Exact);
@@ -416,7 +408,7 @@ mod priced_examples {
                     policy::GRAPH_LIMIT,
                 )
                 .unwrap();
-                let table = graph.try_grid(grid, layers, &stop).unwrap();
+                let table = Table::try_grid(&graph, grid, layers, &stop).unwrap();
                 let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {
                     if let Some(q) = score {
@@ -548,7 +540,7 @@ fn small_plan() -> Plan {
         cp_step: 1,
         progress_scale: policy::WIDTHS[0],
     };
-    graph.plan(grid, &stop).unwrap()
+    Plan::for_graph(&graph, grid, &stop).unwrap()
 }
 
 #[test]
@@ -572,10 +564,11 @@ fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
     let settings = settings(&[Action::BasicSynthesis, Action::HeartAndSoul]);
     let priced = Specialists::priced(&settings.simulator_settings).unwrap();
     let tried = RefCell::new(Vec::new());
-    let selection = Bound::select(
+    let selection = select(
         CheckedSettings::new(settings).unwrap(),
         &AtomicFlag::new(),
-        |FittingPlan(plan)| {
+        |plan| {
+            let plan = plan.into_plan();
             let budget = plan.schedule.budget;
             let layers = plan.blocks.layers.get();
             let Grid {
@@ -639,7 +632,7 @@ fn cancellation_stops_planning_and_filling() {
     let mut values = vec![Code::CANNOT_FINISH; plan.blocks.stored_cells()];
     stop.set();
     assert_eq!(
-        plan.fill_layers(&stop, &mut values),
+        fill_layers(&plan, &stop, &mut values),
         Err(TableError::Interrupted)
     );
     let error = Table::build(plan.fitting().ok().unwrap(), &stop).err();
@@ -658,13 +651,15 @@ fn the_cells_of_recent_layers_do_not_wrap() {
         start: 2,
         delay: 2.try_into().unwrap(),
         child: FillRow(0),
-        gain: 0,
-        quality: 0,
+        added: Added {
+            gain: 0,
+            quality: 0,
+        },
     };
     let rows = Rows {
         filled: vec![Row {
             limit: 1,
-            group: reach::Group::new(Effects::new(), 0, 0),
+            group: Group::new(Effects::new(), 0, 0),
             arcs: Moves {
                 single: vec![arc],
                 either: Vec::new(),

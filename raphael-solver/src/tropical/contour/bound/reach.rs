@@ -6,31 +6,9 @@
 use super::{Lanes, Refusal, Rows, TableError, W, policy, strip::Strip};
 use crate::AtomicFlag;
 use crate::tropical::skyline::{self, Skyline};
-use raphael_sim::{Effects, SpecialQualityState};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::num::NonZeroU16;
-
-/// Rows with the same group are merged. Rows with another offset or phase convert CP and
-/// durability to budget differently.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Group {
-    effects: Effects,
-    offset: i32,
-    phase: i32,
-}
-
-impl Group {
-    pub(super) fn new(effects: Effects, offset: i32, phase: i32) -> Self {
-        Self {
-            effects: effects
-                .strip_quality_effects()
-                .with_special_quality_state(SpecialQualityState::Normal),
-            offset,
-            phase,
-        }
-    }
-}
 
 /// An `Arc` without its quality.
 #[derive(Clone, Copy)]
@@ -89,10 +67,10 @@ impl Merged {
             for arc in row.arcs.iter() {
                 let child = ids[usize::from(arc.child)];
                 // Skip a move that adds no progress and stays in the same row.
-                if arc.gain != 0 || child != id {
+                if arc.added.gain != 0 || child != id {
                     merged[id].push(Move {
                         child,
-                        gain: arc.gain,
+                        gain: arc.added.gain,
                         delay: arc.delay,
                         start: arc.start,
                     });
@@ -282,12 +260,14 @@ pub(super) fn strips(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Arc, Code, FillRow, Graph, Grid, Plan, Row, Specialists, Table};
+    use super::super::{
+        Added, Arc, Code, FillRow, Graph, Grid, Group, Plan, Row, Specialists, Table,
+    };
     use super::*;
     use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS};
     use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
-    use raphael_sim::{Action, Combo};
+    use raphael_sim::{Action, Combo, Effects};
 
     fn group(offset: i32) -> Group {
         Group::new(Effects::new(), offset, 0)
@@ -307,10 +287,9 @@ mod tests {
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
             child: FillRow(child),
-            gain,
             delay: delay.try_into().unwrap(),
             start,
-            quality: 0,
+            added: Added { gain, quality: 0 },
         }
     }
 
@@ -338,7 +317,7 @@ mod tests {
                     };
                     if usize::from(need) <= t {
                         let after = most[t - usize::from(delay)][usize::from(arc.child)];
-                        most[t][i] = most[t][i].max(after.saturating_add(arc.gain));
+                        most[t][i] = most[t][i].max(after.saturating_add(arc.added.gain));
                     }
                 }
             }
@@ -418,7 +397,7 @@ mod tests {
                 cp_step: rng.random_range(1..=2),
                 progress_scale: policy::WIDTHS[0],
             };
-            let mut plan = match graph.plan(grid, &stop) {
+            let plan = match Plan::for_graph(&graph, grid, &stop) {
                 Err(TableError::NoSolution) => continue,
                 plan => plan.unwrap(),
             };
@@ -430,8 +409,7 @@ mod tests {
                 .budget
                 .demand(i32::from(settings.max_progress()));
             let every_column = Strip::covering(0, target as usize);
-            plan.schedule.strips.fill(every_column);
-            let plan = Plan::new(plan.schedule, plan.rows).unwrap();
+            let plan = plan.with_strip(every_column).unwrap();
             let plan = plan.fitting().ok().unwrap();
             let table = Table::build(plan, &stop).ok().unwrap();
             for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
