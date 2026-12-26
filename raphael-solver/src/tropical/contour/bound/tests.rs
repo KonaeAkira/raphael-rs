@@ -532,21 +532,67 @@ mod priced_examples {
     }
 }
 
-#[test]
-fn a_layout_whose_size_overflows_does_not_fit() {
-    let layout = |slot| Layout {
-        states: 0,
-        live: Vec::new(),
-        window: vec![slot; 2],
-        blocks: Blocks {
-            layers: 2.try_into().unwrap(),
-            strips: Vec::new(),
-            origins: vec![0],
-        },
+fn small_plan() -> Plan {
+    let mut settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+    settings.simulator_settings.max_progress = 100;
+    let stop = AtomicFlag::new();
+    let graph = Graph::compile(
+        CheckedSettings::new(settings).unwrap(),
+        &stop,
+        Specialists::Exact,
+        policy::GRAPH_LIMIT,
+    )
+    .unwrap();
+    let grid = Grid {
+        cp_step: 1,
+        progress_scale: policy::WIDTHS[0],
     };
-    assert!(layout(1).fits());
-    // Two slots of this size add up to 0 if the sum wraps.
-    assert!(!layout(1 << (usize::BITS - 1)).fits());
+    graph.plan(grid, &stop).unwrap()
+}
+
+#[test]
+fn only_blocks_of_several_layers_count_recent_layers() {
+    let mut single = small_plan();
+    assert_eq!(single.cells(), single.blocks.stored_cells());
+    single.sizes.max_recent_live_cells = usize::MAX;
+    assert!(single.fitting().is_ok());
+
+    let pairs = || small_plan().with_blocks(2.try_into().unwrap()).unwrap();
+    let free = policy::TABLE_CELLS - pairs().blocks.stored_cells();
+    for (max_recent_live_cells, fits) in [(free, true), (free + 1, false), (usize::MAX, false)] {
+        let mut plan = pairs();
+        plan.sizes.max_recent_live_cells = max_recent_live_cells;
+        assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
+    }
+}
+
+#[test]
+fn the_cells_of_recent_layers_do_not_wrap() {
+    let arc = Arc {
+        start: 2,
+        delay: 2.try_into().unwrap(),
+        child: FillRow(0),
+        gain: 0,
+        quality: 0,
+    };
+    let rows = Rows {
+        filled: vec![Row {
+            limit: 1,
+            group: reach::Group::new(Effects::new(), 0, 0),
+            arcs: Moves {
+                single: vec![arc],
+                either: Vec::new(),
+            },
+        }],
+        by_id: vec![FillRow(0)],
+    };
+    let cells = |width| {
+        let sizes = LayerSizes::new(&rows, &[Strip::unaligned(0, width); 2]).unwrap();
+        assert_eq!(sizes.longest_delay.get(), 2);
+        sizes.max_recent_live_cells
+    };
+    assert_eq!(cells(W), 3 * W);
+    assert_eq!(cells(1 << (usize::BITS - 1)), usize::MAX);
 }
 
 #[test]
