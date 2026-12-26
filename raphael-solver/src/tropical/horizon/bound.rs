@@ -78,6 +78,15 @@ impl Axis {
     }
 }
 
+/// How the graph limits the uses of Heart and Soul.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Heart {
+    /// States record that it was used.
+    Exact,
+    /// A price charges each use.
+    Priced,
+}
+
 #[derive(Clone, Copy)]
 struct Grid {
     axis: Axis,
@@ -86,14 +95,12 @@ struct Grid {
     /// `relax_either` needs.
     rows: usize,
     specialist: bool,
-    /// Whether states record that Heart and Soul was used. If not, a price
-    /// charges each use.
-    exact_heart: bool,
+    heart: Heart,
     stellar: bool,
 }
 
 impl Grid {
-    fn new(sim: &Settings, axis: Axis, exact_heart: bool) -> Self {
+    fn new(sim: &Settings, axis: Axis, heart: Heart) -> Self {
         let base = match axis {
             Axis::Progress => sim.base_progress,
             Axis::Quality => sim.base_quality,
@@ -101,7 +108,7 @@ impl Grid {
         let mut grid = Self {
             axis,
             base: 3 * i32::from(base),
-            exact_heart,
+            heart,
             rows: 0,
             stellar: sim.stellar_steady_hand_charges != 0,
             specialist: sim.is_action_allowed::<HeartAndSoul>()
@@ -135,7 +142,7 @@ impl Relaxation for Grid {
 
     fn key(self, mut e: Effects) -> Effects {
         if self.specialist {
-            if !self.exact_heart {
+            if self.heart == Heart::Priced {
                 e.set_heart_and_soul_available(true);
             }
             e.set_quick_innovation_available(true);
@@ -238,10 +245,10 @@ impl Graph {
     fn compile(
         settings: CheckedSettings,
         axis: Axis,
-        exact_heart: bool,
+        heart: Heart,
         stop: &AtomicFlag,
     ) -> Result<Self, GraphError> {
-        let grid = Grid::new(&settings.simulator_settings, axis, exact_heart);
+        let grid = Grid::new(&settings.simulator_settings, axis, heart);
         let mut graph = Self::build(grid, settings, super::NODE_LIMIT, stop)?;
         let key = |e: &Edge| {
             (
@@ -323,7 +330,7 @@ struct PriceDomain {
     largest_budget: [i64; 2],
 }
 impl PriceDomain {
-    fn new(sim: &Settings, exact_heart: bool, slow_price: SlowPrice) -> Result<Self, Unsolved> {
+    fn new(sim: &Settings, heart: Heart, slow_price: SlowPrice) -> Result<Self, Unsolved> {
         let repairs = Repair::options(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
@@ -331,7 +338,7 @@ impl PriceDomain {
         for r in repairs.into_iter().flatten() {
             constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T * S.powi(r.slow)))?;
         }
-        if exact_heart {
+        if heart == Heart::Exact {
             constraints.forbid(H)?;
         }
         if slow_price == SlowPrice::Zero {
@@ -839,7 +846,7 @@ impl Bound {
         // The best three prices are where up to four cuts meet, and each table
         // supplies one cut. Without room for four, merge the states that differ
         // only in Heart and Soul and charge a price for its use instead.
-        let exact = match Graph::compile(*settings, axis, true, stop) {
+        let exact = match Graph::compile(*settings, axis, Heart::Exact, stop) {
             Err(GraphError::Interrupted) => return Err(BoundError::Interrupted),
             graph => graph.ok().and_then(|g| {
                 let plan = PricePlan::for_graph(&g)?;
@@ -849,7 +856,7 @@ impl Bound {
         let (g, plan) = match exact {
             Some(exact) => exact,
             None => {
-                let g = Graph::compile(*settings, axis, false, stop)?;
+                let g = Graph::compile(*settings, axis, Heart::Priced, stop)?;
                 let plan = PricePlan::for_graph(&g).ok_or(BoundError::Unavailable)?;
                 (g, plan)
             }
@@ -858,7 +865,7 @@ impl Bound {
         let (demand, reward) = relaxation.root(sim);
         let p = demand as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let domain = PriceDomain::new(sim, relaxation.exact_heart, SlowPrice::Zero)
+        let domain = PriceDomain::new(sim, relaxation.heart, SlowPrice::Zero)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
         let target = reward * UNIT;
@@ -976,7 +983,7 @@ impl Bound {
         let prices = &mut self.prices;
         let sim = prices.g.nodes.settings.simulator_settings;
         let relaxation = prices.g.nodes.relaxation;
-        let domain = PriceDomain::new(&sim, relaxation.exact_heart, SlowPrice::Any)
+        let domain = PriceDomain::new(&sim, relaxation.heart, SlowPrice::Any)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(&sim);
         let (demand, reward) = relaxation.root(&sim);

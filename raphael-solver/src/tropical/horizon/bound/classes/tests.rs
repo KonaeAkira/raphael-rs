@@ -2,7 +2,11 @@ use super::*;
 use crate::{
     SolverSettings,
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
-    tropical::{CheckedSettings, horizon::bound::Axis, tests::settings},
+    tropical::{
+        CheckedSettings,
+        horizon::bound::{Axis, Heart},
+        tests::settings,
+    },
 };
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
@@ -41,14 +45,14 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
     s
 }
 
-fn graph(s: SolverSettings, axis: Axis, exact_heart: bool) -> Graph {
+fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
     let s = CheckedSettings::new(s).unwrap();
-    Graph::compile(s, axis, exact_heart, &AtomicFlag::new()).unwrap()
+    Graph::compile(s, axis, heart, &AtomicFlag::new()).unwrap()
 }
 
 /// Whether `Classes` excludes the progress and the quality of `s`.
-fn excluded(s: SolverSettings, axis: Axis, exact_heart: bool) -> bool {
-    let g = graph(s, axis, exact_heart);
+fn excluded(s: SolverSettings, axis: Axis, heart: Heart) -> bool {
+    let g = graph(s, axis, heart);
     let check = Classes::new(&g).check_cap(&AtomicFlag::new());
     assert_ne!(check, CapCheck::Interrupted);
     check == CapCheck::Excluded(Excluded(()))
@@ -78,16 +82,16 @@ fn no_quality_of_a_legal_macro_is_excluded() {
         let Some(quality) = best_quality(&s, SimulationState::new(&s.simulator_settings), 6) else {
             continue;
         };
-        for (axis, exact_heart) in [
-            (Axis::Progress, false),
-            (Axis::Progress, true),
-            (Axis::Quality, false),
+        for (axis, heart) in [
+            (Axis::Progress, Heart::Priced),
+            (Axis::Progress, Heart::Exact),
+            (Axis::Quality, Heart::Priced),
         ] {
             s.simulator_settings.max_quality = quality;
-            assert!(!excluded(s, axis, exact_heart), "{axis:?} {s:?}");
+            assert!(!excluded(s, axis, heart), "{axis:?} {s:?}");
             checked += 1;
             s.simulator_settings.max_quality = u16::MAX;
-            out_of_reach += usize::from(excluded(s, axis, exact_heart));
+            out_of_reach += usize::from(excluded(s, axis, heart));
         }
     }
     assert!(
@@ -98,7 +102,11 @@ fn no_quality_of_a_legal_macro_is_excluded() {
 
 #[test]
 fn an_interrupted_check_excludes_nothing() {
-    let g = graph(settings(&[Action::BasicSynthesis]), Axis::Progress, false);
+    let g = graph(
+        settings(&[Action::BasicSynthesis]),
+        Axis::Progress,
+        Heart::Priced,
+    );
     let stop = AtomicFlag::new();
     stop.set();
     assert_eq!(Classes::new(&g).check_cap(&stop), CapCheck::Interrupted);
@@ -115,7 +123,7 @@ fn adversarial_mode_has_the_moves_of_normal_mode() {
         let axis = [Axis::Progress, Axis::Quality][i % 2];
         let [normal, adversarial] = [false, true].map(|adversarial| {
             s.simulator_settings.adversarial = adversarial;
-            let g = graph(s, axis, true);
+            let g = graph(s, axis, Heart::Exact);
             pairs += g.edges.iter().map(|row| row.either.len()).sum::<usize>();
             let keys = Partition::new(&g).keys;
             let moves = Classes::new(&g).moves.into_iter().map(|moves| {
@@ -139,7 +147,7 @@ fn fewer_moves_do_not_lower_the_value() {
     let mut rng = StdRng::seed_from_u64(1);
     let (mut finite, mut fewer) = (0, 0);
     for _ in 0..40 {
-        let g = graph(random_settings(&mut rng), Axis::Progress, false);
+        let g = graph(random_settings(&mut rng), Axis::Progress, Heart::Priced);
         let kept = Classes::new(&g);
         let mut moves = vec![Vec::new(); kept.moves.len()];
         for (class, m) in Partition::new(&g).moves() {
@@ -176,7 +184,7 @@ fn fewer_moves_do_not_lower_the_value() {
 
 #[test]
 fn a_loop_that_breaks_even_is_bounded() {
-    let g = graph(settings(&[]), Axis::Progress, false);
+    let g = graph(settings(&[]), Axis::Progress, Heart::Priced);
     let gain = Move {
         child: 0,
         term: Holdings::new(10, [0; 9]) / CP.powi(7),
@@ -199,7 +207,7 @@ fn numbers_that_do_not_fit_are_errors() {
     assert!(ClassPrices::new([limit; 9], limit + 1).is_err());
     assert!(ClassPrices::new([limit + 1; 9], limit).is_err());
     let prices = ClassPrices::new([limit; 9], limit).unwrap();
-    let g = graph(settings(&[]), Axis::Progress, false);
+    let g = graph(settings(&[]), Axis::Progress, Heart::Priced);
     // Class 0 leads to class 1, which leads to class 2. The value of class 0 is the first sum
     // that does not fit.
     for (coefficient, price_fits) in [(i32::MAX, true), (i32::MIN, false)] {
@@ -231,7 +239,7 @@ fn the_last_action_can_overdraw_durability() {
     s.simulator_settings.max_quality = 0;
     for (max_progress, out_of_reach) in [(end.progress, false), (end.progress + 1, true)] {
         s.simulator_settings.max_progress = max_progress;
-        assert_eq!(excluded(s, Axis::Quality, false), out_of_reach);
+        assert_eq!(excluded(s, Axis::Quality, Heart::Priced), out_of_reach);
     }
 }
 
@@ -275,7 +283,7 @@ fn small_crafts_have_the_expected_bound() {
             s.simulator_settings.adversarial = adversarial;
             for (max_quality, out_of_reach) in [(quality, false), (quality + 1, true)] {
                 s.simulator_settings.max_quality = max_quality;
-                let result = excluded(s, Axis::Progress, false);
+                let result = excluded(s, Axis::Progress, Heart::Priced);
                 assert_eq!(
                     result, out_of_reach,
                     "adversarial: {adversarial}, {actions:?}"
