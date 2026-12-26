@@ -1,7 +1,7 @@
 //! A pooled table and the quality target used for its construction.
 use super::{
     Effects, SimulationState, Statistics,
-    bound::{self, Frozen, PlannedBound, Refusals},
+    bound::{BuiltBound, Frozen, PlannedBound, Refusals},
 };
 use crate::tropical::bound_table::BoundTable;
 use crate::utils::ScopedTimer;
@@ -10,7 +10,7 @@ use std::num::NonZeroU8;
 
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
-    table: Option<bound::Bound>,
+    bound: BuiltBound,
     /// Why better tables were not built.
     refusals: Refusals,
 }
@@ -66,21 +66,21 @@ impl PooledQualityBound {
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound");
         let sim = planned.settings().simulator_settings;
-        let (table, refusals) = planned.build(stop, stats)?;
+        let (bound, refusals) = planned.build(stop, stats)?;
         let target = sim.max_quality;
-        let ceiling = match &table {
-            Some(bound) => {
+        let ceiling = match &bound {
+            BuiltBound::Table(bound) => {
                 let root = bound.upper(SimulationState::new(&sim));
                 Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
-            None => {
+            BuiltBound::SearchWithoutTable => {
                 warn_unavailable(&refusals);
                 Ceiling::without_table(target)
             }
         };
         Ok(Self {
             ceiling,
-            table,
+            bound,
             refusals,
         })
     }
@@ -93,18 +93,21 @@ impl PooledQualityBound {
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
             ceiling: Ceiling::without_table(target),
-            table: None,
+            bound: BuiltBound::SearchWithoutTable,
             refusals: Refusals::table_too_large(),
         }
     }
 
     #[cfg(test)]
-    pub(super) fn table(&self) -> &bound::Bound {
-        self.table.as_ref().expect("test requires a pooled table")
+    pub(super) fn table(&self) -> &super::bound::Bound {
+        match &self.bound {
+            BuiltBound::Table(bound) => bound,
+            BuiltBound::SearchWithoutTable => panic!("test requires a pooled table"),
+        }
     }
 
     pub(in crate::tropical) fn has_table(&self) -> bool {
-        self.table.is_some()
+        matches!(self.bound, BuiltBound::Table(_))
     }
 
     pub(super) fn ceiling(&self) -> Ceiling {
@@ -114,9 +117,9 @@ impl PooledQualityBound {
     /// Return `None` if the state cannot finish.
     #[inline]
     pub(super) fn upper(&self, state: SimulationState) -> Option<u32> {
-        match &self.table {
-            Some(bound) => bound.upper(state),
-            None => Some(u32::from(self.ceiling.target)),
+        match &self.bound {
+            BuiltBound::Table(bound) => bound.upper(state),
+            BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
         }
     }
 
@@ -134,6 +137,9 @@ impl<'a> BoundTable for &'a PooledQualityBound {
     type Frozen = Frozen<'a>;
 
     fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
-        self.table.as_ref()?.freeze(effects)
+        match &self.bound {
+            BuiltBound::Table(bound) => bound.freeze(effects),
+            BuiltBound::SearchWithoutTable => None,
+        }
     }
 }

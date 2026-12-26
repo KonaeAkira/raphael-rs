@@ -223,7 +223,7 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
             let settings = CheckedSettings::new(s).unwrap();
             let planned = PlannedBound::new(settings, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let bound = bound.unwrap();
+            let bound = bound.table().unwrap();
             for quality in [0, target / 2, target] {
                 assert_eq!(bound.upper(SimulationState { quality, ..state }), None);
             }

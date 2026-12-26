@@ -383,7 +383,7 @@ mod tests {
             let settings = CheckedSettings::new(settings).unwrap();
             let planned = PlannedBound::new(settings, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let bound = bound.unwrap();
+            let bound = bound.table().unwrap();
             assert_eq!(bound.nodes.relaxation, expected);
             assert!(bound.table.blocks().count() < bound.table.schedule().strips.len());
 
@@ -472,7 +472,8 @@ mod tests {
             let mut stats = Statistics::default();
             let (bound, refusals) = planned.build(&stop, &mut stats).unwrap();
             assert_eq!(refusals.0, []);
-            let blocks = bound.as_ref().unwrap().table.blocks();
+            let bound = bound.table().unwrap();
+            let blocks = bound.table.blocks();
             (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
         };
         let mut too_large = planned();

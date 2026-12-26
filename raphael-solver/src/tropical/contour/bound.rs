@@ -75,13 +75,16 @@ impl PlannedBound {
         self,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<(Option<Bound>, Refusals), SolverException> {
+    ) -> Result<(BuiltBound, Refusals), SolverException> {
         let Selection { accepted, refusals } = self.first;
         let Some((nodes, plan)) = accepted else {
-            return Ok((None, refusals));
+            return Ok((BuiltBound::SearchWithoutTable, refusals));
         };
         let error = match Table::build(plan, stop) {
-            Ok(table) => return Ok((Some(Bound::new(nodes, table, stats)), refusals)),
+            Ok(table) => {
+                let bound = Bound::new(nodes, table, stats);
+                return Ok((BuiltBound::Table(bound), refusals));
+            }
             Err((error, _)) => error,
         };
         error.refusal()?;
@@ -90,8 +93,32 @@ impl PlannedBound {
         drop(nodes);
         let Selection { accepted, refusals } =
             select(self.settings, stop, |plan| Table::build(plan, stop))?;
-        let bound = accepted.map(|(nodes, table)| Bound::new(nodes, table, stats));
+        let bound = match accepted {
+            Some((nodes, table)) => BuiltBound::Table(Bound::new(nodes, table, stats)),
+            None => BuiltBound::SearchWithoutTable,
+        };
         Ok((bound, refusals))
+    }
+}
+
+/// The bound that `PlannedBound::build` returns. This is not an `Option`, because `Bound::upper`
+/// already returns `None` for a state that cannot finish.
+// A solve has at most one value of this type at a time, so its size does not matter.
+#[expect(clippy::large_enum_variant)]
+pub(super) enum BuiltBound {
+    Table(Bound),
+    /// No table fits. The craft may still have a solution, so the search continues with the quality
+    /// cap as the upper bound of every state.
+    SearchWithoutTable,
+}
+
+#[cfg(test)]
+impl BuiltBound {
+    fn table(self) -> Option<Bound> {
+        match self {
+            Self::Table(bound) => Some(bound),
+            Self::SearchWithoutTable => None,
+        }
     }
 }
 
@@ -145,7 +172,7 @@ impl Bound {
     #[cfg(test)]
     pub(super) fn build(query: &Query<'_>, stats: &mut Statistics) -> Option<Self> {
         let planned = PlannedBound::new(query.settings(), query.stop()).ok()?;
-        planned.build(query.stop(), stats).ok()?.0
+        planned.build(query.stop(), stats).ok()?.0.table()
     }
 
     #[cfg(test)]
