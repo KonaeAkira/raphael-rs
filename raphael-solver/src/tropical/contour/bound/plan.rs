@@ -99,7 +99,7 @@ impl FittingPlan {
 
     /// The cells of each row times its arcs, added up over all layers. Filling the table updates a
     /// cell at most once for each arc. This does not count the copies that `store` makes.
-    pub(super) fn work(&self) -> u64 {
+    fn work(&self) -> u64 {
         let Self(plan) = self;
         // The cells of a row in all layers up to each limit.
         let mut cells = Vec::with_capacity(plan.schedule.strips.len());
@@ -111,6 +111,31 @@ impl FittingPlan {
         (plan.rows.filled.iter())
             .map(|row| row.arcs.iter().count() as u64 * cells[row.limit as usize])
             .sum()
+    }
+}
+
+/// Horizon can ask for the work after every batch of labels, so compute it only once.
+pub(super) struct EstimatedPlan {
+    plan: FittingPlan,
+    work: u64,
+}
+
+impl EstimatedPlan {
+    pub(super) fn new(plan: FittingPlan) -> Self {
+        let work = plan.work();
+        Self { plan, work }
+    }
+
+    pub(super) fn work(&self) -> u64 {
+        self.work
+    }
+
+    pub(super) fn fitting(&self) -> &FittingPlan {
+        &self.plan
+    }
+
+    pub(super) fn into_fitting(self) -> FittingPlan {
+        self.plan
     }
 }
 
@@ -489,7 +514,8 @@ mod tests {
             (blocks.collect::<Vec<_>>().concat(), stats.bound_values)
         };
         let mut too_large = planned();
-        let (_, FittingPlan(plan)) = too_large.first.accepted.as_mut().unwrap();
+        let (_, estimated) = too_large.first.accepted.as_mut().unwrap();
+        let FittingPlan(plan) = &mut estimated.plan;
         *plan.blocks.origins.last_mut().unwrap() = usize::MAX;
         assert!(build(too_large) == build(planned()));
     }

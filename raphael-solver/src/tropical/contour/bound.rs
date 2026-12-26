@@ -23,7 +23,7 @@ use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use model::Account;
 pub(in crate::tropical) use model::ColumnWidth;
-use plan::{FittingPlan, Selection, select};
+use plan::{EstimatedPlan, Selection, select};
 use raphael_sim::*;
 pub(super) use refusal::Refusals;
 use schedule::{ActiveRow, Nodes, Vertex};
@@ -33,8 +33,7 @@ use wide::i32x8;
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
     settings: CraftSettings,
-    first: Selection<FittingPlan>,
-    work: Option<u64>,
+    first: Selection<EstimatedPlan>,
 }
 
 impl PlannedBound {
@@ -43,18 +42,8 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, stop, Ok)?;
-        Ok(Self::from_selection(settings, first))
-    }
-
-    fn from_selection(settings: CraftSettings, first: Selection<FittingPlan>) -> Self {
-        let accepted = first.accepted.as_ref();
-        let work = accepted.map(|(_, plan)| plan.work());
-        Self {
-            settings,
-            first,
-            work,
-        }
+        let first = select(settings, stop, |plan| Ok(EstimatedPlan::new(plan)))?;
+        Ok(Self { settings, first })
     }
 
     pub(super) fn settings(&self) -> CraftSettings {
@@ -63,13 +52,14 @@ impl PlannedBound {
 
     /// See `FittingPlan::work`. Return `None` if no table fits.
     pub(in crate::tropical) fn work(&self) -> Option<u64> {
-        self.work
+        let accepted = self.first.accepted.as_ref();
+        accepted.map(|(_, plan)| plan.work())
     }
 
     /// Return `None` if no table fits.
     pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
         let (_, plan) = self.first.accepted.as_ref()?;
-        Some(plan.column_width())
+        Some(plan.fitting().column_width())
     }
 
     pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
@@ -84,11 +74,14 @@ impl PlannedBound {
                 refusal::Refusal::TableTooLarge.into(),
                 Box::new(plan.into_plan()),
             )),
-            ColumnWidth::Wide => Ok(plan),
+            ColumnWidth::Wide => Ok(EstimatedPlan::new(plan)),
         })
         .unwrap();
         assert!(first.accepted.is_some());
-        Self::from_selection(self.settings, first)
+        Self {
+            settings: self.settings,
+            first,
+        }
     }
 
     #[cfg(test)]
@@ -106,7 +99,7 @@ impl PlannedBound {
         let Some((nodes, plan)) = accepted else {
             return Ok((BuiltBound::SearchWithoutTable, refusals));
         };
-        let error = match Table::build(plan, stop) {
+        let error = match Table::build(plan.into_fitting(), stop) {
             Ok(table) => {
                 let bound = Bound::new(nodes, table, stats);
                 return Ok((BuiltBound::Table(bound), refusals));
