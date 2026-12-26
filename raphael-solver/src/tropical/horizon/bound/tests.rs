@@ -5,14 +5,13 @@ use crate::tropical::{CraftSettings, horizon::Label, tests::settings};
 use crate::tropical::{shared_action::SharedAction, state_block::StateBlock};
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
-fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
-    Graph::compile(
-        CheckedSettings::new(s).unwrap(),
-        axis,
-        heart,
-        &AtomicFlag::new(),
-    )
-    .unwrap()
+pub(super) fn graph(s: SolverSettings, axis: Axis, heart: Heart) -> Graph {
+    let s = CheckedSettings::new(s).unwrap();
+    let mut g = Graph::compile(s, axis, &AtomicFlag::new()).unwrap();
+    if heart == Heart::Exact && g.split_shape().is_some() {
+        g.split_heart();
+    }
+    g
 }
 
 #[test]
@@ -493,6 +492,83 @@ fn kink_between_reuse_and_the_unused_credit() {
 }
 
 #[test]
+fn split_heart_needs_few_nodes_and_room_for_four_prices() {
+    for (nodes, width, split) in [
+        (24_000, 4, true),
+        (24_002, 4, false),
+        (7_520, 364, true),
+        (7_520, 368, false),
+    ] {
+        let plan = PricePlan::for_split(Shape { nodes, width });
+        assert_eq!(plan.is_some(), split, "{nodes} {width}");
+    }
+}
+
+#[test]
+fn split_heart_matches_a_graph_that_records_the_use() {
+    let heart = ActionMask::regular().add(Action::HeartAndSoul);
+    let both = heart.add(Action::QuickInnovation);
+    for (case, allowed_actions, charges, adversarial, backload) in [
+        ("normal", heart, 0, false, false),
+        ("adversarial", heart, 0, true, false),
+        ("backload", both, 0, false, true),
+        ("all", both, 1, true, true),
+    ] {
+        for axis in [Axis::Progress, Axis::Quality] {
+            let mut s = settings(&[]);
+            let sim = &mut s.simulator_settings;
+            sim.allowed_actions = allowed_actions;
+            sim.stellar_steady_hand_charges = charges;
+            sim.adversarial = adversarial;
+            sim.backload_progress = backload;
+            let mut grid = Grid::new(sim, axis);
+            grid.heart = Heart::Exact;
+            let checked = CheckedSettings::new(s).unwrap();
+            let expected = Graph::build(grid, checked, usize::MAX, &AtomicFlag::new()).unwrap();
+            let g = graph(s, axis, Heart::Exact);
+            // `g` can have more nodes than `expected`, but no path from the start leads to them.
+            let nodes = expected.nodes.by_id();
+            assert_eq!(g.nodes.by_id()[0], nodes[0]);
+            let ids: Vec<_> = nodes
+                .iter()
+                .map(|&node| {
+                    g.nodes
+                        .find(node)
+                        .unwrap_or_else(|| panic!("{case} {axis:?} {node:?}"))
+                })
+                .collect();
+            let same = |e: &Edge| Edge {
+                child: ids[e.child.0],
+                ..*e
+            };
+            for (id, row) in expected.edges.iter().enumerate() {
+                let NodeId(other) = ids[id];
+                let context = || format!("{case} {axis:?} {:?}", nodes[id]);
+                assert_eq!(g.tick[other], ids[expected.tick[id].0], "{}", context());
+                let row = row.map(same);
+                let split = &g.edges[other];
+                for e in &row.single {
+                    assert!(split.single.contains(e), "missing {e:?}, {}", context());
+                }
+                for e in &split.single {
+                    assert!(row.single.contains(e), "wrong {e:?}, {}", context());
+                }
+                for pair in &row.either {
+                    assert!(
+                        split.either.contains(pair),
+                        "missing {pair:?}, {}",
+                        context()
+                    );
+                }
+                for pair in &split.either {
+                    assert!(row.either.contains(pair), "wrong {pair:?}, {}", context());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn exact_states_allow_one_heart_and_soul() {
     use Action::*;
     let s = settings(&[BasicSynthesis, HeartAndSoul, PreciseTouch]);
@@ -750,7 +826,7 @@ fn projection_matches_integer_division() {
         for base in [1, 7, 100, 333, 1999, 2000] {
             let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
             (sim.base_progress, sim.base_quality) = (base, base);
-            let grid = Grid::new(&sim, axis, Heart::Priced);
+            let grid = Grid::new(&sim, axis);
             for amount in 0..=2 * u32::from(u16::MAX) {
                 let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
                 let (demand, reward) = match axis {

@@ -168,7 +168,7 @@ impl WorstCase {
     }
 }
 
-/// Discovery order in the complete effect graph.
+/// The index of a node in `Nodes::by_id`.
 #[derive(Clone, Copy, Debug, Default, PartialOrd, Ord, PartialEq, Eq)]
 #[repr(transparent)]
 pub(super) struct NodeId(pub(super) usize);
@@ -400,6 +400,23 @@ impl<R: Relaxation> Nodes<R> {
         Node {
             effects: self.relaxation.key(effects),
             ..node
+        }
+    }
+
+    /// Add a copy of each node with `change` applied to its effects. The copies have the order of
+    /// the nodes, and `change` must not lead to a node that is already in the graph.
+    pub(super) fn add_copies(&mut self, change: impl Fn(Effects) -> Effects) {
+        let count = self.index.by_id.len();
+        for id in 0..count {
+            let Node {
+                effects,
+                after_poor,
+            } = self.index.by_id[id];
+            let copy = self.index.get_or_insert(Node {
+                effects: change(effects),
+                after_poor,
+            });
+            debug_assert_eq!(copy, NodeId(count + id));
         }
     }
 
