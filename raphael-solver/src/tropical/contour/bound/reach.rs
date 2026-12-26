@@ -4,8 +4,8 @@
 //! A merged row has the moves of all its rows, so the result can be too high but never too low.
 //! Formal verification therefore does not depend on which rows are merged.
 use super::{
-    Rows,
     refusal::{Refusal, TableError},
+    schedule::Rows,
     strip::{Lanes, Strip, W},
 };
 use crate::AtomicFlag;
@@ -266,13 +266,17 @@ pub(super) fn strips(
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Added, Arc, Code, FillRow, Graph, Grid, Group, Plan, Row, Specialists, Table,
+        model::{Grid, Specialists},
+        plan::Plan,
+        row::{Added, Code},
+        schedule::{Arc, FillRow, Graph, Group, Row},
+        table::Table,
     };
     use super::*;
     use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS};
     use crate::tropical::{CheckedSettings, graph::Moves, tests::settings};
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
-    use raphael_sim::{Action, Combo, Effects};
+    use raphael_sim::{Action, Effects};
 
     fn group(offset: i32) -> Group {
         Group::new(Effects::new(), offset, 0)
@@ -291,7 +295,7 @@ mod tests {
 
     fn arc(child: u32, gain: u16, delay: u16, start: u16) -> Arc {
         Arc {
-            child: FillRow(child),
+            child: FillRow::new(child),
             delay: delay.try_into().unwrap(),
             start,
             added: Added { gain, quality: 0 },
@@ -300,7 +304,7 @@ mod tests {
 
     /// Rows for which `FillRow` and `RowId` are the same order.
     fn rows(filled: Vec<Row>) -> Rows {
-        let by_id = (0..filled.len() as u32).map(FillRow).collect();
+        let by_id = (0..filled.len() as u32).map(FillRow::new).collect();
         Rows { filled, by_id }
     }
 
@@ -417,8 +421,8 @@ mod tests {
             let plan = plan.with_strip(every_column).unwrap();
             let plan = plan.fitting().ok().unwrap();
             let table = Table::build(plan, &stop).ok().unwrap();
-            for (layer, &limit) in table.blocks.origins.windows(2).zip(&limit) {
-                for row in table.values[layer[0]..layer[1]].chunks(every_column.width()) {
+            for (layer, &limit) in table.blocks().zip(&limit) {
+                for row in layer.chunks(every_column.width()) {
                     let last = row.iter().rposition(|&code| code != Code::CANNOT_FINISH);
                     assert!(last.is_none_or(|column| column <= limit.within(every_column.width())));
                 }
@@ -440,19 +444,6 @@ mod tests {
         });
         // The demands are 10, 26 to 40, 42 to 48 and 50.
         assert_eq!(strips, [8..16, 24..48, 40..56, 48..56]);
-    }
-
-    #[test]
-    fn a_group_ignores_only_effects_on_quality() {
-        let effects = Effects::new();
-        let same = |other| Group::new(effects, 0, 0) == Group::new(other, 0, 0);
-        assert!(same(effects.with_inner_quiet(5)));
-        assert!(same(effects.with_innovation(3)));
-        assert!(same(effects.with_great_strides(2)));
-        assert!(!same(effects.with_veneration(3)));
-        assert!(!same(effects.with_waste_not(3)));
-        assert!(!same(effects.with_heart_and_soul_active(true)));
-        assert!(!same(effects.with_combo(Combo::SynthesisBegin)));
     }
 
     #[test]

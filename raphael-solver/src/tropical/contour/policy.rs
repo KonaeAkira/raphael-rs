@@ -18,7 +18,7 @@ pub(super) const QUANTA: [i32; 2] = [1, 2];
 // fit, and the smallest block that fits is taken.
 // The limit of 6 was chosen by measuring 35 setups that need blocks.
 pub(super) const BLOCK_CP: i32 = 6;
-// The graph, its schedules and most of the buffers of `Plan::fill_layers` are allocated in
+// The graph, its schedules and most of the buffers of `table::fill_layers` are allocated in
 // addition to these cells.
 pub(super) const TABLE_CELLS: usize = 1 << 29; // 1 GiB of u16 scores.
 // Heart and Soul must cost more than the 20 CP Tricks refund.
@@ -70,7 +70,7 @@ pub(super) fn span(base_quality: u16) -> u16 {
 }
 
 // Each reduced budget layer is a barrier. Avoid waking workers for
-// small effects graphs, and in `Plan::store` near the top where few rows are live.
+// small effects graphs, and in `table::store` near the top where few rows are live.
 pub(super) const ROW_GRAIN: usize = 16;
 
 // CP tends to be even and ordinary touches spend ten durability
