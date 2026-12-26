@@ -1,6 +1,7 @@
 use super::*;
 use crate::tropical::tests::settings;
 use rand::{Rng, SeedableRng, rngs::StdRng};
+use std::cell::RefCell;
 
 #[test]
 fn read_cell_distinguishes_missing_lanes_from_zero() {
@@ -563,6 +564,91 @@ fn only_blocks_of_several_layers_count_recent_layers() {
         let mut plan = pairs();
         plan.sizes.max_recent_live_cells = max_recent_live_cells;
         assert_eq!(plan.fitting().is_ok(), fits, "{max_recent_live_cells}");
+    }
+}
+
+#[test]
+fn tables_are_tried_from_the_tightest_until_one_is_accepted() {
+    let settings = settings(&[Action::BasicSynthesis, Action::HeartAndSoul]);
+    let priced = Specialists::priced(&settings.simulator_settings).unwrap();
+    let tried = RefCell::new(Vec::new());
+    let selection = Bound::select(
+        CheckedSettings::new(settings).unwrap(),
+        &AtomicFlag::new(),
+        |FittingPlan(plan)| {
+            let budget = plan.schedule.budget;
+            let layers = plan.blocks.layers.get();
+            let Grid {
+                cp_step,
+                progress_scale,
+            } = budget.grid;
+            let table = (budget.specialists, progress_scale, cp_step, layers);
+            tried.borrow_mut().push(table);
+            Err::<(), _>((Refusal::OutOfMemory.into(), Box::new(plan)))
+        },
+    )
+    .unwrap();
+    let mut expected = Vec::new();
+    for (specialists, width) in [
+        (Specialists::Exact, 300),
+        (priced, 300),
+        (priced, 625),
+        (priced, 1250),
+    ] {
+        for (cp_step, layers) in [
+            (1, 1),
+            (2, 1),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (1, 6),
+            (2, 2),
+            (2, 3),
+        ] {
+            expected.push((specialists, width, cp_step, layers));
+        }
+    }
+    assert_eq!(tried.into_inner(), expected);
+    assert!(selection.accepted.is_none());
+    assert_eq!(selection.refusals.0, vec![Refusal::OutOfMemory; 36]);
+}
+
+#[test]
+fn a_table_that_does_not_fit_in_memory_is_replaced() {
+    let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+    let settings = CheckedSettings::new(settings).unwrap();
+    let stop = AtomicFlag::new();
+    let planned = || PlannedBound::new(settings, &stop).unwrap();
+    let build = |planned: PlannedBound| {
+        let mut stats = Statistics::default();
+        let (bound, refusals) = planned.build(&stop, &mut stats).unwrap();
+        assert_eq!(refusals.0, []);
+        (bound.unwrap().table.values, stats.bound_values)
+    };
+    let mut too_large = planned();
+    let (_, FittingPlan(plan)) = too_large.first.accepted.as_mut().unwrap();
+    *plan.blocks.origins.last_mut().unwrap() = usize::MAX;
+    assert!(build(too_large) == build(planned()));
+}
+
+#[test]
+fn cancellation_stops_planning_and_filling() {
+    let stop = AtomicFlag::new();
+    let plan = small_plan();
+    let mut values = vec![Code::CANNOT_FINISH; plan.blocks.stored_cells()];
+    stop.set();
+    assert_eq!(
+        plan.fill_layers(&stop, &mut values),
+        Err(TableError::Interrupted)
+    );
+    let error = Table::build(plan.fitting().ok().unwrap(), &stop).err();
+    assert!(matches!(error, Some((TableError::Interrupted, _))));
+    let specialist = [Action::BasicSynthesis, Action::HeartAndSoul];
+    for actions in [&specialist[..1], &specialist] {
+        let settings = CheckedSettings::new(settings(actions)).unwrap();
+        let error = PlannedBound::new(settings, &stop).err();
+        assert_eq!(error, Some(SolverException::Interrupted));
     }
 }
 
