@@ -71,8 +71,7 @@ pub(super) struct Budget {
     pub(super) grid: Grid,
     base: i32,
     pub(super) specialists: Specialists,
-    extra: i32,
-    refund: i32,
+    credit: Credit,
 }
 
 impl Repair {
@@ -94,6 +93,11 @@ struct Credit {
 }
 
 impl Credit {
+    const NONE: Self = Self {
+        extra: 0,
+        refund: 1,
+    };
+
     // Bound the excess per repair by extra / refund per spent CP.
     fn cover(self, other: Option<Repair>, num: i32, den: i32) -> Self {
         let Some(r) = other else {
@@ -124,19 +128,14 @@ impl Budget {
         }
         let (num, den) = policy::price(best.cp, best.units);
         assert!(num >= 0 && den > 0 && grid.cp_step > 0 && grid.progress_scale > 0);
-        let mut credit = Credit {
-            extra: 0,
-            refund: 1,
-        };
+        let mut credit = Credit::NONE;
         for r in repairs {
             credit = credit.cover(r, num, den);
         }
-        let Credit { extra, refund } = credit;
         Self {
             num,
             den,
-            extra,
-            refund,
+            credit,
             grid,
             base: i32::from(sim.base_progress),
             specialists,
@@ -180,7 +179,8 @@ impl Budget {
 
     #[inline(always)]
     pub(super) fn layer<N: Number>(self, cp: N, durability: N, account: Account) -> N {
-        let extra = ((cp + account.heart_cp) * self.extra).quotient(self.refund);
+        let Credit { extra, refund } = self.credit;
+        let extra = ((cp + account.heart_cp) * extra).quotient(refund);
         let scaled =
             cp * self.den + durability_units(durability) * self.num + extra + account.scaled;
         scaled.quotient(self.grid.cp_step * self.den)
@@ -301,8 +301,7 @@ mod tests {
                     progress_scale: 300,
                 },
                 base: 100,
-                extra: 0,
-                refund: 1,
+                credit: Credit::NONE,
                 specialists: Specialists::Exact,
             };
             let m = step * b.den;
@@ -406,7 +405,7 @@ mod tests {
                             let expected = budget.cost(
                                 cp + specialists.credit(effects),
                                 units,
-                                all * budget.extra / budget.refund + phase,
+                                all * budget.credit.extra / budget.credit.refund + phase,
                             );
                             assert_eq!(budget.state(state, phase), expected, "{state:?}");
                         }
