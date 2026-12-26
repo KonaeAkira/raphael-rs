@@ -130,7 +130,8 @@ impl PlannedBound {
 /// The bound that `PlannedBound::build` returns. This is not an `Option`, because `Bound::upper`
 /// already returns `None` for a state that cannot finish.
 // A solve has at most one value of this type at a time, so its size does not matter.
-#[expect(clippy::large_enum_variant)]
+// Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum BuiltBound {
     Table(Bound),
     /// No table fits. The craft may still have a solution, so the search continues with the quality
