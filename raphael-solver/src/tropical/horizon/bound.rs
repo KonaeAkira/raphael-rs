@@ -268,15 +268,15 @@ impl Graph {
     fn shape(&self) -> Shape {
         Shape {
             nodes: self.edges.len(),
-            width: self.relaxation.rows,
+            width: self.nodes.relaxation.rows,
         }
     }
 
     /// The same node without Waste Not, or `node` itself if the graph does not contain that one.
     fn without_waste_not(&self, node: NodeId) -> NodeId {
-        let mut other = self.nodes()[node.0];
+        let mut other = self.nodes.by_id()[node.0];
         other.effects.set_waste_not(0);
-        self.find(other).unwrap_or(node)
+        self.nodes.find(other).unwrap_or(node)
     }
 }
 
@@ -826,7 +826,7 @@ impl Bound {
     }
 
     pub(super) fn axis(&self) -> Axis {
-        self.prices.g.relaxation.axis
+        self.prices.g.nodes.relaxation.axis
     }
 
     pub(super) fn build(
@@ -854,10 +854,11 @@ impl Bound {
                 (g, plan)
             }
         };
-        let (demand, reward) = g.relaxation.root(sim);
+        let relaxation = g.nodes.relaxation;
+        let (demand, reward) = relaxation.root(sim);
         let p = demand as usize;
         let mut horizon = usize::from(DEFAULT_HORIZON);
-        let domain = PriceDomain::new(sim, g.relaxation.exact_heart, SlowPrice::Zero)
+        let domain = PriceDomain::new(sim, relaxation.exact_heart, SlowPrice::Zero)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(sim);
         let target = reward * UNIT;
@@ -973,11 +974,12 @@ impl Bound {
     ) -> Result<SlowLimit, BoundError> {
         let k = usize::from(steps);
         let prices = &mut self.prices;
-        let sim = prices.g.settings.simulator_settings;
-        let domain = PriceDomain::new(&sim, prices.g.relaxation.exact_heart, SlowPrice::Any)
+        let sim = prices.g.nodes.settings.simulator_settings;
+        let relaxation = prices.g.nodes.relaxation;
+        let domain = PriceDomain::new(&sim, relaxation.exact_heart, SlowPrice::Any)
             .map_err(|Unsolved| BoundError::Unavailable)?;
         let root = SimulationState::new(&sim);
-        let (demand, reward) = prices.g.relaxation.root(&sim);
+        let (demand, reward) = relaxation.root(&sim);
         let p = demand as usize;
         prices.extend_to(k, stop, stats, |_| true)?;
         let mut cuts = Vec::new();
@@ -1150,21 +1152,21 @@ impl<'a> BoundTable for LayerBound<'a> {
         let k @ 1.. = usize::from(self.after(steps)?.steps_left) else {
             return None;
         };
-        let g = &self.bound.prices.g;
+        let nodes = &self.bound.prices.g.nodes;
         let table = self.bound.prices.tables.last()?;
         let place = Node {
             effects,
             after_poor: false,
         };
-        let node = g.find(place)?;
+        let node = nodes.find(place)?;
         Some(Frozen {
             bound: self.bound,
             node,
             price: table.price,
             // Allow the most slow steps, because `upper` does not know how many are left.
             credit: table.credit(place.state(0, 0), k).0 + table.price.slow * k as i32,
-            progress_needed: i32::from(g.settings.max_progress())
-                - i32::from(g.muscle_memory(effects)),
+            progress_needed: i32::from(nodes.settings.max_progress())
+                - i32::from(nodes.muscle_memory(effects)),
             row: table.values.row(k, node),
         })
     }
@@ -1177,9 +1179,9 @@ impl FrozenBound for Frozen<'_> {
     /// The unit is `1 / UNIT` reward points. This is negative if a state cannot finish.
     #[inline(always)]
     fn upper(&self, states: StatesAfter) -> i32x8 {
-        let g = &self.bound.prices.g;
-        let quality = i32x8::splat(g.settings.max_quality().into());
-        let (demand, reward) = g.relaxation.project(
+        let nodes = &self.bound.prices.g.nodes;
+        let quality = i32x8::splat(nodes.settings.max_quality().into());
+        let (demand, reward) = nodes.relaxation.project(
             (i32x8::splat(self.progress_needed) - states.progress).at_least(0),
             (quality - states.quality).at_least(0),
         );
@@ -1231,7 +1233,7 @@ impl ChildBound<'_> {
         } else {
             let (normal, poor) = WorstCase::split(state);
             for case in [Some(normal), poor].into_iter().flatten() {
-                if let Some(node) = self.bound.prices.g.find(case.node(state.effects)) {
+                if let Some(node) = self.bound.prices.g.nodes.find(case.node(state.effects)) {
                     left = left.max(self.slow_left(tables, node, state, case.earned())?);
                 }
             }
@@ -1249,12 +1251,12 @@ impl ChildBound<'_> {
         earned: u32,
     ) -> Option<i32> {
         let k = usize::from(self.steps_left);
-        let g = &self.bound.prices.g;
-        let p = (g.settings.max_progress() - state.progress)
-            .saturating_sub(g.muscle_memory(state.effects));
-        let (demand, reward) = g.relaxation.project(
+        let nodes = &self.bound.prices.g.nodes;
+        let p = (nodes.settings.max_progress() - state.progress)
+            .saturating_sub(nodes.muscle_memory(state.effects));
+        let (demand, reward) = nodes.relaxation.project(
             p.into(),
-            u32::from(g.settings.max_quality()).saturating_sub(earned) as i32,
+            u32::from(nodes.settings.max_quality()).saturating_sub(earned) as i32,
         );
         let target = reward * UNIT;
         let mut left = 1;

@@ -30,7 +30,7 @@ fn a_tick_covers_repairs_and_active_great_strides() {
 fn find_ignores_effects_that_neither_bound_distinguishes() {
     let g = graph(settings(&[Action::GreatStrides]), Axis::Progress, false);
     let find = |effects| {
-        g.find(Node {
+        g.nodes.find(Node {
             effects,
             after_poor: false,
         })
@@ -184,6 +184,7 @@ fn freed_lengths_do_not_change_the_bound() {
                             .bound
                             .prices
                             .g
+                            .nodes
                             .find(WorstCase::split(state).0.node(state.effects));
                         let earned = state.quality.into();
                         bound
@@ -281,7 +282,7 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
                 }
             }
             assert_eq!(equal, exact);
-            for (k, p) in (1..=6).flat_map(|k| (0..g.relaxation.rows).map(move |p| (k, p))) {
+            for (k, p) in (1..=6).flat_map(|k| (0..g.nodes.relaxation.rows).map(move |p| (k, p))) {
                 let [a, b] = [&shared, &full].map(|table| table.witness(&g, root, k, p));
                 assert_eq!(a, b, "{k} {p}");
             }
@@ -293,8 +294,8 @@ fn scalar_check(table: &PriceTable, g: &Graph) {
     let size = table.values.size();
     for index in 0..table.values.count() * size {
         let k = index / size;
-        let id = (index % size) / g.relaxation.rows;
-        let p = index % g.relaxation.rows;
+        let id = (index % size) / g.nodes.relaxation.rows;
+        let p = index % g.nodes.relaxation.rows;
         let mut best = if k == 0 && p == 0 { 0 } else { NEG };
         if k > 1 {
             let MaxPlus(v) = table.values.row(k - 1, g.tick[id])[p];
@@ -416,7 +417,7 @@ fn signed_simd_cells_match_scalar_max_plus_and_attaining_walks() {
             assert_eq!(stats.bound_states, used * g.edges.len());
         }
         for k in 1..=6 {
-            for p in 0..g.relaxation.rows {
+            for p in 0..g.nodes.relaxation.rows {
                 let cut = table.witness(&g, root, k, p);
                 assert_eq!(cut.is_some(), table.upper(root, k, NodeId(0), p) != NEG);
             }
@@ -492,7 +493,8 @@ fn exact_states_allow_one_heart_and_soul() {
             use_action_combo(&s, state, ActionCombo::Single(action)).unwrap()
         });
     let find = |state| {
-        g.find(WorstCase::split(state).0.node(state.effects))
+        g.nodes
+            .find(WorstCase::split(state).0.node(state.effects))
             .unwrap()
     };
     let (unused, used) = (find(start), find(after));
@@ -532,7 +534,7 @@ impl Check<'_> {
             }
         }
         let (normal, poor) = WorstCase::split(state);
-        if self.g.find(normal.node(state.effects)).is_none() {
+        if self.g.nodes.find(normal.node(state.effects)).is_none() {
             return best;
         }
         for (slow, quality) in (0..).zip(best) {
@@ -540,19 +542,22 @@ impl Check<'_> {
                 continue;
             };
             let demand = (self.settings.max_progress() - state.progress)
-                .saturating_sub(self.g.muscle_memory(state.effects));
+                .saturating_sub(self.g.nodes.muscle_memory(state.effects));
             // In the transposed table this exact suffix certifies that
             // the progress demand can be met at any smaller quality target.
-            let q = if self.g.relaxation.axis == Axis::Quality {
+            let q = if self.g.nodes.relaxation.axis == Axis::Quality {
                 self.settings.max_quality().min(quality)
             } else {
                 quality
             };
             for case in [Some(normal), poor].into_iter().flatten() {
-                let NodeId(id) = self.g.find(case.node(state.effects)).unwrap();
+                let NodeId(id) = self.g.nodes.find(case.node(state.effects)).unwrap();
                 let missing = u32::from(q).saturating_sub(case.earned()) as u16;
-                let (columns, reward) =
-                    self.g.relaxation.project(i32::from(demand), missing.into());
+                let (columns, reward) = self
+                    .g
+                    .nodes
+                    .relaxation
+                    .project(i32::from(demand), missing.into());
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, NodeId(id), columns as usize)
@@ -576,7 +581,7 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
     let g = graph(s, Axis::Progress, false);
     s.simulator_settings.adversarial = false;
     let mut checked = 0;
-    for (&node, row) in g.nodes().iter().zip(&g.edges) {
+    for (&node, row) in g.nodes.by_id().iter().zip(&g.edges) {
         if node.after_poor {
             continue;
         }

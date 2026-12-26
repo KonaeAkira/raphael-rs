@@ -90,7 +90,8 @@ impl<'a> Partition<'a> {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
         let nodes = g
-            .nodes()
+            .nodes
+            .by_id()
             .iter()
             .map(|&node| {
                 let key = Key::new(node);
@@ -121,7 +122,9 @@ impl<'a> Partition<'a> {
     fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
         let g = self.g;
         let rows = self.nodes.iter().zip(&g.edges).zip(&g.tick);
-        let rows = rows.zip(g.nodes()).filter(|(_, node)| !node.after_poor);
+        let rows = rows
+            .zip(g.nodes.by_id())
+            .filter(|(_, node)| !node.after_poor);
         rows.flat_map(move |(((&(class, before), row), &tick), _)| {
             let before = before.powi(-1);
             let to = move |NodeId(id): NodeId, term: Holdings| {
@@ -267,9 +270,9 @@ impl<'a> Classes<'a> {
     }
 
     fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
-        let sim = &self.g.settings.simulator_settings;
-        let (demand, reward) = self
-            .g
+        let nodes = &self.g.nodes;
+        let sim = &nodes.settings.simulator_settings;
+        let (demand, reward) = nodes
             .relaxation
             .project(sim.max_progress.into(), sim.max_quality.into());
         let mut cuts = Simplex::new();

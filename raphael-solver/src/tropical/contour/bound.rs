@@ -309,7 +309,12 @@ struct EdgeCosts {
     origins: Vec<usize>,
 }
 
-type Graph = graph::Graph<Specialists>;
+type Nodes = graph::Nodes<Specialists>;
+
+struct Graph {
+    nodes: Nodes,
+    edges: Vec<Moves<Edge>>,
+}
 
 impl Graph {
     fn compile(
@@ -318,14 +323,17 @@ impl Graph {
         specialists: Specialists,
         node_limit: usize,
     ) -> Result<Result<Self, Refusal>, SolverException> {
-        let mut graph = match Self::build(specialists, settings, node_limit, stop) {
+        let graph = match graph::Graph::build(specialists, settings, node_limit, stop) {
             Ok(graph) => graph,
             Err(GraphError::Interrupted) => return Err(SolverException::Interrupted),
             Err(GraphError::TooLarge) => return Ok(Err(Refusal::GraphTooLarge)),
         };
-        // A tick is a free edge here.
-        let ticks = std::mem::take(&mut graph.tick);
-        for (i, (row, child)) in graph.edges.iter_mut().zip(ticks).enumerate() {
+        let graph::Graph {
+            nodes,
+            mut edges,
+            tick,
+        } = graph;
+        for (i, (row, child)) in edges.iter_mut().zip(tick).enumerate() {
             if child != NodeId(i) {
                 row.single.push(Edge {
                     child,
@@ -333,12 +341,12 @@ impl Graph {
                 });
             }
         }
-        Ok(Ok(graph))
+        Ok(Ok(Self { nodes, edges }))
     }
 
     fn phases(&self, budget: Budget) -> Vec<i32> {
-        let mut phase = Vec::with_capacity(self.nodes().len());
-        for node in self.nodes() {
+        let mut phase = Vec::with_capacity(self.nodes.by_id().len());
+        for node in self.nodes.by_id() {
             phase.push(budget.phase(node.effects));
         }
         phase
@@ -845,9 +853,8 @@ impl Refusals {
     }
 }
 
-/// The first graph and plan that were accepted, with what was made from the plan.
 struct Selection<T> {
-    accepted: Option<(Graph, T)>,
+    accepted: Option<(Nodes, T)>,
     refusals: Refusals,
 }
 
@@ -864,14 +871,9 @@ impl PlannedBound {
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let mut first = Bound::select(settings, stop, |plan| Ok(Ok(plan)))?;
-        let work = first.accepted.as_mut().map(|(graph, FittingPlan(plan))| {
-            // The rows hold what the fill needs. Only the check in tests reads the edges.
-            if !cfg!(test) {
-                graph.edges = Vec::new();
-            }
-            plan.work()
-        });
+        let first = Bound::select(settings, stop, |plan| Ok(Ok(plan)))?;
+        let accepted = first.accepted.as_ref();
+        let work = accepted.map(|(_, FittingPlan(plan))| plan.work());
         Ok(Self {
             settings,
             first,
@@ -904,24 +906,24 @@ impl PlannedBound {
         stats: &mut Statistics,
     ) -> Result<(Option<Bound>, Refusals), SolverException> {
         let Selection { accepted, refusals } = self.first;
-        let Some((graph, plan)) = accepted else {
+        let Some((nodes, plan)) = accepted else {
             return Ok((None, refusals));
         };
         if let Ok(table) = Table::build(plan, stop)? {
-            return Ok((Some(graph.finish(table, stats)), refusals));
+            return Ok((Some(Bound::new(nodes, table, stats)), refusals));
         }
         // There was not enough memory for this table. Fill the first one for which there is. This
         // compiles the graphs again.
-        drop(graph);
+        drop(nodes);
         let Selection { accepted, refusals } =
             Bound::select(self.settings, stop, |plan| Table::build(plan, stop))?;
-        let bound = accepted.map(|(graph, table)| graph.finish(table, stats));
+        let bound = accepted.map(|(nodes, table)| Bound::new(nodes, table, stats));
         Ok((bound, refusals))
     }
 }
 
 pub(super) struct Bound {
-    graph: Graph,
+    nodes: Nodes,
     table: Table,
 }
 
@@ -1047,7 +1049,7 @@ impl RowIndex<'_> {
         let BudgetSchedule { offset, phase, .. } = &self.budget_schedule;
         Some(Row {
             limit,
-            group: reach::Group::new(self.graph.nodes()[i].effects, offset[i], phase[i]),
+            group: reach::Group::new(self.graph.nodes.by_id()[i].effects, offset[i], phase[i]),
             arcs: Moves {
                 single: arcs,
                 either,
@@ -1214,8 +1216,8 @@ impl Layout {
 impl Graph {
     /// The schedule and the highest layer of each node, which is negative if the node has no row.
     fn budget_schedule(&self, grid: Grid) -> Option<(BudgetSchedule, Vec<i32>)> {
-        let sim = &self.settings.simulator_settings;
-        let budget = Budget::new(sim, grid, self.relaxation);
+        let sim = &self.nodes.settings.simulator_settings;
+        let budget = Budget::new(sim, grid, self.nodes.relaxation);
         let phase = self.phases(budget);
         let capacity = budget.state(SimulationState::new(sim), phase[0]);
         let costs = self.edge_costs(budget, &phase)?;
@@ -1278,7 +1280,7 @@ impl Graph {
         // `Effects`.
         let mut filled = active;
         filled.sort_unstable_by_key(|&(NodeId(i), _)| {
-            let node = self.nodes()[i];
+            let node = self.nodes.by_id()[i];
             (node.after_poor, node.effects)
         });
         let mut by_id = vec![FillRow(0); filled.len()];
@@ -1302,7 +1304,7 @@ impl Graph {
         grid: Grid,
         stop: &AtomicFlag,
     ) -> Result<Result<Plan, Refusal>, SolverException> {
-        let sim = &self.settings.simulator_settings;
+        let sim = &self.nodes.settings.simulator_settings;
         let Some(index) = self.reindex(grid) else {
             return Ok(Err(Refusal::Unrepresentable));
         };
@@ -1367,7 +1369,7 @@ impl Graph {
         let Some(plan) = layers.and_then(|layers| plan.with_blocks(layers)) else {
             return Ok(0);
         };
-        let nodes = policy::TABLE_CELLS as u64 * self.nodes().len() as u64
+        let nodes = policy::TABLE_CELLS as u64 * self.nodes.by_id().len() as u64
             / plan.layout.cells().max(1) as u64;
         Ok(nodes.min(policy::GRAPH_LIMIT as u64) as usize)
     }
@@ -1427,17 +1429,6 @@ impl Graph {
             }
         }
         Ok(None)
-    }
-
-    fn finish(self, table: Table, stats: &mut Statistics) -> Bound {
-        stats.bound_states = stats.bound_states.saturating_add(table.states);
-        stats.bound_values = stats.bound_values.saturating_add(table.values.len());
-        let mut bound = Bound { graph: self, table };
-        #[cfg(test)]
-        bound.check();
-        // Lookups do not follow transitions. Free them before the search.
-        bound.graph.edges = Vec::new();
-        bound
     }
 }
 
@@ -1692,9 +1683,20 @@ pub(in crate::tropical) struct Frozen<'a> {
 }
 
 impl Bound {
+    fn new(nodes: Nodes, table: Table, stats: &mut Statistics) -> Self {
+        debug_assert_eq!(nodes.by_id().len(), table.schedule.vertices.len());
+        debug_assert_eq!(nodes.relaxation, table.schedule.budget.specialists);
+        stats.bound_states = stats.bound_states.saturating_add(table.states);
+        stats.bound_values = stats.bound_values.saturating_add(table.values.len());
+        let bound = Self { nodes, table };
+        #[cfg(test)]
+        bound.check();
+        bound
+    }
+
     /// Return `None` if the table has no row for `effects`.
     pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
-        let g = &self.graph;
+        let nodes = &self.nodes;
         let place = self.locate(Node {
             effects,
             after_poor: false,
@@ -1703,8 +1705,8 @@ impl Bound {
             bound: self,
             place,
             account: self.table.schedule.budget.account(effects, place.phase),
-            progress_needed: i32::from(g.settings.max_progress())
-                - i32::from(g.muscle_memory(effects)),
+            progress_needed: i32::from(nodes.settings.max_progress())
+                - i32::from(nodes.muscle_memory(effects)),
         })
     }
 }
@@ -1781,7 +1783,7 @@ impl Bound {
             for &width in widths {
                 if let Some(accepted) = graph.choose(width, stop, &mut refusals, &accept)? {
                     return Ok(Selection {
-                        accepted: Some((graph, accepted)),
+                        accepted: Some((graph.nodes, accepted)),
                         refusals,
                     });
                 }
@@ -1815,7 +1817,7 @@ impl Bound {
             1,
             query.stop(),
         )?;
-        Some(graph.finish(table, stats))
+        Some(Self::new(graph.nodes, table, stats))
     }
 
     /// Return `None` if the state cannot finish.
@@ -1837,7 +1839,7 @@ impl Bound {
     }
 
     fn locate(&self, node: Node) -> Option<Place> {
-        let NodeId(i) = self.graph.find(node)?;
+        let NodeId(i) = self.nodes.find(node)?;
         let Vertex { row, phase, offset } = self.table.schedule.vertices[i];
         Some(Place {
             row: row?,
@@ -1848,12 +1850,12 @@ impl Bound {
 
     #[inline]
     pub(super) fn upper_at(&self, place: Place, s: SimulationState, earned: u32) -> Option<u32> {
-        let g = &self.graph;
+        let nodes = &self.nodes;
         let budget = self.table.schedule.budget;
         let t = (budget.state(s, place.phase) + place.offset) as usize;
-        let need = i32::from(g.settings.max_progress())
+        let need = i32::from(nodes.settings.max_progress())
             - i32::from(s.progress)
-            - i32::from(g.muscle_memory(s.effects));
+            - i32::from(nodes.muscle_memory(s.effects));
         let cell = Lookup {
             row: place.row,
             demand: budget.demand(need) as usize,
@@ -1886,7 +1888,14 @@ impl Bound {
         let origins = &blocks.origins;
         let finish = schedule.scale.finish();
         let stride = values.len().div_ceil(200000).max(1);
-        let g = &self.graph;
+        let Nodes {
+            settings,
+            relaxation,
+            ..
+        } = self.nodes;
+        let g = Graph::compile(settings, &AtomicFlag::new(), relaxation, usize::MAX);
+        let g = g.unwrap().unwrap();
+        assert!(g.nodes.by_id() == self.nodes.by_id());
         // The node of each row.
         let mut nodes = vec![0; schedule.vertices.len()];
         for (i, vertex) in schedule.vertices.iter().enumerate() {

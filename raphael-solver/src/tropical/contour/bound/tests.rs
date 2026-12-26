@@ -356,7 +356,7 @@ mod priced_examples {
             let planned = PlannedBound::new(settings, &stop).unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let bound = bound.unwrap();
-            assert_eq!(bound.graph.relaxation, expected);
+            assert_eq!(bound.nodes.relaxation, expected);
             assert!(bound.table.blocks.layers.get() > 1);
 
             let compile = |specialists, node_limit| {
@@ -419,7 +419,7 @@ mod priced_examples {
                 .unwrap()
                 .unwrap();
                 let table = graph.try_grid(grid, layers, &stop).unwrap();
-                let table = graph.finish(table, &mut Statistics::default());
+                let table = Bound::new(graph.nodes, table, &mut Statistics::default());
                 for (&s, &score) in &best {
                     if let Some(q) = score {
                         assert!(

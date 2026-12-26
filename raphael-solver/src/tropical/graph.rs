@@ -261,15 +261,19 @@ impl From<GraphError> for BoundError {
     }
 }
 
-pub(super) struct Graph<R: Relaxation> {
+pub(super) struct Nodes<R> {
     pub(super) relaxation: R,
     pub(super) settings: CheckedSettings,
-    nodes: NodeIndex,
+    index: NodeIndex,
+    /// The most progress that Muscle Memory can add.
+    mm: u16,
+}
+
+pub(super) struct Graph<R: Relaxation> {
+    pub(super) nodes: Nodes<R>,
     pub(super) edges: Vec<Moves<R::Edge>>,
     /// The child of each node when one step passes without an action.
     pub(super) tick: Vec<NodeId>,
-    /// The most progress that Muscle Memory can add.
-    mm: u16,
 }
 
 impl<R: Relaxation> Graph<R> {
@@ -286,19 +290,21 @@ impl<R: Relaxation> Graph<R> {
         sim.simulator_settings.max_durability = DUR;
         sim.simulator_settings.max_progress = u16::MAX;
         let mut graph = Self {
-            relaxation,
-            settings,
-            nodes: NodeIndex::new(),
+            nodes: Nodes {
+                relaxation,
+                settings,
+                index: NodeIndex::new(),
+                mm,
+            },
             edges: Vec::new(),
             tick: Vec::new(),
-            mm,
         };
-        graph.insert(start);
-        while let Some(&node) = graph.nodes().get(graph.edges.len()) {
+        graph.nodes.insert(start);
+        while let Some(&node) = graph.nodes.by_id().get(graph.edges.len()) {
             if stop.is_set() {
                 return Err(GraphError::Interrupted);
             }
-            if graph.nodes().len() > node_limit {
+            if graph.nodes.by_id().len() > node_limit {
                 return Err(GraphError::TooLarge);
             }
             let row = graph.row(&sim, node);
@@ -309,7 +315,7 @@ impl<R: Relaxation> Graph<R> {
 
     /// Add the child of `node` when no action is used, and return the moves of every action.
     fn row(&mut self, sim: &SolverSettings, node: Node) -> Moves<R::Edge> {
-        let tick = self.insert(node.tick_down());
+        let tick = self.nodes.insert(node.tick_down());
         self.tick.push(tick);
         let mut row = Moves::new();
         for action in FULL_SEARCH_ACTIONS {
@@ -322,11 +328,12 @@ impl<R: Relaxation> Graph<R> {
                 action,
                 cp: i32::from(CP) - i32::from(after.cp),
                 dur: i32::from((DUR - after.durability) / 5),
-                progress: i32::from(after.progress) + i32::from(self.muscle_memory(after.effects)),
+                progress: i32::from(after.progress)
+                    + i32::from(self.nodes.muscle_memory(after.effects)),
                 synthesis: after.progress > 0,
             };
             let outcomes = Node::outcomes(after).map(|outcome| Outcome {
-                child: self.insert(outcome.child),
+                child: self.nodes.insert(outcome.child),
                 quality: outcome.quality,
             });
             // A step without an action leads to the same node for free. Each bound pays for
@@ -343,7 +350,7 @@ impl<R: Relaxation> Graph<R> {
                 continue;
             }
             let mut push = |step| {
-                row.push(outcomes.map(|outcome| self.relaxation.edge(step, outcome)));
+                row.push(outcomes.map(|outcome| self.nodes.relaxation.edge(step, outcome)));
             };
             push(step);
             // A final action may consume five durability beyond the
@@ -364,18 +371,20 @@ impl<R: Relaxation> Graph<R> {
         }
         row
     }
+}
 
+impl<R: Relaxation> Nodes<R> {
     fn insert(&mut self, node: Node) -> NodeId {
-        self.nodes.get_or_insert(self.key(node))
+        self.index.get_or_insert(self.key(node))
     }
 
     #[inline]
     pub(super) fn find(&self, node: Node) -> Option<NodeId> {
-        self.nodes.get(self.key(node))
+        self.index.get(self.key(node))
     }
 
     /// Clear or merge the effects that neither bound distinguishes. Both bounds pay for repairs
-    /// and Trained Perfection separately, `Graph::muscle_memory` counts Muscle Memory, and more
+    /// and Trained Perfection separately, `Nodes::muscle_memory` counts Muscle Memory, and more
     /// turns of Great Strides are never worse.
     #[inline]
     fn key(&self, node: Node) -> Node {
@@ -393,8 +402,8 @@ impl<R: Relaxation> Graph<R> {
         }
     }
 
-    pub(super) fn nodes(&self) -> &[Node] {
-        &self.nodes.by_id
+    pub(super) fn by_id(&self) -> &[Node] {
+        &self.index.by_id
     }
 
     /// Credit for the progress that an active Muscle Memory can still add.
