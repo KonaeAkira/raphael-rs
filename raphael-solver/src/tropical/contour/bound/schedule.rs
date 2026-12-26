@@ -188,19 +188,18 @@ impl Graph {
         // Consecutive rows with similar effects read children that are close in memory. Rows that
         // differ only in Inner Quiet are consecutive, because it is in the lowest bits of
         // `Effects`.
-        let mut filled = active;
-        filled.sort_unstable_by_key(|&(NodeId(i), _)| {
+        let mut filled: Vec<_> = active.into_iter().map(|(node, _)| node).collect();
+        filled.sort_unstable_by_key(|&NodeId(i)| {
             let node = self.nodes.by_id()[i];
             (node.after_poor, node.effects)
         });
         let mut by_id = vec![FillRow(0); filled.len()];
-        for (row, &(NodeId(i), _)) in (0..).zip(&filled) {
+        for (row, &NodeId(i)) in (0..).zip(&filled) {
             by_id[usize::from(places[i]?.row.id)] = FillRow(row);
         }
         Some(RowIndex {
             graph: self,
             budget_schedule,
-            hi,
             filled,
             by_id,
             places,
@@ -358,13 +357,6 @@ fn delay(parent_offset: i32, cost: i32, child_offset: i32) -> i32 {
 }
 
 impl BudgetSchedule {
-    fn potential(&self, NodeId(i): NodeId) -> Potential {
-        Potential {
-            phase: self.phase[i],
-            offset: self.offset[i],
-        }
-    }
-
     fn active(hi: &[i32]) -> Vec<(NodeId, u32)> {
         let mut active = Vec::new();
         for (i, &ceiling) in hi.iter().enumerate() {
@@ -380,9 +372,12 @@ impl BudgetSchedule {
 
     fn places(&self, active: &[(NodeId, u32)]) -> Option<Vec<Option<Place>>> {
         let mut places = vec![None; self.phase.len()];
-        for (j, &(node, limit)) in active.iter().enumerate() {
-            places[node.0] = Some(Place {
-                potential: self.potential(node),
+        for (j, &(NodeId(i), limit)) in active.iter().enumerate() {
+            places[i] = Some(Place {
+                potential: Potential {
+                    phase: self.phase[i],
+                    offset: self.offset[i],
+                },
                 row: ActiveRow {
                     id: RowId(u32::try_from(j).ok()?),
                     limit,
@@ -427,9 +422,8 @@ impl BudgetSchedule {
 struct RowIndex<'a> {
     graph: &'a Graph,
     budget_schedule: BudgetSchedule,
-    hi: Vec<i32>,
-    /// The node and the limit of each `FillRow`.
-    filled: Vec<(NodeId, u32)>,
+    /// The node of each `FillRow`.
+    filled: Vec<NodeId>,
     /// Indexed by `RowId`.
     by_id: Vec<FillRow>,
     places: Vec<Option<Place>>,
@@ -441,19 +435,20 @@ enum Packed {
 }
 
 impl RowIndex<'_> {
-    fn pack(&self, NodeId(i): NodeId, e: &Edge) -> Option<Packed> {
+    fn pack(&self, parent: Place, e: &Edge) -> Option<Packed> {
         let NodeId(child) = e.child;
         let budget_schedule = &self.budget_schedule;
-        let Potential { phase, offset } = budget_schedule.potential(NodeId(i));
-        let after = budget_schedule.potential(e.child);
+        let Potential { phase, offset } = parent.potential;
         let budget = budget_schedule.budget;
-        let cost = budget.cost(e.cp, e.dur, phase - after.phase);
+        let cost = budget.cost(e.cp, e.dur, phase - budget_schedule.phase[child]);
         let start = offset + cost.max(budget.min_live_cost(phase));
-        if start > self.hi[i] {
+        let limit = parent.row.limit as i32;
+        if start > limit {
             return Some(Packed::Inactive);
         }
-        let delay = delay(offset, cost, after.offset);
-        if self.hi[i] - delay > self.hi[child] {
+        let child = self.places[child]?;
+        let delay = delay(offset, cost, child.potential.offset);
+        if limit - delay > child.row.limit as i32 {
             return None;
         }
         // Every budget layer rereads these fields. A grid that cannot
@@ -461,7 +456,7 @@ impl RowIndex<'_> {
         Some(Packed::Active(Arc {
             start: u16::try_from(start).ok()?,
             delay: NonZeroU16::new(u16::try_from(delay).ok()?)?,
-            child: self.by_id[usize::from(self.places[child]?.row.id)],
+            child: self.by_id[usize::from(child.row.id)],
             added: Added {
                 gain: u16::try_from(budget.demand(e.progress)).ok()?,
                 quality: u16::try_from(e.quality).ok()?,
@@ -469,10 +464,10 @@ impl RowIndex<'_> {
         }))
     }
 
-    fn singles(&self, node: NodeId, edges: &[Edge]) -> Option<Vec<Arc>> {
+    fn singles(&self, parent: Place, edges: &[Edge]) -> Option<Vec<Arc>> {
         let mut arcs = Vec::new();
         for e in edges {
-            if let Packed::Active(arc) = self.pack(node, e)? {
+            if let Packed::Active(arc) = self.pack(parent, e)? {
                 arcs.push(arc);
             }
         }
@@ -484,11 +479,11 @@ impl RowIndex<'_> {
         Some(arcs)
     }
 
-    fn pairs(&self, node: NodeId, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
+    fn pairs(&self, parent: Place, edges: &[[Edge; 2]]) -> Option<Vec<[Arc; 2]>> {
         let mut either: Vec<[Arc; 2]> = Vec::new();
         for [normal, poor] in edges {
             if let (Packed::Active(normal), Packed::Active(poor)) =
-                (self.pack(node, normal)?, self.pack(node, poor)?)
+                (self.pack(parent, normal)?, self.pack(parent, poor)?)
             {
                 // The outcomes have the same cost, and `Budget::phase` reads only effects.
                 debug_assert_eq!(normal.start, poor.start);
@@ -499,17 +494,14 @@ impl RowIndex<'_> {
         Some(either)
     }
 
-    fn row(&self, node: NodeId, limit: u32) -> Option<Row> {
-        let NodeId(i) = node;
+    fn row(&self, NodeId(i): NodeId) -> Option<Row> {
+        let parent = self.places[i]?;
         let edges = &self.graph.edges[i];
-        let arcs = self.singles(node, &edges.single)?;
-        let either = self.pairs(node, &edges.either)?;
+        let arcs = self.singles(parent, &edges.single)?;
+        let either = self.pairs(parent, &edges.either)?;
         Some(Row {
-            limit,
-            group: Group::new(
-                self.graph.nodes.by_id()[i].effects,
-                self.budget_schedule.potential(node),
-            ),
+            limit: parent.row.limit,
+            group: Group::new(self.graph.nodes.by_id()[i].effects, parent.potential),
             arcs: Moves {
                 single: arcs,
                 either,
@@ -518,10 +510,7 @@ impl RowIndex<'_> {
     }
 
     fn rows(&self) -> Option<Vec<Row>> {
-        self.filled
-            .par_iter()
-            .map(|&(node, limit)| self.row(node, limit))
-            .collect()
+        self.filled.par_iter().map(|&node| self.row(node)).collect()
     }
 }
 
@@ -625,24 +614,23 @@ mod tests {
                                 root_budget: root as usize,
                             };
                             let hi = budget_schedule.limits(&costs);
-                            let filled = BudgetSchedule::active(&hi);
+                            let active = BudgetSchedule::active(&hi);
                             let index = RowIndex {
                                 graph: &graph,
-                                places: budget_schedule.places(&filled).unwrap(),
-                                by_id: (0..filled.len() as u32).map(FillRow).collect(),
+                                places: budget_schedule.places(&active).unwrap(),
+                                by_id: (0..active.len() as u32).map(FillRow).collect(),
                                 budget_schedule,
-                                hi,
-                                filled,
+                                filled: active.iter().map(|&(node, _)| node).collect(),
                             };
-                            match index.pack(NodeId(0), &edge).unwrap() {
+                            match index.pack(index.places[0].unwrap(), &edge).unwrap() {
                                 Packed::Inactive => {
                                     assert!(root < start);
-                                    assert_eq!(index.hi, [root, -1]);
+                                    assert_eq!(hi, [root, -1]);
                                 }
                                 Packed::Active(arc) => {
                                     assert_eq!(i32::from(arc.start), start);
-                                    assert_eq!(index.hi, [root, root - i32::from(arc.delay.get())]);
-                                    assert!(arc.start >= arc.delay.get() && index.hi[1] >= 0);
+                                    assert_eq!(hi, [root, root - i32::from(arc.delay.get())]);
+                                    assert!(arc.start >= arc.delay.get() && hi[1] >= 0);
                                 }
                             }
                         }
