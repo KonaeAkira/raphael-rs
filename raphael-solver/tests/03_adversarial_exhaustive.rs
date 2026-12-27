@@ -102,16 +102,16 @@ fn stuffed_peppers() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 6165734,
-                processed_nodes: 302480,
+                inserted_nodes: 669880,
+                processed_nodes: 43779,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2349302,
                 values: 37666312,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 31146,
-                values: 721357,
+                states: 83969,
+                values: 1904585,
             },
         }
     "#]];
@@ -152,16 +152,16 @@ fn test_rare_tacos_2() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 10848933,
-                processed_nodes: 4301456,
+                inserted_nodes: 10810573,
+                processed_nodes: 4238270,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2684635,
                 values: 67201342,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 100570,
-                values: 3442700,
+                states: 257341,
+                values: 11478031,
             },
         }
     "#]];
@@ -206,16 +206,16 @@ fn test_mountain_chromite_ingot_no_manipulation() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 2176976,
-                processed_nodes: 154366,
+                inserted_nodes: 592242,
+                processed_nodes: 40711,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1987669,
                 values: 16300225,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 25370,
-                values: 244358,
+                states: 64567,
+                values: 662136,
             },
         }
     "#]];
@@ -306,16 +306,16 @@ fn test_rare_tacos_4628_4410() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 24674823,
-                processed_nodes: 1382195,
+                inserted_nodes: 24726683,
+                processed_nodes: 1385006,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2820706,
                 values: 76391004,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 107478,
-                values: 3798722,
+                states: 272753,
+                values: 12466145,
             },
         }
     "#]];
@@ -406,16 +406,16 @@ fn issue_118() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 48755298,
-                processed_nodes: 3041033,
+                inserted_nodes: 11083527,
+                processed_nodes: 677891,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2133525,
                 values: 24824824,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 46228,
-                values: 631658,
+                states: 117103,
+                values: 1772025,
             },
         }
     "#]];
