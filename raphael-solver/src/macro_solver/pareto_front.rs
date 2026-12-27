@@ -4,6 +4,8 @@ use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
+use super::search_queue::SearchScore;
+
 // It is important that this mask doesn't use any effect to its full bit range.
 // Otherwise, `Value::effect_dominates` will break.
 const EFFECTS_VALUE_MASK: u64 = Effects::new()
@@ -46,8 +48,8 @@ impl Value {
         assert!(EFFECTS_VALUE_MASK >> 32 == 0x00000000);
         wide::u32x4::new([
             0x80008000,              // CP and Durability
-            0x80000000,              // Quality
-            0x80000000,              // Unreliable quality
+            0x02010000,              // Steps and Quality
+            0x04020000,              // Duration and Unreliable quality
             EFFECTS_KEY_MASK as u32, // Effects
         ])
     };
@@ -61,14 +63,14 @@ impl Value {
     fn cp(&self) -> u16 {
         (self.0.as_array()[0] >> 16) as u16
     }
-}
 
-impl From<&SimulationState> for Value {
-    fn from(state: &SimulationState) -> Self {
+    fn new(state: &SimulationState, score: SearchScore) -> Self {
+        let steps = u32::from(!score.current_steps);
+        let duration = u32::from(!score.current_duration);
         Self(wide::u32x4::new([
             (u32::from(state.cp) << 16) + u32::from(state.durability),
-            u32::from(state.quality),
-            u32::from(state.quality) + u32::from(state.unreliable_quality),
+            (steps << 17) + u32::from(state.quality),
+            (duration << 18) + u32::from(state.quality) + u32::from(state.unreliable_quality),
             (state.effects.into_bits() & EFFECTS_VALUE_MASK) as u32,
         ]))
     }
@@ -111,14 +113,15 @@ impl ParetoFront {
     /// from the pareto front. Returns an iterator over elements that were inserted.
     pub fn insert_batch<T: Clone + Send + Sync>(
         &mut self,
-        mut elements: Vec<T>,
+        mut batch: Vec<T>,
+        batch_score: SearchScore,
         to_state: impl Fn(&T) -> &SimulationState + Sync,
     ) -> impl Iterator<Item = T> {
         // Group elements by their key to avoid contention in the hashmap.
         let elements_by_key: Vec<(Key, &[T])> = {
             let mut result = Vec::new();
-            elements.par_sort_unstable_by_key(|element| Key::from(to_state(element)));
-            let mut elements_slice = elements.as_slice();
+            batch.par_sort_unstable_by_key(|element| Key::from(to_state(element)));
+            let mut elements_slice = batch.as_slice();
             for idx in (1..elements_slice.len()).rev() {
                 let lhs_key = Key::from(to_state(&elements_slice[idx - 1]));
                 let rhs_key = Key::from(to_state(&elements_slice[idx]));
@@ -156,16 +159,17 @@ impl ParetoFront {
                     std::cmp::Reverse(weight)
                 });
                 let mut root_node = self.buckets.get(&key).unwrap().lock().unwrap();
-                elements.retain(|element| Self::insert(to_state(element), &mut root_node));
+                elements
+                    .retain(|element| Self::insert(to_state(element), batch_score, &mut root_node));
                 elements
             })
             .collect::<Vec<_>>();
         non_dominated_elements.into_iter().flatten()
     }
 
-    fn insert(state: &SimulationState, mut node: &mut TreeNode) -> bool {
+    fn insert(state: &SimulationState, score: SearchScore, mut node: &mut TreeNode) -> bool {
         const MAX_LEAF_SIZE: usize = 200;
-        let new_value = Value::from(state);
+        let new_value = Value::new(state, score);
         while let TreeNode::Intermediate(intermediate) = node {
             if new_value.cp() < intermediate.partition_point {
                 node = intermediate.lhs.as_mut();
