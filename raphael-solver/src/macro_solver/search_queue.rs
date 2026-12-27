@@ -118,10 +118,13 @@ impl CandidateRun {
     }
 }
 
+/// Batches are coalesced until they have at least this many elements.
+const MIN_BATCH_LEN: usize = 8192;
+
 #[derive(Debug)]
 pub struct Batch {
-    pub score: SearchScore,
-    pub nodes: Vec<(SimulationState, usize)>,
+    pub max_score: SearchScore,
+    pub nodes: Vec<(SimulationState, SearchScore, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -224,44 +227,51 @@ impl SearchQueue {
     }
 
     pub fn pop_batch(&mut self) -> Result<Option<Batch>, SolverException> {
-        let Some(score) = self.batch_ordering.pop_last() else {
+        // Collect and coalesce batches. Min length scales with the number of already
+        // processed nodes to avoid adding too much cost to very short solves.
+        let min_batch_len = MIN_BATCH_LEN.min(self.runtime_stats().processed_nodes / 8);
+        let mut batch: Vec<(SearchNode, SearchScore)> = Vec::new();
+        while (batch.is_empty() || batch.len() < min_batch_len)
+            && let Some(score) = self.batch_ordering.pop_last()
+            && let Some(nodes) = self.batches.remove(&score)
+        {
+            let nodes = nodes.into_inner().unwrap();
+            batch.extend(nodes.into_iter().map(|node| (node, score)));
+        }
+        let Some(&(_node, max_score)) = batch.first() else {
             return Ok(None);
         };
-        let Some(batch) = self.batches.remove(&score) else {
-            return Ok(None);
-        };
-        let batch = batch.into_inner().unwrap();
         // Replay actions from the initial state to get the current state.
-        let expanded_nodes: Vec<(SearchNode, SimulationState)> = batch
+        let expanded_nodes: Vec<(SearchNode, SimulationState, SearchScore)> = batch
             .into_par_iter()
-            .map(|search_node| {
+            .map(|(search_node, score)| {
                 let mut state = self.initial_state;
                 let actions = self.get_actions_from_node_idx(search_node.parent_idx());
                 for action in actions {
                     state = use_action_combo(&self.settings, state, action).unwrap();
                 }
                 state = use_action_combo(&self.settings, state, search_node.action()).unwrap();
-                (search_node, state)
+                (search_node, state, score)
             })
             .collect();
         // Filter out Pareto-dominated nodes.
         let non_dominated_nodes = self
             .pareto_front
-            .insert_batch(expanded_nodes, score, |expanded_node| &expanded_node.1)
+            .insert_batch(expanded_nodes, |node| &node.1, |node| node.2)
             .collect::<Vec<_>>();
         // Push and return the remaining nodes.
         let first_idx = self.visited_nodes.len();
         let nodes = non_dominated_nodes
             .iter()
             .enumerate()
-            .map(|(offset, expanded_node)| (expanded_node.1, first_idx + offset))
+            .map(|(offset, expanded_node)| (expanded_node.1, expanded_node.2, first_idx + offset))
             .collect();
         self.visited_nodes.extend(
             non_dominated_nodes
                 .into_iter()
                 .map(|expanded_node| expanded_node.0),
         );
-        Ok(Some(Batch { score, nodes }))
+        Ok(Some(Batch { max_score, nodes }))
     }
 
     pub fn get_actions_from_node_idx(&self, mut idx: usize) -> SmallVec<[ActionCombo; 56]> {

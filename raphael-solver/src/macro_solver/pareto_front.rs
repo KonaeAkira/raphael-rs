@@ -114,24 +114,24 @@ impl ParetoFront {
     pub fn insert_batch<T: Clone + Send + Sync>(
         &mut self,
         mut batch: Vec<T>,
-        batch_score: SearchScore,
-        to_state: impl Fn(&T) -> &SimulationState + Sync,
+        get_state: impl Fn(&T) -> &SimulationState + Sync,
+        get_score: impl Fn(&T) -> SearchScore + Sync,
     ) -> impl Iterator<Item = T> {
         // Group elements by their key to avoid contention in the hashmap.
         let elements_by_key: Vec<(Key, &[T])> = {
             let mut result = Vec::new();
-            batch.par_sort_unstable_by_key(|element| Key::from(to_state(element)));
+            batch.par_sort_unstable_by_key(|element| Key::from(get_state(element)));
             let mut elements_slice = batch.as_slice();
             for idx in (1..elements_slice.len()).rev() {
-                let lhs_key = Key::from(to_state(&elements_slice[idx - 1]));
-                let rhs_key = Key::from(to_state(&elements_slice[idx]));
+                let lhs_key = Key::from(get_state(&elements_slice[idx - 1]));
+                let rhs_key = Key::from(get_state(&elements_slice[idx]));
                 if lhs_key != rhs_key {
                     let rhs_slice = elements_slice.split_off(idx..).unwrap();
                     result.push((rhs_key, rhs_slice));
                 }
             }
             if !elements_slice.is_empty() {
-                let key = Key::from(to_state(elements_slice.first().unwrap()));
+                let key = Key::from(get_state(elements_slice.first().unwrap()));
                 result.push((key, elements_slice));
             }
             result
@@ -150,17 +150,21 @@ impl ParetoFront {
                 // Sort elements in a way that ensures an element cannot be dominated
                 // by another element that comes later in the list.
                 elements.sort_unstable_by_key(|element| {
-                    let state = to_state(element);
+                    let state = get_state(element);
+                    let score = get_score(element);
                     let weight = u64::from(state.cp)
                         + u64::from(state.durability)
                         + u64::from(state.quality)
                         + u64::from(state.unreliable_quality)
-                        + state.effects.into_bits();
+                        + state.effects.into_bits()
+                        + u64::from(!score.current_steps)
+                        + u64::from(!score.current_duration);
                     std::cmp::Reverse(weight)
                 });
                 let mut root_node = self.buckets.get(&key).unwrap().lock().unwrap();
-                elements
-                    .retain(|element| Self::insert(to_state(element), batch_score, &mut root_node));
+                elements.retain(|element| {
+                    Self::insert(get_state(element), get_score(element), &mut root_node)
+                });
                 elements
             })
             .collect::<Vec<_>>();

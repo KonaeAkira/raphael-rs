@@ -179,8 +179,8 @@ fn max_quality() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1011890,
-                processed_nodes: 64220,
+                inserted_nodes: 1004546,
+                processed_nodes: 68237,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 416500,
@@ -324,8 +324,8 @@ fn issue_216_steplbsolver_crash() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 1454626,
-                processed_nodes: 75992,
+                inserted_nodes: 1455286,
+                processed_nodes: 79403,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 318011,
@@ -540,16 +540,16 @@ fn solution_must_reach_target_quality() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 7301,
-                processed_nodes: 5949,
+                inserted_nodes: 7329,
+                processed_nodes: 5990,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1024266,
                 values: 20795551,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 100484,
-                values: 3315410,
+                states: 86582,
+                values: 2833426,
             },
         }
     "#]];
@@ -590,8 +590,8 @@ fn high_max_stellar_steady_hand_charges() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 4177367,
-                processed_nodes: 445408,
+                inserted_nodes: 4412382,
+                processed_nodes: 483188,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 15175788,
@@ -700,8 +700,8 @@ fn muscle_memory_progress_rounding() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 5605,
-                processed_nodes: 4193,
+                inserted_nodes: 6686,
+                processed_nodes: 5538,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 868766,
