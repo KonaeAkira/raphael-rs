@@ -34,6 +34,8 @@ impl std::ops::AddAssign for ResourceUsage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReducedState {
     pub steps_budget: NonZeroU8,
+    /// Compressed unreliable_quality
+    pub cuq: u8,
     pub effects: Effects,
 }
 
@@ -49,7 +51,11 @@ impl ReducedState {
         settings.max_cp = 2 * CP;
     }
 
-    pub fn from_state(state: SimulationState, steps_budget: NonZeroU8) -> Self {
+    pub fn from_state(
+        state: SimulationState,
+        steps_budget: NonZeroU8,
+        settings: &SolverSettings,
+    ) -> Self {
         let mut effects = state.effects;
 
         // The durability that these effects save is credited when a state is looked up.
@@ -86,24 +92,23 @@ impl ReducedState {
             effects.set_stellar_steady_hand(steps_budget.get());
         }
 
-        // The StepLbSolver does not implement adversarial mode.
-        if effects.adversarial_guard_active() {
-            effects.set_special_quality_state(SpecialQualityState::Normal);
-        }
+        // Having more unreliable_quality is never worse, so rounding up is admissible.
+        let cuq = (state.unreliable_quality).div_ceil(2 * settings.base_quality()) as u8;
 
         Self {
             steps_budget,
+            cuq,
             effects,
         }
     }
 
-    pub fn to_state(self) -> SimulationState {
+    pub fn to_state(self, settings: &SolverSettings) -> SimulationState {
         SimulationState {
             durability: DURABILITY,
             cp: CP,
             progress: 0,
             quality: 0,
-            unreliable_quality: 0,
+            unreliable_quality: u16::from(self.cuq) * (2 * settings.base_quality()),
             effects: self.effects,
         }
     }
@@ -113,7 +118,7 @@ impl ReducedState {
         self,
         settings: &SolverSettings,
     ) -> impl Iterator<Item = (u8, SimulationState, ResourceUsage)> {
-        let state = self.to_state();
+        let state = self.to_state(settings);
         // Without enough durability the efficiency of Groundwork is halved and the synthesis ends.
         let low_durability_state = SimulationState {
             durability: 10,
@@ -122,6 +127,11 @@ impl ReducedState {
         let restoration = {
             let child = SimulationState {
                 effects: state.effects.with_combo(Combo::None).tick_down(),
+                unreliable_quality: if state.effects.adversarial_guard_active() {
+                    state.unreliable_quality
+                } else {
+                    0
+                },
                 ..state
             };
             let usage = ResourceUsage {

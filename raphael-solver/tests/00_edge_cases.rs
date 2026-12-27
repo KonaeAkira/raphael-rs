@@ -227,16 +227,16 @@ fn large_progress_quality_increase() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 357,
-                processed_nodes: 62,
+                inserted_nodes: 332,
+                processed_nodes: 45,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2242423,
                 values: 7724331,
             },
             step_lb_stats: StepLbSolverStats {
-                states: 405,
-                values: 1772,
+                states: 856,
+                values: 3457,
             },
         }
     "#]];

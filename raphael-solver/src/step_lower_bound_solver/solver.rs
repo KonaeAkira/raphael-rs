@@ -105,7 +105,6 @@ impl<'alloc> StepLbSolver<'alloc> {
         interrupt_signal: utils::AtomicFlag,
         allocator: &'alloc BumpPool,
     ) -> Self {
-        settings.simulator_settings.adversarial = false;
         let initial_state = SimulationState::new(&settings.simulator_settings);
         let restorations = restorations(&settings.simulator_settings);
         ReducedState::optimize_settings(&mut settings.simulator_settings);
@@ -159,7 +158,8 @@ impl<'alloc> StepLbSolver<'alloc> {
         let get = |state: ReducedState, missing_progress: u16| {
             (self.solved_states.get(&state)?).get(missing_progress, &context.scale)
         };
-        let mut state = ReducedState::from_state(context.initial_state, step_budget);
+        let mut state =
+            ReducedState::from_state(context.initial_state, step_budget, &context.settings);
         let mut missing_progress = context.settings.max_progress();
         let mut macro_usage = ResourceUsage::default();
         loop {
@@ -172,7 +172,9 @@ impl<'alloc> StepLbSolver<'alloc> {
                     let step_budget = state.steps_budget.get().checked_sub(steps)?;
                     let child = NonZeroU8::new(step_budget)
                         .filter(|_| !child.is_final(&context.settings.simulator_settings))
-                        .map(|step_budget| ReducedState::from_state(child, step_budget));
+                        .map(|step_budget| {
+                            ReducedState::from_state(child, step_budget, &context.settings)
+                        });
                     let child_score = match child {
                         Some(child) => get(child, missing_progress)?,
                         None if missing_progress == 0 => 0,
@@ -277,7 +279,7 @@ impl<'alloc> StepLbSolver<'alloc> {
                 required_progress.saturating_sub(self.context.largest_progress_increase);
             state.effects.set_muscle_memory(0);
         }
-        let reduced_state = ReducedState::from_state(state, step_budget);
+        let reduced_state = ReducedState::from_state(state, step_budget, &self.context.settings);
         let curve = if let Some(solution) = self.solved_states.get(&reduced_state).copied() {
             solution
         } else {
@@ -311,7 +313,8 @@ impl<'alloc> StepLbSolver<'alloc> {
         }
         let mut step_budget = NonZeroU8::try_from(std::cmp::max(hint, 1)).unwrap();
         loop {
-            let reduced_state = ReducedState::from_state(state, step_budget);
+            let reduced_state =
+                ReducedState::from_state(state, step_budget, &self.context.settings);
             let Some(curve) = self.solved_states.get(&reduced_state) else {
                 return Ok(step_budget.get());
             };
@@ -389,7 +392,7 @@ fn discover_unsolved_states_parallel(
             continue;
         }
         // Make the order of states within a layer independent of thread scheduling.
-        layer.par_sort_unstable_by_key(|state| state.effects);
+        layer.par_sort_unstable_by_key(|state| (state.effects, state.cuq));
         let has_solution = &has_solution;
         let discovered = &discovered;
         let children: Vec<ReducedState> = layer
@@ -405,9 +408,14 @@ fn discover_unsolved_states_parallel(
                         if full_child.is_final(&settings.simulator_settings) {
                             return None;
                         }
-                        let child = ReducedState::from_state(full_child, step_budget);
-                        (!has_solution(child) && discovered.insert(child)).then_some(child)
+                        Some(ReducedState::from_state(full_child, step_budget, settings))
                     })
+                    .flat_map(|child| {
+                        let cuq = child.cuq;
+                        // Need to cover `cuq - 1` as well because of rounding.
+                        (cuq.saturating_sub(1)..=cuq).map(move |cuq| ReducedState { cuq, ..child })
+                    })
+                    .filter(move |child| !has_solution(*child) && discovered.insert(*child))
             })
             .collect();
         for child in children {
@@ -436,7 +444,8 @@ fn construct_solution<'alloc>(
         if let Ok(new_step_budget) = NonZeroU8::try_from(new_step_budget)
             && !child_state.is_final(&context.settings.simulator_settings)
         {
-            let child_state = ReducedState::from_state(child_state, new_step_budget);
+            let child_state =
+                ReducedState::from_state(child_state, new_step_budget, &context.settings);
             if let Some(child_curve) = get_solution(child_state) {
                 curve_builder.push(child_curve, progress, score);
             } else {
