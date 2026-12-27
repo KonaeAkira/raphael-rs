@@ -653,6 +653,11 @@ fn test_quick_innovation() {
         ],
     );
     assert_eq!(state, Err(ActionError::NoRemainingUses));
+    let state = SimulationState::from_macro(
+        &setings,
+        &[Action::QuickInnovation, Action::QuickInnovation],
+    );
+    assert_eq!(state, Err(ActionError::NoRemainingUses));
     let state =
         SimulationState::from_macro(&setings, &[Action::Innovation, Action::QuickInnovation]);
     assert_eq!(state, Err(ActionError::SpecialConditionNotMet));
