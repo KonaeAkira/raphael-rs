@@ -247,7 +247,7 @@ impl SearchQueue {
         // Filter out Pareto-dominated nodes.
         let non_dominated_nodes = self
             .pareto_front
-            .insert_batch(expanded_nodes, |expanded_node| &expanded_node.1)
+            .insert_batch(expanded_nodes, score, |expanded_node| &expanded_node.1)
             .collect::<Vec<_>>();
         // Push and return the remaining nodes.
         let first_idx = self.visited_nodes.len();
