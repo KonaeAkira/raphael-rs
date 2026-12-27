@@ -123,7 +123,7 @@ impl<'a> MacroSolver<'a> {
         let mut min_accepted_score = SearchScore::MIN;
 
         while let Some(Batch {
-            score,
+            max_score: score,
             nodes: batch,
         }) = search_queue.pop_batch()?
             && score >= min_accepted_score
@@ -155,7 +155,7 @@ impl<'a> MacroSolver<'a> {
                 .par_chunks(chunk_len)
                 .map(|chunk| {
                     let mut worker_data = create_worker_data();
-                    for &(state, backtrack_id) in chunk {
+                    for &(state, score, backtrack_id) in chunk {
                         worker_data.process_state(state, score, backtrack_id)?;
                     }
                     Ok(worker_data.finalize())
