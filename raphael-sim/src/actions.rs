@@ -8,9 +8,10 @@ const DEFAULT_EFFECT_RESET_MASK: Effects = {
 };
 
 pub trait ActionImpl {
+    const ACTION: Action;
     const LEVEL_REQUIREMENT: u8;
     /// All bits of this mask must be present in the settings' action mask for the action to be enabled.
-    const ACTION_MASK: ActionMask;
+    const ACTION_MASK: ActionMask = ActionMask::none().add(Self::ACTION);
     /// Does this action increase the step count when used?
     const INCREASES_STEP_COUNT: bool = true;
 
@@ -80,8 +81,8 @@ pub trait ActionImpl {
 
 pub struct BasicSynthesis {}
 impl ActionImpl for BasicSynthesis {
+    const ACTION: Action = Action::BasicSynthesis;
     const LEVEL_REQUIREMENT: u8 = 1;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::BasicSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -102,8 +103,8 @@ impl BasicTouch {
     pub const CP_COST: u16 = 18;
 }
 impl ActionImpl for BasicTouch {
+    const ACTION: Action = Action::BasicTouch;
     const LEVEL_REQUIREMENT: u8 = 5;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::BasicTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -140,8 +141,8 @@ impl MasterMend {
     pub const CP_COST: u16 = 88;
 }
 impl ActionImpl for MasterMend {
+    const ACTION: Action = Action::MasterMend;
     const LEVEL_REQUIREMENT: u8 = 7;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::MasterMend);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new();
@@ -160,8 +161,8 @@ impl Observe {
     pub const CP_COST: u16 = 7;
 }
 impl ActionImpl for Observe {
+    const ACTION: Action = Action::Observe;
     const LEVEL_REQUIREMENT: u8 = 13;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Observe);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new().with_combo(Combo::StandardTouch);
@@ -173,8 +174,8 @@ impl ActionImpl for Observe {
 
 pub struct TricksOfTheTrade {}
 impl ActionImpl for TricksOfTheTrade {
+    const ACTION: Action = Action::TricksOfTheTrade;
     const LEVEL_REQUIREMENT: u8 = 13;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TricksOfTheTrade);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new();
@@ -206,8 +207,8 @@ impl WasteNot {
     pub const CP_COST: u16 = 56;
 }
 impl ActionImpl for WasteNot {
+    const ACTION: Action = Action::WasteNot;
     const LEVEL_REQUIREMENT: u8 = 15;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::WasteNot);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_waste_not(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_waste_not(4);
@@ -222,8 +223,8 @@ impl Veneration {
     pub const CP_COST: u16 = 18;
 }
 impl ActionImpl for Veneration {
+    const ACTION: Action = Action::Veneration;
     const LEVEL_REQUIREMENT: u8 = 15;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Veneration);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_veneration(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_veneration(4);
@@ -235,8 +236,8 @@ impl ActionImpl for Veneration {
 
 pub struct StandardTouch {}
 impl ActionImpl for StandardTouch {
+    const ACTION: Action = Action::StandardTouch;
     const LEVEL_REQUIREMENT: u8 = 18;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::StandardTouch);
 
     const EFFECT_RESET_MASK: Effects = Effects::from_bits(u64::MAX)
         .with_great_strides(0)
@@ -284,8 +285,8 @@ impl GreatStrides {
     pub const CP_COST: u16 = 32;
 }
 impl ActionImpl for GreatStrides {
+    const ACTION: Action = Action::GreatStrides;
     const LEVEL_REQUIREMENT: u8 = 21;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::GreatStrides);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_great_strides(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_great_strides(3);
@@ -312,8 +313,8 @@ impl Innovation {
     pub const CP_COST: u16 = 18;
 }
 impl ActionImpl for Innovation {
+    const ACTION: Action = Action::Innovation;
     const LEVEL_REQUIREMENT: u8 = 26;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Innovation);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_innovation(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_innovation(4);
@@ -340,8 +341,8 @@ impl WasteNot2 {
     pub const CP_COST: u16 = 98;
 }
 impl ActionImpl for WasteNot2 {
+    const ACTION: Action = Action::WasteNot2;
     const LEVEL_REQUIREMENT: u8 = 47;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::WasteNot2);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_waste_not(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_waste_not(8);
@@ -353,8 +354,8 @@ impl ActionImpl for WasteNot2 {
 
 pub struct ByregotsBlessing {}
 impl ActionImpl for ByregotsBlessing {
+    const ACTION: Action = Action::ByregotsBlessing;
     const LEVEL_REQUIREMENT: u8 = 50;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::ByregotsBlessing);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -391,8 +392,8 @@ impl ActionImpl for ByregotsBlessing {
 
 pub struct PreciseTouch {}
 impl ActionImpl for PreciseTouch {
+    const ACTION: Action = Action::PreciseTouch;
     const LEVEL_REQUIREMENT: u8 = 53;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::PreciseTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -439,8 +440,8 @@ impl ActionImpl for PreciseTouch {
 
 pub struct MuscleMemory {}
 impl ActionImpl for MuscleMemory {
+    const ACTION: Action = Action::MuscleMemory;
     const LEVEL_REQUIREMENT: u8 = 54;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::MuscleMemory);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -473,8 +474,8 @@ impl ActionImpl for MuscleMemory {
 
 pub struct CarefulSynthesis {}
 impl ActionImpl for CarefulSynthesis {
+    const ACTION: Action = Action::CarefulSynthesis;
     const LEVEL_REQUIREMENT: u8 = 62;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::CarefulSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -502,8 +503,8 @@ impl Manipulation {
     pub const CP_COST: u16 = 96;
 }
 impl ActionImpl for Manipulation {
+    const ACTION: Action = Action::Manipulation;
     const LEVEL_REQUIREMENT: u8 = 65;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Manipulation);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_manipulation(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_manipulation(8);
@@ -515,8 +516,8 @@ impl ActionImpl for Manipulation {
 
 pub struct PrudentTouch {}
 impl ActionImpl for PrudentTouch {
+    const ACTION: Action = Action::PrudentTouch;
     const LEVEL_REQUIREMENT: u8 = 66;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::PrudentTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -552,8 +553,8 @@ impl ActionImpl for PrudentTouch {
 
 pub struct AdvancedTouch {}
 impl ActionImpl for AdvancedTouch {
+    const ACTION: Action = Action::AdvancedTouch;
     const LEVEL_REQUIREMENT: u8 = 68;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::AdvancedTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -590,8 +591,8 @@ impl ActionImpl for AdvancedTouch {
 
 pub struct Reflect {}
 impl ActionImpl for Reflect {
+    const ACTION: Action = Action::Reflect;
     const LEVEL_REQUIREMENT: u8 = 69;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Reflect);
 
     const EFFECT_RESET_MASK: Effects =
         DEFAULT_EFFECT_RESET_MASK.with_trained_perfection_active(false);
@@ -634,8 +635,8 @@ impl PreparatoryTouch {
     pub const CP_COST: u16 = 40;
 }
 impl ActionImpl for PreparatoryTouch {
+    const ACTION: Action = Action::PreparatoryTouch;
     const LEVEL_REQUIREMENT: u8 = 71;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::PreparatoryTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -674,8 +675,8 @@ impl ActionImpl for PreparatoryTouch {
 
 pub struct Groundwork {}
 impl ActionImpl for Groundwork {
+    const ACTION: Action = Action::Groundwork;
     const LEVEL_REQUIREMENT: u8 = 72;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::Groundwork);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -704,8 +705,8 @@ impl ActionImpl for Groundwork {
 
 pub struct DelicateSynthesis {}
 impl ActionImpl for DelicateSynthesis {
+    const ACTION: Action = Action::DelicateSynthesis;
     const LEVEL_REQUIREMENT: u8 = 76;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::DelicateSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -747,8 +748,8 @@ impl ActionImpl for DelicateSynthesis {
 
 pub struct IntensiveSynthesis {}
 impl ActionImpl for IntensiveSynthesis {
+    const ACTION: Action = Action::IntensiveSynthesis;
     const LEVEL_REQUIREMENT: u8 = 78;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::IntensiveSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -790,8 +791,8 @@ impl ActionImpl for IntensiveSynthesis {
 
 pub struct TrainedEye {}
 impl ActionImpl for TrainedEye {
+    const ACTION: Action = Action::TrainedEye;
     const LEVEL_REQUIREMENT: u8 = 80;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TrainedEye);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -835,30 +836,18 @@ impl ActionImpl for TrainedEye {
 
 pub struct HeartAndSoul {}
 impl ActionImpl for HeartAndSoul {
+    const ACTION: Action = Action::HeartAndSoul;
     const LEVEL_REQUIREMENT: u8 = 86;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::HeartAndSoul);
     const INCREASES_STEP_COUNT: bool = false;
 
-    const EFFECT_RESET_MASK: Effects =
-        DEFAULT_EFFECT_RESET_MASK.with_heart_and_soul_available(false);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new().with_heart_and_soul_active(true);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if !state.effects.heart_and_soul_available() {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
 }
 
 pub struct PrudentSynthesis {}
 impl ActionImpl for PrudentSynthesis {
+    const ACTION: Action = Action::PrudentSynthesis;
     const LEVEL_REQUIREMENT: u8 = 88;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::PrudentSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -891,8 +880,8 @@ impl ActionImpl for PrudentSynthesis {
 
 pub struct TrainedFinesse {}
 impl ActionImpl for TrainedFinesse {
+    const ACTION: Action = Action::TrainedFinesse;
     const LEVEL_REQUIREMENT: u8 = 90;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TrainedFinesse);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_great_strides(0);
     const EFFECT_SET_MASK: Effects = Effects::new();
@@ -925,8 +914,8 @@ impl RefinedTouch {
     pub const CP_COST: u16 = 24;
 }
 impl ActionImpl for RefinedTouch {
+    const ACTION: Action = Action::RefinedTouch;
     const LEVEL_REQUIREMENT: u8 = 92;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::RefinedTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -967,13 +956,11 @@ impl ActionImpl for RefinedTouch {
 
 pub struct QuickInnovation {}
 impl ActionImpl for QuickInnovation {
+    const ACTION: Action = Action::QuickInnovation;
     const LEVEL_REQUIREMENT: u8 = 96;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::QuickInnovation);
     const INCREASES_STEP_COUNT: bool = false;
 
-    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
-        .with_quick_innovation_available(false)
-        .with_innovation(0);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_innovation(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_innovation(1);
 
     fn precondition(
@@ -983,8 +970,6 @@ impl ActionImpl for QuickInnovation {
     ) -> Result<(), ActionError> {
         if state.effects.innovation() != 0 {
             Err(ActionError::SpecialConditionNotMet)
-        } else if !state.effects.quick_innovation_available() {
-            Err(ActionError::NoRemainingUses)
         } else if !state.effects.quality_actions_allowed() {
             Err(ActionError::QualityAfterProgress)
         } else {
@@ -998,8 +983,8 @@ impl ImmaculateMend {
     pub const CP_COST: u16 = 112;
 }
 impl ActionImpl for ImmaculateMend {
+    const ACTION: Action = Action::ImmaculateMend;
     const LEVEL_REQUIREMENT: u8 = 98;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::ImmaculateMend);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new();
@@ -1015,57 +1000,26 @@ impl ActionImpl for ImmaculateMend {
 
 pub struct TrainedPerfection {}
 impl ActionImpl for TrainedPerfection {
+    const ACTION: Action = Action::TrainedPerfection;
     const LEVEL_REQUIREMENT: u8 = 100;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::TrainedPerfection);
 
-    const EFFECT_RESET_MASK: Effects =
-        DEFAULT_EFFECT_RESET_MASK.with_trained_perfection_available(false);
+    const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK;
     const EFFECT_SET_MASK: Effects = Effects::new().with_trained_perfection_active(true);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if !state.effects.trained_perfection_available() {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
 }
 
 pub struct StellarSteadyHand {}
 impl ActionImpl for StellarSteadyHand {
+    const ACTION: Action = Action::StellarSteadyHand;
     const LEVEL_REQUIREMENT: u8 = 90;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::StellarSteadyHand);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK.with_stellar_steady_hand(0);
     const EFFECT_SET_MASK: Effects = Effects::new().with_stellar_steady_hand(3);
-
-    fn precondition(
-        state: &SimulationState,
-        _settings: &Settings,
-        _condition: Condition,
-    ) -> Result<(), ActionError> {
-        if state.effects.stellar_steady_hand_charges() == 0 {
-            return Err(ActionError::NoRemainingUses);
-        }
-        Ok(())
-    }
-
-    fn transform(state: &mut SimulationState, _settings: &Settings, _condition: Condition) {
-        let remaining = state
-            .effects
-            .stellar_steady_hand_charges()
-            .saturating_sub(1);
-        state.effects.set_stellar_steady_hand_charges(remaining);
-    }
 }
 
 pub struct RapidSynthesis {}
 impl ActionImpl for RapidSynthesis {
+    const ACTION: Action = Action::RapidSynthesis;
     const LEVEL_REQUIREMENT: u8 = 9;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::RapidSynthesis);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_muscle_memory(0)
@@ -1099,8 +1053,8 @@ impl ActionImpl for RapidSynthesis {
 
 pub struct HastyTouch {}
 impl ActionImpl for HastyTouch {
+    const ACTION: Action = Action::HastyTouch;
     const LEVEL_REQUIREMENT: u8 = 9;
-    const ACTION_MASK: ActionMask = ActionMask::none().add(Action::HastyTouch);
 
     const EFFECT_RESET_MASK: Effects = DEFAULT_EFFECT_RESET_MASK
         .with_great_strides(0)
@@ -1144,6 +1098,7 @@ impl ActionImpl for HastyTouch {
 
 pub struct DaringTouch {}
 impl ActionImpl for DaringTouch {
+    const ACTION: Action = Action::DaringTouch;
     const LEVEL_REQUIREMENT: u8 = 96;
     const ACTION_MASK: ActionMask = ActionMask::none().add(Action::HastyTouch);
 
@@ -1214,6 +1169,15 @@ pub enum ActionError {
     /// Some actions require additional specific conditions to be met.
     /// E.g. Prudent Touch can only be used if the Waste Not effect is not active.
     SpecialConditionNotMet,
+}
+
+/// The actions that can only be used a limited number of times per synthesis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitedUse {
+    TrainedPerfection,
+    HeartAndSoul,
+    QuickInnovation,
+    StellarSteadyHand,
 }
 
 #[bitfield_struct::bitenum]
@@ -1288,6 +1252,17 @@ impl Combo {
 }
 
 impl Action {
+    /// The limited use that this action spends, if any.
+    pub const fn limited_use(self) -> Option<LimitedUse> {
+        match self {
+            Self::TrainedPerfection => Some(LimitedUse::TrainedPerfection),
+            Self::HeartAndSoul => Some(LimitedUse::HeartAndSoul),
+            Self::QuickInnovation => Some(LimitedUse::QuickInnovation),
+            Self::StellarSteadyHand => Some(LimitedUse::StellarSteadyHand),
+            _ => None,
+        }
+    }
+
     pub const fn time_cost(self) -> u8 {
         match self {
             Self::BasicSynthesis => 3,

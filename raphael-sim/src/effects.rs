@@ -1,4 +1,4 @@
-use crate::{Combo, Settings};
+use crate::{Combo, LimitedUse, Settings};
 
 #[bitfield_struct::bitfield(u64, default = false)]
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,6 +88,34 @@ impl Effects {
 
     pub const fn quality_actions_allowed(self) -> bool {
         !matches!(self.special_quality_state(), SpecialQualityState::Forbidden)
+    }
+
+    pub const fn remaining_uses(self, limited_use: LimitedUse) -> u8 {
+        match limited_use {
+            LimitedUse::TrainedPerfection => self.trained_perfection_available() as u8,
+            LimitedUse::HeartAndSoul => self.heart_and_soul_available() as u8,
+            LimitedUse::QuickInnovation => self.quick_innovation_available() as u8,
+            LimitedUse::StellarSteadyHand => self.stellar_steady_hand_charges(),
+        }
+    }
+
+    /// `uses` must be 0 or 1, except for `StellarSteadyHand`.
+    #[must_use]
+    pub const fn with_remaining_uses(self, limited_use: LimitedUse, uses: u8) -> Self {
+        debug_assert!(uses <= 1 || matches!(limited_use, LimitedUse::StellarSteadyHand));
+        match limited_use {
+            LimitedUse::TrainedPerfection => self.with_trained_perfection_available(uses != 0),
+            LimitedUse::HeartAndSoul => self.with_heart_and_soul_available(uses != 0),
+            LimitedUse::QuickInnovation => self.with_quick_innovation_available(uses != 0),
+            LimitedUse::StellarSteadyHand => self.with_stellar_steady_hand_charges(uses),
+        }
+    }
+
+    /// Removes one use of a limited action. Returns `None` if there are no remaining uses.
+    #[must_use]
+    pub(crate) fn spend(self, limited_use: LimitedUse) -> Option<Self> {
+        let remaining_uses = self.remaining_uses(limited_use).checked_sub(1)?;
+        Some(self.with_remaining_uses(limited_use, remaining_uses))
     }
 
     #[must_use]
