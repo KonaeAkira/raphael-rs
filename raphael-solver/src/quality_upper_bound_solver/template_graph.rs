@@ -99,7 +99,7 @@ impl TemplateGraph {
     }
 
     pub fn groups(&self) -> Vec<Vec<usize>> {
-        let mut groups = BTreeMap::<u8, Vec<usize>>::new();
+        let mut groups = BTreeMap::<_, Vec<usize>>::new();
         for (id, node) in self.nodes.iter().enumerate() {
             groups.entry(node.template.group_id()).or_default().push(id);
         }
