@@ -190,7 +190,7 @@ fn pactmaker_3240_3130_heart_and_soul() {
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 1814421,
-                values: 28453347,
+                values: 28451335,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 0,
@@ -435,8 +435,8 @@ fn stuffed_peppers_2_heart_and_soul() {
                 processed_nodes: 7637,
             },
             quality_ub_stats: QualityUbSolverStats {
-                states: 1548261,
-                values: 20345675,
+                states: 1410587,
+                values: 17375797,
             },
             step_lb_stats: StepLbSolverStats {
                 states: 52663,
