@@ -4,15 +4,43 @@ use crate::{
 };
 
 use raphael_sim::*;
+use strum::IntoEnumIterator;
 
 /// A high enough value to make sure that no action combo fails due to missing durability.
 const MAX_DURABILITY: u16 = 100;
 
+/// A reduced state without its CP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Template {
+    pub compressed_unreliable_quality: u8,
+    pub effects: Effects,
+}
+
+impl Template {
+    /// Actions that do not cost CP always lead to an earlier group.
+    pub fn group_id(self) -> u8 {
+        LimitedUse::iter()
+            .map(|limited_use| self.effects.remaining_uses(limited_use))
+            .sum()
+    }
+
+    /// Rounding can make `compressed_unreliable_quality` too high by one.
+    pub fn rounding_variants(self) -> [Self; 2] {
+        let rounded_down = self.compressed_unreliable_quality.saturating_sub(1);
+        [
+            self,
+            Self {
+                compressed_unreliable_quality: rounded_down,
+                ..self
+            },
+        ]
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReducedState {
     pub cp: u16,
-    pub compressed_unreliable_quality: u8,
-    pub effects: Effects,
+    pub template: Template,
 }
 
 impl ReducedState {
@@ -39,7 +67,7 @@ impl ReducedState {
             state.effects.set_trained_perfection_available(false);
         }
 
-        state.cp += refunded_durability * durability_cost;
+        state.cp = (state.cp + refunded_durability * durability_cost).next_multiple_of(2);
         state.durability = MAX_DURABILITY;
         Self::from_state_inner(&state, settings, durability_cost).unwrap()
     }
@@ -50,10 +78,7 @@ impl ReducedState {
         durability_cost: u16,
     ) -> Option<Self> {
         let used_durability_cost = (MAX_DURABILITY - state.durability) / 5 * durability_cost;
-        let cp = state
-            .cp
-            .checked_sub(used_durability_cost)?
-            .next_multiple_of(2);
+        let cp = state.cp.checked_sub(used_durability_cost)?;
         let compressed_unreliable_quality = state
             .unreliable_quality
             .div_ceil(2 * settings.base_quality())
@@ -64,11 +89,11 @@ impl ReducedState {
                 .effects
                 .with_great_strides(if great_strides_active { 3 } else { 0 })
         };
-        Some(Self {
-            cp,
+        let template = Template {
             compressed_unreliable_quality,
             effects,
-        })
+        };
+        Some(Self { cp, template })
     }
 
     fn to_simulation_state(self, settings: &SolverSettings) -> SimulationState {
@@ -77,19 +102,10 @@ impl ReducedState {
             cp: self.cp,
             progress: 0,
             quality: 0,
-            unreliable_quality: u16::from(self.compressed_unreliable_quality)
+            unreliable_quality: u16::from(self.template.compressed_unreliable_quality)
                 * (2 * settings.base_quality()),
-            effects: self.effects,
+            effects: self.template.effects,
         }
-    }
-
-    pub fn is_final(&self, durability_cost: u16) -> bool {
-        // CP = 0 means this state has at most -5 durability.
-        // CP = durability_cost means this state has at most 0 durability.
-        // CP = 2 * durability_cost means this state has at most 5 durability.
-        // Because the smallest unit of durability is 5 (when excluding expert conditions),
-        // we consider a state as "final" if its CP is less than that required for 5 durability.
-        self.cp < 2 * durability_cost
     }
 
     /// Virtual action that does nothing but tick effects.
@@ -106,6 +122,7 @@ impl ReducedState {
         Self::from_state_inner(&state, settings, durability_cost).unwrap()
     }
 
+    /// Does not round the CP of the resulting state.
     pub fn use_action(
         &self,
         action: ActionCombo,
