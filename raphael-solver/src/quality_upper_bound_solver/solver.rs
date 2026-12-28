@@ -278,10 +278,10 @@ impl<'alloc> QualityUbSolver<'alloc> {
 
 /// Calculates the CP cost to "magically" restore 5 durability
 fn durability_cost(settings: &Settings) -> u16 {
+    let max_durability_restore = (settings.max_durability.div_ceil(5) - 1).max(1);
     let mut cost = 100;
     if settings.is_action_allowed::<MasterMend>() {
-        let cost_per_five =
-            MasterMend::CP_COST / std::cmp::min(6, settings.max_durability.div_ceil(5) - 1);
+        let cost_per_five = MasterMend::CP_COST / max_durability_restore.min(6);
         cost = std::cmp::min(cost, cost_per_five);
     }
     if settings.is_action_allowed::<Manipulation>() {
@@ -289,7 +289,7 @@ fn durability_cost(settings: &Settings) -> u16 {
         cost = std::cmp::min(cost, cost_per_five);
     }
     if settings.is_action_allowed::<ImmaculateMend>() {
-        let cost_per_five = ImmaculateMend::CP_COST / (settings.max_durability.div_ceil(5) - 1);
+        let cost_per_five = ImmaculateMend::CP_COST / max_durability_restore;
         cost = std::cmp::min(cost, cost_per_five);
     }
     cost

@@ -44,7 +44,7 @@ fn check_consistency(solver_settings: SolverSettings) {
 }
 
 #[test_case::test_matrix(
-    [20, 60, 80],
+    [5, 20, 60, 80],
     [REGULAR_ACTIONS, NO_MANIPULATION, WITH_SPECIALIST_ACTIONS]
 )]
 fn consistency(max_durability: u16, allowed_actions: ActionMask) {
