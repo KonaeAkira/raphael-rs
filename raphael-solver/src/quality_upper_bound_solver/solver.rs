@@ -25,7 +25,7 @@ pub struct QualityUbSolverContext<'alloc> {
     allocator: &'alloc BumpPool,
     settings: SolverSettings,
     interrupt_signal: utils::AtomicFlag,
-    iq_quality_lut: [u16; 11],
+    min_quality_lut: utils::MinQualityLut,
     durability_cost: u16,
     largest_progress_increase: u16,
     scale: ProgressScale,
@@ -59,7 +59,7 @@ impl QualityUbSolverContext<'_> {
     }
 
     fn max_useful_quality(&self, template: Template) -> u16 {
-        let current_quality = self.iq_quality_lut[usize::from(template.effects.inner_quiet())];
+        let current_quality = self.min_quality_lut.get(template.effects);
         self.settings.max_quality().saturating_sub(current_quality)
     }
 }
@@ -113,7 +113,7 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 allocator,
                 settings,
                 interrupt_signal,
-                iq_quality_lut: utils::compute_iq_quality_lut(&settings),
+                min_quality_lut: utils::MinQualityLut::new(&settings),
                 durability_cost,
                 largest_progress_increase: utils::maximum_muscle_memory_utilization(
                     &settings.simulator_settings,

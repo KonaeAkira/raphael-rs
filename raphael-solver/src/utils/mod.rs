@@ -1,14 +1,11 @@
 mod atomic_flag;
+mod min_quality_lut;
 mod quality_curve;
 
 pub use atomic_flag::AtomicFlag;
+pub use min_quality_lut::MinQualityLut;
 pub use quality_curve::{ProgressScale, QualityCurve, QualityCurveBuilder};
 use raphael_sim::*;
-
-use crate::{
-    SolverSettings,
-    actions::{FULL_SEARCH_ACTIONS, use_action_combo},
-};
 
 pub struct ScopedTimer {
     name: &'static str,
@@ -32,41 +29,6 @@ impl Drop for ScopedTimer {
             self.timer.elapsed().as_secs_f32()
         );
     }
-}
-
-/// The only way to increase the InnerQuiet effect is to use Quality-increasing actions,
-/// which means that all states with InnerQuiet must have some amount of Quality.
-/// This function finds a lower-bound on the minimum amount of Quality a state with `n` InnerQuiet can have.
-pub fn compute_iq_quality_lut(settings: &SolverSettings) -> [u16; 11] {
-    // Assume the worst Condition in adversarial mode, and that Reflect and limited actions can be used at every InnerQuiet.
-    let effects = Effects::initial(&settings.simulator_settings)
-        .with_special_quality_state(SpecialQualityState::Normal)
-        .with_stellar_steady_hand(1);
-    let mut result = [u16::MAX; 11];
-    result[0] = 0;
-    for iq in 0..10 {
-        let state = SimulationState {
-            cp: 500,
-            durability: 100,
-            progress: 0,
-            quality: 0,
-            unreliable_quality: 0,
-            effects: effects.with_inner_quiet(iq),
-        };
-        for action in FULL_SEARCH_ACTIONS {
-            if let Ok(new_state) = use_action_combo(settings, state, action) {
-                let new_iq = new_state.effects.inner_quiet();
-                if new_iq > iq {
-                    let action_quality = new_state.quality;
-                    result[usize::from(new_iq)] = std::cmp::min(
-                        result[usize::from(new_iq)],
-                        result[usize::from(iq)].saturating_add(action_quality),
-                    );
-                }
-            }
-        }
-    }
-    result
 }
 
 /// Returns the maximum additional Progress gained by using action `A` with Muscle Memory.
@@ -134,8 +96,6 @@ pub fn maximum_muscle_memory_utilization(settings: &Settings) -> u16 {
 
 #[cfg(test)]
 mod tests {
-    use crate::test_utils::*;
-
     use super::*;
 
     fn settings(base_progress: u16) -> Settings {
@@ -151,32 +111,6 @@ mod tests {
             adversarial: false,
             backload_progress: false,
             stellar_steady_hand_charges: 0,
-        }
-    }
-
-    #[test_case::test_matrix(
-        [
-            REGULAR_ACTIONS,
-            WITH_SPECIALIST_ACTIONS,
-            ActionMask::none().add(Action::Observe).add(Action::Reflect).add(Action::AdvancedTouch),
-            ActionMask::none().add(Action::Observe).add(Action::StellarSteadyHand).add(Action::HastyTouch).add(Action::StandardTouch),
-        ],
-        [false, true]
-    )]
-    fn test_iq_quality_lut_is_lower_bound(allowed_actions: ActionMask, adversarial: bool) {
-        let settings = SolverSettings {
-            simulator_settings: Settings {
-                allowed_actions,
-                adversarial,
-                stellar_steady_hand_charges: 1,
-                ..settings(100)
-            },
-            allow_non_max_quality_solutions: true,
-        };
-        let iq_quality_lut = compute_iq_quality_lut(&settings);
-        for state in generate_random_states(settings, 100_000) {
-            let min_quality = iq_quality_lut[usize::from(state.effects.inner_quiet())];
-            assert!(state.quality >= min_quality, "{state:?}");
         }
     }
 
