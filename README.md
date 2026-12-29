@@ -71,6 +71,8 @@ NixOS (in `configuration.nix`)
 The [Rust](https://www.rust-lang.org/) toolchain is required to build the solver.
 The current minimal supported Rust version (MSRV) is 1.92.0.
 
+With [Nix](https://nixos.org), run `nix-shell` at the repository root to get a shell with all build dependencies.
+
 ### Native GUI
 
 The GUI is built with [Dioxus](https://dioxuslabs.com). To build and run the application:
