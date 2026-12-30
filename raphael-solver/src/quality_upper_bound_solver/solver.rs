@@ -138,15 +138,17 @@ impl<'alloc> QualityUbSolver<'alloc> {
                 }
             })
             .collect();
-
+        let cp_values: Vec<_> = (self.context.min_cp()..=self.context.settings.max_cp())
+            .step_by(2)
+            .collect();
         for mut group in self.graph.groups() {
-            for cp in (self.context.min_cp()..=self.context.settings.max_cp()).step_by(2) {
+            for cp_values in cp_values.chunks(self.num_independent_layers(&group)) {
                 if self.context.interrupt_signal.is_set() {
                     return Err(SolverException::Interrupted);
                 }
-                group.retain(|&id| self.needs_curve(id, cp));
-                for (id, curve) in self.solve_group(&group, cp)? {
-                    self.add_curve(id, curve);
+                group.retain(|&id| self.needs_curve(id, cp_values[0]));
+                for (id, solved_layers) in self.solve_group(&group, cp_values)? {
+                    self.add_layers(id, solved_layers);
                 }
             }
         }
@@ -157,12 +159,26 @@ impl<'alloc> QualityUbSolver<'alloc> {
         cp <= self.graph.nodes()[id].max_cp && !self.solved_templates[id].is_maximal
     }
 
+    /// The number of consecutive CP values for which states of `group` never lead to each other.
+    /// Solving them together is faster because their children are next to each other in memory.
+    fn num_independent_layers(&self, group: &[usize]) -> usize {
+        let nodes = self.graph.nodes();
+        let group_id = |id: usize| nodes[id].template.group_id();
+        (group.iter())
+            .flat_map(|&id| nodes[id].edges.iter().map(move |edge| (id, edge)))
+            .filter(|(id, edge)| group_id(*id) == group_id(edge.child))
+            .map(|(_, edge)| usize::from(edge.cp_change.min(0).unsigned_abs() / 2))
+            .min()
+            .unwrap_or(1)
+            .max(1)
+    }
+
     /// Requires that all earlier groups and all lower CP values are already solved.
     fn solve_group(
         &self,
         group: &[usize],
-        cp: u16,
-    ) -> Result<Vec<(usize, QualityCurve<'alloc, u16>)>, SolverException> {
+        cp_values: &[u16],
+    ) -> Result<Vec<(usize, SolvedTemplate<'alloc>)>, SolverException> {
         let create_worker_data = || {
             (
                 QualityCurveBuilder::new(&self.context.scale),
@@ -173,8 +189,20 @@ impl<'alloc> QualityUbSolver<'alloc> {
             .par_iter()
             .with_min_len(16)
             .map_init(create_worker_data, |(curve_builder, allocator), &id| {
-                let curve = self.solve_state(id, cp, curve_builder)?;
-                Ok((id, curve.copy_to(allocator)))
+                let node = &self.graph.nodes()[id];
+                let mut solved_layers = SolvedTemplate {
+                    curves: Vec::with_capacity(cp_values.len()),
+                    is_maximal: false,
+                };
+                for &cp in cp_values.iter().take_while(|cp| **cp <= node.max_cp) {
+                    let curve = self.solve_state(id, cp, curve_builder)?;
+                    solved_layers.curves.push(curve.copy_to(allocator));
+                    if self.is_maximal(curve, node.template) {
+                        solved_layers.is_maximal = true;
+                        break;
+                    }
+                }
+                Ok((id, solved_layers))
             })
             .collect()
     }
@@ -213,16 +241,20 @@ impl<'alloc> QualityUbSolver<'alloc> {
         })
     }
 
-    fn add_curve(&mut self, id: usize, curve: QualityCurve<'alloc, u16>) {
-        let context = &self.context;
-        let max_useful_quality = context.max_useful_quality(self.graph.nodes()[id].template);
+    fn is_maximal(&self, curve: QualityCurve<u16>, template: Template) -> bool {
+        curve
+            .get(self.context.settings.max_progress(), &self.context.scale)
+            .is_some_and(|quality| quality >= self.context.max_useful_quality(template))
+    }
+
+    fn add_layers(&mut self, id: usize, solved_layers: SolvedTemplate<'alloc>) {
+        self.stats.states += solved_layers.curves.len();
+        self.stats.values += (solved_layers.curves.iter())
+            .map(|curve| curve.num_values(&self.context.scale))
+            .sum::<usize>();
         let solved_template = &mut self.solved_templates[id];
-        solved_template.curves.push(curve);
-        solved_template.is_maximal = curve
-            .get(context.settings.max_progress(), &context.scale)
-            .is_some_and(|quality| quality >= max_useful_quality);
-        self.stats.states += 1;
-        self.stats.values += curve.num_values(&context.scale);
+        solved_template.curves.extend(solved_layers.curves);
+        solved_template.is_maximal = solved_layers.is_maximal;
     }
 
     fn get_curve(&self, id: usize, cp: u16) -> Result<QualityCurve<'alloc, u16>, SolverException> {
