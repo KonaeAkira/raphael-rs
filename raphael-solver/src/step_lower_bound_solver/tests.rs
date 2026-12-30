@@ -1,4 +1,3 @@
-use bump_scope::BumpPool;
 use raphael_sim::*;
 
 use crate::{
@@ -17,11 +16,8 @@ use super::*;
 ///
 /// With `prices`, those prices are used instead of adjusting them to the settings.
 fn check_consistency(solver_settings: SolverSettings, prices: Option<(i32, i32)>) {
-    let allocator = BumpPool::default();
-    let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
-    let partial_allocator = BumpPool::default();
-    let mut partial_solver =
-        StepLbSolver::new(solver_settings, AtomicFlag::default(), &partial_allocator);
+    let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default());
+    let mut partial_solver = StepLbSolver::new(solver_settings, AtomicFlag::default());
     if let Some((cp, durability)) = prices {
         solver.set_prices(cp, durability);
         partial_solver.set_prices(cp, durability);
@@ -108,8 +104,7 @@ fn step_lower_bound_unreachable_quality_no_panic() {
         simulator_settings,
         allow_non_max_quality_solutions: false,
     };
-    let allocator = BumpPool::default();
-    let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default(), &allocator);
+    let mut solver = StepLbSolver::new(solver_settings, AtomicFlag::default());
     solver.precompute().unwrap();
     let initial_state = SimulationState::new(&simulator_settings);
     let result = solver.solve_step_lower_bound(initial_state, 0).unwrap();

@@ -18,7 +18,7 @@ use super::{
 
 const MAX_PRICE_UPDATES: usize = 10;
 
-pub type SolvedStates<'alloc> = FxHashMap<ReducedState, QualityCurve<'alloc, i32>>;
+type SolvedStates = FxHashMap<ReducedState, QualityCurve<'static, i32>>;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub struct StepLbSolverStats {
@@ -71,8 +71,7 @@ impl Prices {
 }
 
 #[derive(Clone)]
-struct StepLbSolverContext<'alloc> {
-    allocator: &'alloc BumpPool,
+struct StepLbSolverContext {
     settings: SolverSettings,
     interrupt_signal: utils::AtomicFlag,
     initial_state: SimulationState,
@@ -83,7 +82,7 @@ struct StepLbSolverContext<'alloc> {
     scale: ProgressScale,
 }
 
-impl StepLbSolverContext<'_> {
+impl StepLbSolverContext {
     fn quality_upper_bound(
         &self,
         curve: &QualityCurve<i32>,
@@ -96,25 +95,21 @@ impl StepLbSolverContext<'_> {
     }
 }
 
-pub struct StepLbSolver<'alloc> {
-    context: StepLbSolverContext<'alloc>,
+pub struct StepLbSolver {
+    context: StepLbSolverContext,
     graph: TemplateGraph,
-    solved_states: SolvedStates<'alloc>,
+    solved_states: SolvedStates,
+    allocator: BumpPool,
     precomputed_budget: Option<u8>,
 }
 
-impl<'alloc> StepLbSolver<'alloc> {
-    pub fn new(
-        mut settings: SolverSettings,
-        interrupt_signal: utils::AtomicFlag,
-        allocator: &'alloc BumpPool,
-    ) -> Self {
+impl StepLbSolver {
+    pub fn new(mut settings: SolverSettings, interrupt_signal: utils::AtomicFlag) -> Self {
         let initial_state = SimulationState::new(&settings.simulator_settings);
         let restorations = restorations(&settings.simulator_settings);
         Template::optimize_settings(&mut settings.simulator_settings);
         Self {
             context: StepLbSolverContext {
-                allocator,
                 settings,
                 interrupt_signal,
                 initial_state,
@@ -127,6 +122,7 @@ impl<'alloc> StepLbSolver<'alloc> {
             },
             graph: TemplateGraph::default(),
             solved_states: SolvedStates::default(),
+            allocator: BumpPool::default(),
             precomputed_budget: None,
         }
     }
@@ -150,11 +146,16 @@ impl<'alloc> StepLbSolver<'alloc> {
             }
             log::debug!("Step LB Solver: {prices:?} at {initial_step_lb} steps");
             self.context.prices = prices;
-            self.solved_states.clear();
+            self.clear_solved_states();
             initial_step_lb = self.solve_step_lower_bound(initial_state, initial_step_lb)?;
         }
         self.precomputed_budget = Some(initial_step_lb);
         Ok(())
+    }
+
+    fn clear_solved_states(&mut self) {
+        self.solved_states.clear();
+        self.allocator.reset_to_start();
     }
 
     /// Returns what a macro with the best score gains and spends.
@@ -295,11 +296,11 @@ impl<'alloc> StepLbSolver<'alloc> {
     fn solve_group(
         &self,
         group: &[ReducedState],
-    ) -> Result<Vec<(ReducedState, QualityCurve<'alloc, i32>)>, SolverException> {
+    ) -> Result<Vec<(ReducedState, QualityCurve<'static, i32>)>, SolverException> {
         let create_worker_data = || {
             (
                 QualityCurveBuilder::new(&self.context.scale),
-                self.context.allocator.get(),
+                self.allocator.get(),
             )
         };
         group
@@ -307,7 +308,13 @@ impl<'alloc> StepLbSolver<'alloc> {
             .with_min_len(16)
             .map_init(create_worker_data, |(curve_builder, allocator), &state| {
                 let curve = self.solve_state(state, curve_builder)?;
-                Ok((state, curve.copy_to(allocator)))
+                let curve = curve.copy_to(allocator);
+                // SAFETY: `allocator` is only reset or dropped together with `solved_states`,
+                // and solved states never leave the solver.
+                let curve = unsafe {
+                    std::mem::transmute::<QualityCurve<'_, i32>, QualityCurve<'static, i32>>(curve)
+                };
+                Ok((state, curve))
             })
             .collect()
     }
@@ -341,7 +348,7 @@ impl<'alloc> StepLbSolver<'alloc> {
         })
     }
 
-    fn get_curve(&self, state: ReducedState) -> Result<QualityCurve<'alloc, i32>, SolverException> {
+    fn get_curve(&self, state: ReducedState) -> Result<QualityCurve<'_, i32>, SolverException> {
         self.solved_states.get(&state).copied().ok_or_else(|| {
             internal_error!(
                 "State missing from StepLbSolver solved states.",

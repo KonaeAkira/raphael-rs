@@ -77,8 +77,7 @@ impl<'a> MacroSolver<'a> {
         let allocator = BumpPool::default();
         let mut quality_ub_solver =
             QualityUbSolver::new(self.settings, self.interrupt_signal.clone(), &allocator);
-        let mut step_lb_solver =
-            StepLbSolver::new(self.settings, self.interrupt_signal.clone(), &allocator);
+        let mut step_lb_solver = StepLbSolver::new(self.settings, self.interrupt_signal.clone());
 
         let _total_time = ScopedTimer::new("Total Time");
 
@@ -112,10 +111,10 @@ impl<'a> MacroSolver<'a> {
         Ok(actions)
     }
 
-    fn do_solve<'alloc>(
+    fn do_solve(
         &mut self,
-        quality_ub_solver: &QualityUbSolver<'alloc>,
-        step_lb_solver: &mut StepLbSolver<'alloc>,
+        quality_ub_solver: &QualityUbSolver,
+        step_lb_solver: &mut StepLbSolver,
         state: SimulationState,
     ) -> Result<Solution, SolverException> {
         let mut search_queue = SearchQueue::new(self.settings, state);
@@ -224,7 +223,7 @@ struct WorkerResult {
 struct WorkerData<'main, 'alloc> {
     settings: &'main SolverSettings,
     quality_ub_solver: &'main QualityUbSolver<'alloc>,
-    step_lb_solver: &'main StepLbSolver<'alloc>,
+    step_lb_solver: &'main StepLbSolver,
     search_queue: &'main SearchQueue,
     min_accepted_score: SearchScore,
     candidate_states: Vec<Candidate>,
