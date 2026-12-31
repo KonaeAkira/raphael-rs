@@ -167,14 +167,6 @@ impl<N: Node> Rows<N> {
         self.stored[place.index as usize]
     }
 
-    /// The layers of each node.
-    pub fn node_layers(&self) -> Vec<Option<NodeLayers>> {
-        let places = self.places.iter();
-        places
-            .map(|place| place.map(|place| place.layers))
-            .collect()
-    }
-
     /// The layers of the row that a node reads. The node needs only a part of them if another node
     /// of the row has more budget.
     pub fn row_layers(&self, node: NodeId) -> NodeLayers {
