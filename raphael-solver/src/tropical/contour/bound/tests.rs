@@ -280,7 +280,7 @@ fn every_charge_but_one_adds_work() {
     let mut sim = settings(&[]).simulator_settings;
     let mut work = |charges| {
         sim.stellar_steady_hand_charges = charges;
-        PlannedBound::small_work(&sim, 100)
+        PlannedBound::small_work(&sim, 100).0
     };
     let one = work(1);
     assert!(one > 0);

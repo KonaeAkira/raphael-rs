@@ -39,6 +39,24 @@ fn best_quality(state: SimulationState) -> u32 {
     u32::from(state.quality) + u32::from(state.unreliable_quality)
 }
 
+/// A number of cell updates of a table (see `Estimate::updates` in `dp_tables`). The searches
+/// compare work in this unit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Updates(u64);
+
+impl Updates {
+    fn saturating_add(self, other: Self) -> Self {
+        Self(self.0.saturating_add(other.0))
+    }
+}
+
+/// The cost of filling the table of Contour's bound.
+enum TableCost {
+    /// No table fits, so the bound has no table and costs nothing.
+    NoTable,
+    Fill(Updates),
+}
+
 fn sort_key(fields: [u16; 4]) -> u64 {
     fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
 }

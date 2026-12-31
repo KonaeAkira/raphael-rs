@@ -9,10 +9,11 @@ mod length;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
+    Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
+    best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
+    layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
     sort_key,
@@ -29,9 +30,9 @@ use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verd
 use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
-use raphael_sim::{Action, Effects, Settings, SimulationState};
+use raphael_sim::{Action, Effects, SimulationState};
 use rustc_hash::{FxBuildHasher, FxHashMap};
-use settings::{CapExcluded, HorizonSettings};
+use settings::{CapExcluded, HorizonSettings, WasteNotRule};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::TryReserveError;
@@ -168,52 +169,42 @@ impl PendingLabel for Label {
         self.action
     }
 
-    fn group(&self) -> usize {
-        EffectsKey::new(without_timers(self.state.effects)).group()
+    fn group_effects(&self) -> Effects {
+        split_timers(self.state.effects).0
     }
 
     type Rule = WasteNotRule;
 
     fn prune(labels: SameDepth<Self>, rule: WasteNotRule) -> Result<Vec<Self>, TryReserveError> {
-        let mut kept = prune(&labels.into_vec())?;
-        remove_shorter_timers(&mut kept, rule);
-        Ok(kept)
+        prune(labels.into_vec(), rule)
     }
 }
 
-/// The effects without the turns that are left of the effects that `Label::covers` compares.
-fn without_timers(effects: Effects) -> Effects {
-    effects
+/// The turns that are left of the effects that need not be equal in `Label::covers`.
+struct Timers {
+    manipulation: u8,
+    waste_not: u8,
+    great_strides: u8,
+    innovation: u8,
+    stellar_steady_hand: u8,
+}
+
+/// Return the effects without the timers, and the timers.
+fn split_timers(effects: Effects) -> (Effects, Timers) {
+    let timers = Timers {
+        manipulation: effects.manipulation(),
+        waste_not: effects.waste_not(),
+        great_strides: effects.great_strides(),
+        innovation: effects.innovation(),
+        stellar_steady_hand: effects.stellar_steady_hand(),
+    };
+    let others = effects
         .with_manipulation(0)
         .with_waste_not(0)
         .with_great_strides(0)
         .with_innovation(0)
-        .with_stellar_steady_hand(0)
-}
-
-/// Whether a label with more turns of Waste Not can cover one with fewer.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WasteNotRule {
-    /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis
-    /// can replace them. They have the same effect, take less CP and, during Waste Not, the same
-    /// durability.
-    MoreIsBetter,
-    /// An action that would replace a prudent one is not allowed.
-    Equal,
-}
-
-impl WasteNotRule {
-    fn new(sim: &Settings) -> Self {
-        let replaced =
-            |prudent, other| !sim.allowed_actions.has(prudent) || sim.allowed_actions.has(other);
-        if replaced(Action::PrudentTouch, Action::BasicTouch)
-            && replaced(Action::PrudentSynthesis, Action::CarefulSynthesis)
-        {
-            Self::MoreIsBetter
-        } else {
-            Self::Equal
-        }
-    }
+        .with_stellar_steady_hand(0);
+    (others, timers)
 }
 
 impl Label {
@@ -241,22 +232,32 @@ impl Label {
         )
     }
     /// Whether every finish of `other` also works from this label and is not slower. More
-    /// durability and more turns of these effects never make a later action worse. Veneration and
-    /// Muscle Memory must be equal, because more progress can finish the craft too early.
+    /// durability and more turns of these effects never make a later action worse, but Waste Not
+    /// and Innovation can prevent one (see `WasteNotRule` and below). Veneration and Muscle Memory
+    /// must be equal, because more progress can finish the craft too early.
     fn covers(&self, other: &Self, rule: WasteNotRule) -> bool {
-        let (a, b) = (self.state.effects, other.state.effects);
-        without_timers(a) == without_timers(b)
+        let (effects, timers) = split_timers(self.state.effects);
+        let (other_effects, other_timers) = split_timers(other.state.effects);
+        // This names every timer, so that none is left out below.
+        let Timers {
+            manipulation,
+            waste_not,
+            great_strides,
+            innovation,
+            stellar_steady_hand,
+        } = timers;
+        effects == other_effects
             && self.state.progress == other.state.progress
             && self.state.durability >= other.state.durability
             && self.term().covers(other.term())
-            && a.manipulation() >= b.manipulation()
-            && a.great_strides() >= b.great_strides()
-            && a.stellar_steady_hand() >= b.stellar_steady_hand()
-            && a.waste_not() >= b.waste_not()
-            && (rule == WasteNotRule::MoreIsBetter || a.waste_not() == b.waste_not())
-            && a.innovation() >= b.innovation()
+            && manipulation >= other_timers.manipulation
+            && great_strides >= other_timers.great_strides
+            && stellar_steady_hand >= other_timers.stellar_steady_hand
+            && waste_not >= other_timers.waste_not
+            && (rule == WasteNotRule::MoreIsBetter || waste_not == other_timers.waste_not)
+            && innovation >= other_timers.innovation
             // Quick Innovation can be used only without Innovation.
-            && (!b.quick_innovation_available() || a.innovation() == b.innovation())
+            && (!effects.quick_innovation_available() || innovation == other_timers.innovation)
     }
     /// Labels that differ only in their durability and timers have the same fingerprint.
     fn fingerprint(&self) -> u32 {
@@ -267,7 +268,7 @@ impl Label {
             state.quality,
             state.unreliable_quality,
         ]);
-        let effects = without_timers(state.effects).into_bits();
+        let effects = split_timers(state.effects).0.into_bits();
         FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) as u32
     }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
@@ -285,8 +286,8 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
-    let (mut order, effects) = group_by_effects(labels, |effects| effects, Packed::new)?;
+fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserveError> {
+    let (mut order, effects) = group_by_effects(&labels, |effects| effects, Packed::new)?;
     let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
     let slowest = slowest.unwrap_or(0);
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
@@ -328,6 +329,9 @@ fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
     let mut kept = Vec::new();
     kept.try_reserve_exact(used)?;
     kept.extend(order[..used].iter().map(|x| labels[x.index()]));
+    // Free this memory before the next step allocates.
+    drop((labels, order));
+    remove_shorter_timers(&mut kept, rule);
     Ok(kept)
 }
 
@@ -375,12 +379,15 @@ impl Packed {
 /// it. The same actions in another order often lead to such labels.
 ///
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
-/// and removes few more labels. The labels must be those that `prune` keeps, so that no two of
-/// them cover each other. If there is no memory, keep all labels.
+/// and removes few more labels. If there is no memory, keep all labels.
+///
+/// The labels must be different, and sorted by effects and then by durability. Labels with more
+/// turns have greater effects, so only a later label can cover an earlier one.
 fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     const NONE: u32 = u32::MAX;
     let len = labels.len();
-    // The last label with each fingerprint, and for each label the one before it.
+    // The last label with each fingerprint, and for each label the one before it. Covered labels
+    // are left out.
     let mut last = FxHashMap::default();
     let mut previous = Vec::new();
     let mut covered = Vec::new();
@@ -393,18 +400,21 @@ fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     }
     for (x, i) in labels.iter().zip(0..) {
         let last = last.entry(x.fingerprint()).or_insert(NONE);
-        let mut other = *last;
-        let mut x_is_covered = false;
-        while other != NONE && !x_is_covered {
+        previous.push(std::mem::replace(last, i));
+        covered.push(false);
+        let (mut newer, mut other) = (i, previous[i as usize]);
+        while other != NONE {
             let y = &labels[other as usize];
-            x_is_covered = y.covers(x, rule);
+            let older = previous[other as usize];
+            debug_assert!(y.term() != x.term() || !y.covers(x, rule));
             if x.covers(y, rule) {
                 covered[other as usize] = true;
+                previous[newer as usize] = older;
+            } else {
+                newer = other;
             }
-            other = previous[other as usize];
+            other = older;
         }
-        covered.push(x_is_covered);
-        previous.push(std::mem::replace(last, i));
     }
     let mut used = 0;
     for i in 0..len {
@@ -536,27 +546,34 @@ enum BoundTiming {
     AfterEqualWork,
 }
 
-/// The number of cell updates that take as long as expanding the labels so far.
-fn search_work(stats: &Statistics) -> u64 {
-    (stats.expanded_labels as u64).saturating_mul(UPDATES_PER_LABEL)
+impl Updates {
+    /// The work that takes as long as expanding `labels` labels.
+    fn for_labels(labels: u64) -> Self {
+        Self(labels.saturating_mul(UPDATES_PER_LABEL))
+    }
 }
 
-/// Whether the search has cost as much as filling the table of Contour's bound. The tables that
-/// `Bound::choose_prices` added are part of that cost.
+fn search_work(stats: &Statistics) -> Updates {
+    Updates::for_labels(stats.expanded_labels as u64)
+}
+
+/// Whether `work` costs as much as filling the table of Contour's bound. `layer_size` is the one of
+/// Horizon's bound.
 fn quality_bound_is_due(
     query: &Query<'_>,
-    bound: LayerBound<'_>,
-    stats: &Statistics,
+    layer_size: usize,
+    work: Updates,
 ) -> Result<bool, SolverException> {
     // Planning takes time too, so do not plan the bound for a small search. Tests always plan it.
-    let small = if cfg!(test) { 0 } else { bound.layer_size() };
-    let work = search_work(stats).saturating_add(bound.chosen_work());
-    if work <= (small as u64).saturating_mul(UPDATES_PER_LABEL) {
+    let small = if cfg!(test) { 0 } else { layer_size };
+    if work <= Updates::for_labels(small as u64) {
         return Ok(false);
     }
     // If no table fits then the bound costs nothing, and `search` stops once its work slows.
-    let table_work = query.quality_bound_work()?;
-    Ok(table_work.is_none_or(|table_work| work >= table_work))
+    Ok(match query.quality_bound_cost()? {
+        TableCost::NoTable => true,
+        TableCost::Fill(table_work) => work >= table_work,
+    })
 }
 
 /// The labels of a length that has no solution. The durability table can be built in the middle of
@@ -609,26 +626,6 @@ impl<'a> HorizonSolver<'a> {
         Ok(verdict == Verdict::Excluded)
     }
 
-    /// Whether the next length is expected to cost as much as filling the table of Contour's bound.
-    fn next_length_outweighs_quality_bound(
-        &self,
-        previous: LabelCounts,
-    ) -> Result<bool, SolverException> {
-        let labels = previous.forecast();
-        // Planning takes time too, so do not plan the bound for a small length. Tests always plan it.
-        let small = if cfg!(test) {
-            0
-        } else {
-            self.bound.layer_size()
-        };
-        if labels <= small as u64 {
-            return Ok(false);
-        }
-        let work = labels.saturating_mul(UPDATES_PER_LABEL);
-        let table_work = self.query.quality_bound_work()?;
-        Ok(table_work.is_none_or(|table_work| work >= table_work))
-    }
-
     fn should_switch_to_contour(
         &mut self,
         steps: NonZeroU8,
@@ -649,7 +646,10 @@ impl<'a> HorizonSolver<'a> {
             && (steps.get() - first >= MISSES
                 || stats.expanded_labels > self.bound.layer_size()
                 || match previous {
-                    Some(previous) => self.next_length_outweighs_quality_bound(previous)?,
+                    Some(previous) => {
+                        let work = Updates::for_labels(previous.forecast());
+                        quality_bound_is_due(self.query, self.bound.layer_size(), work)?
+                    }
                     None => false,
                 });
         // Wide columns seldom rule out full quality. Wait until the search justifies the cost.
@@ -709,9 +709,11 @@ impl<'a> HorizonSolver<'a> {
         // The search retries a failed estimate when it needs Contour's bound.
         let contour_is_cheaper = |work| {
             craft.allow_non_max_quality_solutions
-                && query
-                    .quality_bound_work()
-                    .map_or(true, |cost| cost.is_some_and(|cost| cost <= work))
+                && match query.quality_bound_cost() {
+                    Ok(TableCost::Fill(cost)) => cost <= work,
+                    Ok(TableCost::NoTable) => false,
+                    Err(_) => true,
+                }
         };
         match Bound::build(
             settings,

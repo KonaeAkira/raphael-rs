@@ -5,7 +5,7 @@ use super::{
     Score, SimulationState, SolverException, Statistics, Trace, TryReserveError, Verdict,
     WasteNotRule,
     bound::{self, RemainingLayers},
-    duration, into_parts, quality_bound_is_due,
+    duration, into_parts, quality_bound_is_due, search_work,
 };
 use rayon::prelude::*;
 use std::num::NonZeroU8;
@@ -65,11 +65,7 @@ impl<'a> FixedLength<'a> {
             return Err(SolverException::Interrupted);
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        Ok(Some(layer.prune(self.waste_not_rule())?))
-    }
-
-    fn waste_not_rule(&self) -> WasteNotRule {
-        WasteNotRule::new(&self.settings.simulator_settings)
+        Ok(Some(layer.prune(self.settings.waste_not_rule())?))
     }
 
     pub(super) fn expand(
@@ -121,7 +117,8 @@ impl<'a> FixedLength<'a> {
                     .pending
                     .retain(|v| quality.may_reach_cap(v.state));
             }
-            self.frontier.prune_if_full(self.waste_not_rule())?;
+            self.frontier
+                .prune_if_full(self.settings.waste_not_rule())?;
             left -= part.len();
         }
         self.query.report(stats.expanded_labels);
@@ -133,12 +130,14 @@ impl<'a> FixedLength<'a> {
         checks: &Checks<'_>,
         stats: &Statistics,
     ) -> Result<bool, SolverException> {
+        // The tables that `Bound::choose_prices` added are part of the cost of the search.
+        let work = search_work(stats).saturating_add(checks.bound.chosen_work());
         // Any finish already proves the cap is reachable.
         Ok(self.frontier.fastest.is_none()
             && checks.quality_bound.is_none()
             && (self.frontier.pending.exceeds_limit()
                 || self.timing == BoundTiming::AfterEqualWork
-                    && quality_bound_is_due(self.query, checks.bound, stats)?))
+                    && quality_bound_is_due(self.query, checks.bound.layer_size(), work)?))
     }
 
     pub(super) fn finish(self) -> Result<AtLength, SolverException> {

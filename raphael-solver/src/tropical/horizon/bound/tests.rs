@@ -841,7 +841,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         prices.tables = tables.into();
         let mut bound = Bound {
             prices,
-            chosen_work: 0,
+            chosen_work: Updates::default(),
             stopped_early: false,
             candidate_lengths: 1..=9,
         };
@@ -934,7 +934,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
         let mut bound = Bound::without_contour(settings, axis, &stop, &mut stats).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
-        let check = bound.choose_prices(steps, u64::MAX, &stop, &mut stats);
+        let check = bound.choose_prices(steps, Updates(u64::MAX), &stop, &mut stats);
         assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
@@ -978,7 +978,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
             let work = bound.prices.table_work(steps);
             let length = NonZeroU8::new(steps).unwrap();
             for tables in [0, 20] {
-                let limit = bound.chosen_work + tables * work + work - 1;
+                let limit = Updates(bound.chosen_work.0 + tables * work.0 + work.0 - 1);
                 let check = bound
                     .choose_prices(length, limit, &stop, &mut stats)
                     .unwrap();
@@ -999,7 +999,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let price = Prices::default();
         bound.prices.tables = vec![build(&bound.prices.graph, price, shorter.get())];
         if !bound.prices.excludes(shorter.get()) {
-            let check = bound.choose_prices(shorter, u64::MAX, &stop, &mut stats);
+            let check = bound.choose_prices(shorter, Updates(u64::MAX), &stop, &mut stats);
             assert!(check == Ok(Verdict::Excluded));
             excluded += 1;
         }

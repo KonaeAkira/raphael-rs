@@ -15,7 +15,7 @@ use super::{
 };
 pub(super) use crate::tropical::view::horizon::Axis;
 use crate::tropical::{
-    TABLE_BYTES,
+    TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
     repair::{MANIPULATION_UNITS, Repair, durability_units},
@@ -690,14 +690,14 @@ impl PriceTables {
 
     /// The number of cell updates that fill a table for all lengths up to `k`. A table for free
     /// durability needs fewer.
-    fn table_work(&self, k: u8) -> u64 {
-        self.graph.exact.update_count(k.into())
+    fn table_work(&self, k: u8) -> Updates {
+        Updates(self.graph.exact.update_count(k.into()))
     }
 
     /// The number of cell updates that fill the tables as they are now.
-    fn filled_work(&self) -> u64 {
+    fn filled_work(&self) -> Updates {
         let tables = self.tables.iter();
-        tables.map(|table| table.table.update_count()).sum()
+        Updates(tables.map(|table| table.table.update_count()).sum())
     }
 
     fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -885,7 +885,7 @@ pub(super) enum Verdict {
 pub(super) struct Bound {
     pub(super) prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
-    chosen_work: u64,
+    chosen_work: Updates,
     /// Whether `build` stopped adding tables because of `enough`.
     pub(super) stopped_early: bool,
     pub(super) candidate_lengths: RangeInclusive<u8>,
@@ -921,7 +921,7 @@ impl Bound {
         settings: HorizonSettings,
         axis: Axis,
         reward_in_exact_steps: super::RewardRule,
-        enough: impl Fn(u64) -> bool,
+        enough: impl Fn(Updates) -> bool,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
@@ -1003,7 +1003,7 @@ impl Bound {
         };
         Ok(Self {
             prices,
-            chosen_work: 0,
+            chosen_work: Updates::default(),
             stopped_early,
             candidate_lengths: current..=last_candidate_length,
         })
@@ -1014,18 +1014,18 @@ impl Bound {
     /// Add tables with the best prices for length `steps`, because the best prices depend on the
     /// length. Once there are `LARGE_SEARCH_PRICES` tables, each new table replaces an old one.
     /// Filling the new tables up to the lengths at which they are added takes at most
-    /// `search_work` cell updates in the whole search.
+    /// `search_work` in the whole search.
     pub(super) fn choose_prices(
         &mut self,
         steps: NonZeroU8,
-        search_work: u64,
+        search_work: Updates,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
         let k = steps.get();
         let prices = &mut self.prices;
         let work = prices.table_work(k);
-        let affordable = |chosen_work| work <= search_work.saturating_sub(chosen_work);
+        let affordable = |Updates(chosen)| work.0 <= search_work.0.saturating_sub(chosen);
         if !affordable(self.chosen_work) {
             return Ok(Verdict::Unknown);
         }
@@ -1042,7 +1042,7 @@ impl Bound {
             let Some(proposal) = prices.propose(&mut cuts) else {
                 return Ok(Verdict::Unknown);
             };
-            self.chosen_work += work;
+            self.chosen_work.0 += work.0;
             if optional(prices.replace(&proposal, stop, stats))?.is_none() {
                 return Ok(Verdict::Unknown);
             }
@@ -1143,7 +1143,7 @@ impl<'a> LayerBound<'a> {
         self.bound.axis()
     }
 
-    pub(super) fn chosen_work(self) -> u64 {
+    pub(super) fn chosen_work(self) -> Updates {
         self.bound.chosen_work
     }
 

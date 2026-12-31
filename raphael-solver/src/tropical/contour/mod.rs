@@ -135,7 +135,7 @@ impl PendingLabel for Label {
     type Rule = Ceiling;
 
     fn prune(labels: SameDepth<Self>, ceiling: Ceiling) -> Result<Vec<Self>, TryReserveError> {
-        runs::join(&labels.into_vec(), &[], &[], &[], ceiling)
+        runs::join(&labels.into_vec(), runs::Older::default(), ceiling)
     }
 }
 

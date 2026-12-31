@@ -4,7 +4,7 @@
 use crate::tropical::view::{
     self, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
 };
-use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
+use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES, TableCost, Updates};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use dp_tables::{BLOCK, BuildError, Refusal};
@@ -38,20 +38,21 @@ impl PlannedBound {
         self.settings
     }
 
-    /// See `Estimate::updates` in `dp_tables`. Return `None` if no table fits.
-    pub(in crate::tropical) fn work(&self) -> Option<u64> {
-        let accepted = self.first.accepted.as_ref();
-        accepted.map(|planned| planned.table.estimate().updates)
+    pub(in crate::tropical) fn cost(&self) -> TableCost {
+        match &self.first.accepted {
+            Some(planned) => TableCost::Fill(Updates(planned.table.estimate().updates)),
+            None => TableCost::NoTable,
+        }
     }
 
     /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
     /// least `BLOCK` columns in every layer. `moves` is the number of moves in the graph of
     /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
     /// only some of these nodes before a charge is used, so those do not count.
-    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> Updates {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
+        Updates(moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64)
     }
 
     /// The memory that `build` needs for the table and for filling it.

@@ -262,30 +262,64 @@ fn cp_sweep_matches_pairwise_dominance() {
     }
 }
 
-/// `Label::covers` is correct if it still holds after any action, or after an action that replaces a
-/// prudent one.
+/// Settings with random actions, level, and base values.
+fn random_settings(rng: &mut StdRng) -> Settings {
+    let mut allowed_actions = ActionMask::all();
+    for _ in 0..rng.random_range(0..6) {
+        let removed = [
+            Action::BasicTouch,
+            Action::CarefulSynthesis,
+            Action::PrudentTouch,
+            Action::PrudentSynthesis,
+            Action::Innovation,
+            Action::QuickInnovation,
+        ];
+        allowed_actions = allowed_actions.remove(*removed.choose(rng).unwrap());
+    }
+    let job_level = *[10, 50, 66, 82, 88, 96, 100, 100].choose(rng).unwrap();
+    Settings {
+        max_cp: 500,
+        max_durability: *[35, 40, 80].choose(rng).unwrap(),
+        max_progress: rng.random_range(100..6000),
+        max_quality: 5000,
+        base_progress: rng.random_range(1..300),
+        base_quality: rng.random_range(1..300),
+        job_level,
+        allowed_actions,
+        adversarial: rng.random(),
+        backload_progress: rng.random(),
+        stellar_steady_hand_charges: if job_level < 96 { 0 } else { 2 },
+    }
+}
+
+/// If this holds for two labels then it still holds after any action, or after an action that
+/// replaces a prudent one. It is `Label::covers`, but it also allows Expedience for only the better
+/// label if the worse one has no Steady Hand. The worse label cannot use Expedience then, and the
+/// better one loses it before the next Steady Hand.
 #[test]
 fn a_label_still_covers_after_each_action() {
+    let label = |state| Label {
+        state,
+        slow_steps: 0,
+        parent: 0,
+        action: None,
+    };
+    let covers = |mut better: SimulationState, worse: SimulationState, rule| {
+        if worse.effects.stellar_steady_hand() == 0 {
+            (better.effects).set_expedience(worse.effects.expedience());
+        }
+        label(better).covers(&label(worse), rule)
+    };
     let mut rng = StdRng::seed_from_u64(0);
-    let (mut checked, mut replaced, mut finished) = (0, 0, 0);
-    for _ in 0..200_000 {
-        let sim = Settings {
-            max_cp: 500,
-            max_durability: 40,
-            max_progress: 2000,
-            max_quality: 5000,
-            base_progress: 200,
-            base_quality: 200,
-            job_level: 100,
-            allowed_actions: ActionMask::all(),
-            adversarial: rng.random(),
-            backload_progress: rng.random(),
-            stellar_steady_hand_charges: 2,
-        };
+    let (mut replaced, mut finished, mut expedience) = (0, 0, 0);
+    let mut checked = [0, 0];
+    for _ in 0..1_000_000 {
+        let sim = random_settings(&mut rng);
         let settings = SolverSettings {
             simulator_settings: sim,
             allow_non_max_quality_solutions: false,
         };
+        let rule = WasteNotRule::new(&sim);
         let mut better = SimulationState::new(&sim);
         for _ in 0..rng.random_range(0..10) {
             let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
@@ -299,6 +333,13 @@ fn a_label_still_covers_after_each_action() {
         better.durability = rng.random_range(1..=sim.max_durability);
         let mut worse = better;
         worse.durability = rng.random_range(1..=better.durability);
+        if rng.random() {
+            worse.cp = rng.random_range(0..=better.cp);
+            worse.quality = rng.random_range(0..=better.quality);
+            if sim.adversarial {
+                worse.unreliable_quality = rng.random_range(0..=500);
+            }
+        }
         let e = better.effects;
         worse.effects = e
             .with_manipulation(rng.random_range(0..=e.manipulation()))
@@ -306,22 +347,19 @@ fn a_label_still_covers_after_each_action() {
             .with_great_strides(rng.random_range(0..=e.great_strides()))
             .with_innovation(rng.random_range(0..=e.innovation()))
             .with_stellar_steady_hand(rng.random_range(0..=e.stellar_steady_hand()));
-        let label = |state, slow_steps| Label {
-            state,
-            slow_steps,
-            parent: 0,
-            action: None,
-        };
-        let rule = WasteNotRule::MoreIsBetter;
-        if !label(better, 0).covers(&label(worse, 0), rule) {
+        if worse.effects.stellar_steady_hand() == 0 {
+            worse.effects.set_expedience(false);
+        }
+        if !covers(better, worse, rule) {
             continue;
         }
+        expedience += usize::from(better.effects.expedience() != worse.effects.expedience());
         for action in FULL_SEARCH_ACTIONS {
             let Ok(worse) = use_action_combo(&settings, worse, action) else {
                 continue;
             };
             let same = use_action_combo(&settings, better, action).map(|state| (state, action));
-            let (mut better, used) = same.unwrap_or_else(|_| {
+            let (better, used) = same.unwrap_or_else(|_| {
                 replaced += 1;
                 let other = ActionCombo::Single(match action {
                     ActionCombo::Single(Action::PrudentTouch) => Action::BasicTouch,
@@ -330,23 +368,22 @@ fn a_label_still_covers_after_each_action() {
                 });
                 (use_action_combo(&settings, better, other).unwrap(), other)
             });
-            assert!(used.slow_steps() <= action.slow_steps());
-            checked += 1;
+            assert!(used.slow_steps() <= action.slow_steps() && used.steps() == action.steps());
+            checked[usize::from(rule == WasteNotRule::Equal)] += 1;
             if worse.progress >= sim.max_progress {
                 finished += 1;
                 assert!(better.progress >= sim.max_progress && better.quality >= worse.quality);
             } else if !worse.is_final(&sim) {
-                // Expedience only matters during Steady Hand, and it ends before the next one.
-                if worse.effects.stellar_steady_hand() == 0 {
-                    better.effects.set_expedience(worse.effects.expedience());
-                }
                 assert!(!better.is_final(&sim));
-                let covers = label(better, 0).covers(&label(worse, 0), rule);
-                assert!(covers, "{action:?} {better:?} {worse:?}");
+                assert!(
+                    covers(better, worse, rule),
+                    "{action:?} {better:?} {worse:?}"
+                );
             }
         }
     }
-    assert!(checked > 0 && replaced > 0 && finished > 0);
+    assert!(checked.iter().all(|&count| count > 0));
+    assert!(replaced > 0 && finished > 0 && expedience > 0);
 }
 
 /// Another order of the same actions can leave more turns.
@@ -370,6 +407,63 @@ fn prune_removes_a_label_with_shorter_timers() {
     assert_eq!(kept([label(10, 3, 1), label(10, 2, 1)]), 1);
     assert_eq!(kept([label(10, 3, 1), label(10, 3, 2)]), 2);
     assert_eq!(kept([label(10, 3, 1), label(11, 2, 1)]), 2);
+}
+
+#[test]
+fn prune_removes_exactly_the_covered_labels() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let (mut other_cp, mut shorter, mut chains) = (0, 0, 0);
+    for round in 0..2_000 {
+        let rule = [WasteNotRule::MoreIsBetter, WasteNotRule::Equal][round % 2];
+        let mut labels: Vec<Label> = Vec::new();
+        for parent in 0..100 {
+            let mut state = SimulationState::new(&sim);
+            state.cp = rng.random_range(1..3);
+            state.durability = rng.random_range(1..4);
+            state.effects = (state.effects)
+                .with_inner_quiet(rng.random_range(0..2))
+                .with_manipulation(rng.random_range(0..3))
+                .with_waste_not(rng.random_range(0..3))
+                .with_innovation(rng.random_range(0..2))
+                .with_great_strides(rng.random_range(0..2))
+                .with_quick_innovation_available(rng.random());
+            let slow_steps = rng.random_range(0..2);
+            if (labels.iter()).all(|x| (x.state, x.slow_steps) != (state, slow_steps)) {
+                labels.push(Label {
+                    state,
+                    slow_steps,
+                    action: None,
+                    parent,
+                });
+            }
+        }
+        let uncovered = |labels: &[Label], compared: &dyn Fn(&Label, &Label) -> bool| {
+            let covered = |x: &Label| {
+                let others = labels.iter().filter(|y| y.parent != x.parent);
+                others
+                    .filter(|y| compared(y, x) && y.covers(x, rule))
+                    .count()
+            };
+            let (kept, removed): (Vec<_>, Vec<_>) = labels.iter().partition(|x| covered(x) == 0);
+            let twice = removed.iter().filter(|x| covered(x) > 1).count();
+            (kept, removed.len(), twice)
+        };
+        let (expected, removed, _) = uncovered(&labels, &|y, x| {
+            y.state.effects == x.state.effects && y.state.durability == x.state.durability
+        });
+        other_cp += removed;
+        let (expected, removed, twice) = uncovered(&expected, &|y, x| y.term() == x.term());
+        shorter += removed;
+        chains += twice;
+        let parents = |labels: &[Label]| {
+            let mut parents: Vec<_> = labels.iter().map(|label| label.parent).collect();
+            parents.sort_unstable();
+            parents
+        };
+        assert_eq!(parents(&pruned(labels, rule)), parents(&expected));
+    }
+    assert!(other_cp > 0 && shorter > 0 && chains > 0);
 }
 
 #[test]
@@ -597,7 +691,9 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
     let mut bound = Bound::without_contour(horizon, Axis::Quality, &stop, &mut stats).unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let work = query.quality_bound_work().unwrap().unwrap();
+    let TableCost::Fill(Updates(work)) = query.quality_bound_cost().unwrap() else {
+        panic!("a table should fit")
+    };
     let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
     assert!(enough > 1);
     let mut is_due = |bound: &mut Bound, expanded_labels| {
@@ -609,7 +705,8 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
             expanded_labels,
             ..Statistics::default()
         };
-        quality_bound_is_due(&query, layer, &stats).unwrap()
+        let work = search_work(&stats).saturating_add(layer.chosen_work());
+        quality_bound_is_due(&query, layer.layer_size(), work).unwrap()
     };
     assert!(!is_due(&mut bound, enough - 1));
     assert!(is_due(&mut bound, enough));
@@ -617,7 +714,7 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     // those that `build` chose.
     let length = (bound.candidate_lengths.start() + 4).try_into().unwrap();
     bound
-        .choose_prices(length, u64::MAX, &stop, &mut Statistics::default())
+        .choose_prices(length, Updates(u64::MAX), &stop, &mut Statistics::default())
         .unwrap();
     assert!(is_due(&mut bound, enough - 1));
 }

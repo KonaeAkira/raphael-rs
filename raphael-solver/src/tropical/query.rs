@@ -6,7 +6,7 @@ use std::{
 use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
-    MEMORY, Statistics,
+    MEMORY, Statistics, TableCost,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
     horizon::RewardRule,
     view::QualityRule,
@@ -112,7 +112,7 @@ pub(super) struct Query<'a> {
     progress: ProgressReporter<'a>,
     reward: RewardRule,
     quality: QualityRule,
-    /// The plan of the bound, from `quality_bound_work` or `quality_bound_column_width` until the
+    /// The plan of the bound, from `quality_bound_cost` or `quality_bound_column_width` until the
     /// bound is built.
     planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
@@ -214,11 +214,11 @@ impl<'a> Query<'a> {
         Ok(value)
     }
 
-    /// See `PlannedBound::work`.
-    pub(super) fn quality_bound_work(&self) -> Result<Option<u64>, SolverException> {
+    /// See `PlannedBound::cost`.
+    pub(super) fn quality_bound_cost(&self) -> Result<TableCost, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.work())
+        self.read_plan(|planned| planned.cost())
     }
 
     /// See `PlannedBound::column_width`.

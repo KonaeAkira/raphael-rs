@@ -1,5 +1,6 @@
 //! The settings of Horizon, and what a proof for them shows about the craft.
 use super::{CheckedSettings, CraftSettings, MAX_HORIZON, bound::Excluded};
+use raphael_sim::{Action, Settings};
 use std::ops::Deref;
 
 /// The settings with only the CP and durability that `MAX_HORIZON` steps can use. The search
@@ -8,6 +9,31 @@ use std::ops::Deref;
 pub(super) struct HorizonSettings {
     settings: CheckedSettings,
     budget: Budget,
+}
+
+/// Whether a label with more turns of Waste Not can cover one with fewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WasteNotRule {
+    /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis
+    /// can replace them. They have the same effect, take less CP and, during Waste Not, the same
+    /// durability.
+    MoreIsBetter,
+    /// An action that would replace a prudent one is not allowed.
+    Equal,
+}
+
+impl WasteNotRule {
+    pub(super) fn new(sim: &Settings) -> Self {
+        let replaced =
+            |prudent, other| !sim.allowed_actions.has(prudent) || sim.allowed_actions.has(other);
+        if replaced(Action::PrudentTouch, Action::BasicTouch)
+            && replaced(Action::PrudentSynthesis, Action::CarefulSynthesis)
+        {
+            Self::MoreIsBetter
+        } else {
+            Self::Equal
+        }
+    }
 }
 
 /// The CP and the durability of `HorizonSettings`.
@@ -37,6 +63,10 @@ impl HorizonSettings {
                 Budget::Lowered
             },
         }
+    }
+
+    pub(super) fn waste_not_rule(&self) -> WasteNotRule {
+        WasteNotRule::new(&self.simulator_settings)
     }
 
     /// Turn a proof for the graph of these settings into one for the craft. Return `None` if the

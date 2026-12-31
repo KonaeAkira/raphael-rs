@@ -3,7 +3,7 @@ use std::{collections::TryReserveError, ops::Range};
 
 use tropical_algebra::skyline::{Kept, Skyline};
 
-use super::{Label, Steps, quality_bound::Ceiling};
+use super::{Label, Steps, layers::Sorted, quality_bound::Ceiling};
 use crate::tropical::{
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
@@ -22,10 +22,14 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     &labels[near.partition_point(|a| a.key() < key)..]
 }
 
-/// Labels sorted by `Label::key`. The keys that are asked for must increase.
+/// The part of `Sorted` that was not returned yet. The keys that are asked for must increase.
 struct Rest<'a>(&'a [Label]);
 
 impl<'a> Rest<'a> {
+    fn new(labels: Sorted<'a>) -> Self {
+        Self(labels.as_slice())
+    }
+
     fn below(&mut self, key: Key) -> &'a [Label] {
         let rest = skip_below(self.0, key);
         let below = &self.0[..self.0.len() - rest.len()];
@@ -84,18 +88,28 @@ impl Runs {
     }
 }
 
-/// Remove the labels of `new` that a label of any list covers, and the labels of `waiting` that a
-/// label of `new` covers. Return the others, sorted by `Label::key`. The labels of `shorter` have
-/// fewer steps. All lists except `new` are sorted by `Label::key`.
+/// The labels that earlier steps or passes found.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Older<'a> {
+    /// Labels with the same number of steps that are not expanded yet.
+    pub waiting: Sorted<'a>,
+    /// Expanded labels with the same number of steps.
+    pub same: Sorted<'a>,
+    /// Expanded labels with fewer steps.
+    pub shorter: Sorted<'a>,
+}
+
+/// Remove the labels of `new` that a label of any list covers, and the labels of `older.waiting`
+/// that a label of `new` covers. Return the others of these two lists, sorted by `Label::key`.
 pub(super) fn join(
     new: &[Label],
-    waiting: &[Label],
-    shorter: &[Label],
-    same: &[Label],
+    older: Older<'_>,
     ceiling: Ceiling,
 ) -> Result<Vec<Label>, TryReserveError> {
     let steps = Steps::Same(ceiling);
-    let [mut waiting, mut shorter, mut same] = [waiting, shorter, same].map(Rest);
+    let mut waiting = Rest::new(older.waiting);
+    let mut same = Rest::new(older.same);
+    let mut shorter = Rest::new(older.shorter);
     let mut left = Vec::new();
     left.try_reserve_exact(new.len() + waiting.0.len())?;
     let mut kept = Kept::new();
@@ -196,9 +210,10 @@ fn join_removes_exactly_the_covered_labels() {
             let is_left = |b: &&Label| !labels.iter().any(|a| better(a, b));
             labels.iter().filter(is_left).copied().collect()
         };
-        let new = labels(100);
+        // With few new labels, some older labels have a key that no new label has.
+        let new = labels([100, 5, 0][round % 3]);
         let [shorter, same, mut waiting] =
-            [round % 3 * 20, round % 5 * 10, round % 7 * 10].map(|count| {
+            [round % 4 * 20, round % 5 * 10, round % 7 * 10].map(|count| {
                 let mut labels = left(&labels(count));
                 labels.sort_unstable_by_key(Label::key);
                 labels
@@ -217,7 +232,12 @@ fn join_removes_exactly_the_covered_labels() {
             .iter()
             .filter(|b| !expected.iter().any(|a| covers(a, b, steps)));
         let expected: Vec<Label> = old.chain(&expected).copied().collect();
-        let actual = join(&new, &waiting, &shorter, &same, ceiling).unwrap();
+        let older = Older {
+            waiting: Sorted::new(&waiting),
+            same: Sorted::new(&same),
+            shorter: Sorted::new(&shorter),
+        };
+        let actual = join(&new, older, ceiling).unwrap();
         assert!(actual.is_sorted_by_key(Label::key));
         assert_eq!(parents(&actual), parents(&expected));
     }
