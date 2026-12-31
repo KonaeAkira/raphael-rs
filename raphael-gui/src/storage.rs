@@ -23,6 +23,11 @@ pub fn load_or_default<T: DeserializeOwned + Default>(key: &str) -> T {
     load(key).unwrap_or_default()
 }
 
+#[cfg_attr(not(feature = "detect-update"), expect(dead_code))]
+pub fn save_single_value(key: String, value: String) {
+    imp::set_strings([(key, value)].into_iter());
+}
+
 /// A set of values to persist together.
 #[derive(Default)]
 #[must_use = "a batch does nothing until it is committed"]
@@ -47,7 +52,7 @@ impl Batch {
     /// Writes all queued entries to storage. Entries whose value is unchanged are skipped.
     pub fn commit(self) {
         if !self.entries.is_empty() {
-            imp::set_strings(self.entries);
+            imp::set_strings(self.entries.into_iter());
         }
     }
 }
@@ -62,7 +67,7 @@ mod imp {
         local_storage()?.get_item(key).ok()?
     }
 
-    pub fn set_strings(entries: Vec<(String, String)>) {
+    pub fn set_strings(entries: impl ExactSizeIterator<Item = (String, String)>) {
         let Some(storage) = local_storage() else {
             return;
         };
@@ -111,7 +116,7 @@ mod imp {
         STORAGE.lock().unwrap().kv.get(key).cloned()
     }
 
-    pub fn set_strings(entries: Vec<(String, String)>) {
+    pub fn set_strings(entries: impl ExactSizeIterator<Item = (String, String)>) {
         let mut storage = STORAGE.lock().unwrap();
         let mut changed = false;
         for (key, value) in entries {

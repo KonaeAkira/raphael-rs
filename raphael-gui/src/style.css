@@ -456,13 +456,13 @@ pre {
     width: 100%;
 }
 
-.btn.primary {
+.primary {
     background: var(--accent);
     border-color: transparent;
     color: var(--accent-contrast);
 }
 
-.btn.primary:hover:not(:disabled) {
+.primary:hover:not(:disabled) {
     background: var(--accent-strong);
     border-color: transparent;
 }
