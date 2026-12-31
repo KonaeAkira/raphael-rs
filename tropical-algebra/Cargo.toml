@@ -1,0 +1,16 @@
+[package]
+name = "tropical-algebra"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
+wide = { workspace = true }
+
+[dev-dependencies]
+rand = "0.9.2"
