@@ -45,9 +45,6 @@ const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 /// A bound with more nodes is not built.
 const NODE_LIMIT: usize = 24_000;
 const CHUNK: usize = 96;
-/// Build the pooled bound before a length that is expected to expand more labels than this, unless
-/// the columns of its table are wide.
-const LARGE_LENGTH: u64 = if cfg!(test) { 8 } else { 4_000_000 };
 /// The number of cell updates (see `Estimate::updates`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
 /// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
@@ -642,11 +639,9 @@ impl LabelCounts {
     // predicts b*b/a next.
     // The alphabet cap limits an unstable forecast when a was tiny.
     // Neither the extrapolation nor its cap is a bound on live labels.
-    fn forecast_large(self) -> bool {
+    fn forecast(self) -> u64 {
         let n = self.expanded as u64;
-        let predicted =
-            (n * n / self.one_fewer.max(1) as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64);
-        predicted > LARGE_LENGTH
+        (n * n / self.one_fewer.max(1) as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64)
     }
 }
 
@@ -660,6 +655,26 @@ impl<'a> HorizonSolver<'a> {
             self.bound
                 .choose_prices(steps, search_work(stats), self.query.stop(), stats)?;
         Ok(verdict == Verdict::Excluded)
+    }
+
+    /// Whether the next length is expected to cost as much as filling the table of Contour's bound.
+    fn next_length_outweighs_quality_bound(
+        &self,
+        previous: LabelCounts,
+    ) -> Result<bool, SolverException> {
+        let labels = previous.forecast();
+        // Planning takes time too, so do not plan the bound for a small length. Tests always plan it.
+        let small = if cfg!(test) {
+            0
+        } else {
+            self.bound.layer_size()
+        };
+        if labels <= small as u64 {
+            return Ok(false);
+        }
+        let work = labels.saturating_mul(UPDATES_PER_LABEL);
+        let table_work = self.query.quality_bound_work()?;
+        Ok(table_work.is_none_or(|table_work| work >= table_work))
     }
 
     fn should_switch_to_contour(
@@ -678,14 +693,15 @@ impl<'a> HorizonSolver<'a> {
 
         const MISSES: u8 = 4;
         let first = *self.bound.candidate_lengths.start();
-        let expensive = steps.get() - first >= MISSES
-            || stats.expanded_labels > self.bound.layer_size()
-            || previous.is_some_and(LabelCounts::forecast_large);
+        let expensive = self.timing == BoundTiming::BeforeLength
+            && (steps.get() - first >= MISSES
+                || stats.expanded_labels > self.bound.layer_size()
+                || match previous {
+                    Some(previous) => self.next_length_outweighs_quality_bound(previous)?,
+                    None => false,
+                });
         // Wide columns seldom rule out full quality. Wait until the search justifies the cost.
-        if expensive
-            && self.timing == BoundTiming::BeforeLength
-            && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide)
-        {
+        if expensive && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide) {
             self.timing = BoundTiming::AfterEqualWork;
         }
         let due = expensive && self.timing == BoundTiming::BeforeLength;
