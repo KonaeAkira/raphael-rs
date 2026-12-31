@@ -383,11 +383,12 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             packed
         };
         let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
-        let merged = Merged::new(rows.iter().zip(moves).map(|(&row, moves)| {
+        let merged = Merged::new(rows.iter().zip(&moves).map(|(&row, moves)| {
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
-            (most_cover::RowId(row), group, moves.into_iter())
+            (most_cover::RowId(row), group, moves.iter().copied())
         }));
+        drop((rows, moves));
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
         let strips = reach.strips(shape.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
