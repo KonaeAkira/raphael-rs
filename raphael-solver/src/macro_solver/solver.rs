@@ -2,6 +2,7 @@ use bump_scope::BumpPool;
 use raphael_sim::*;
 use rayon::prelude::*;
 
+use super::beam_search::beam_search;
 use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
@@ -14,9 +15,9 @@ use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
 use std::vec::Vec;
 
 #[derive(Clone)]
-struct Solution {
-    score: (SearchScore, u16),
-    solver_actions: Vec<ActionCombo>,
+pub struct Solution {
+    pub score: (SearchScore, u16),
+    pub solver_actions: Vec<ActionCombo>,
 }
 
 impl Solution {
@@ -100,9 +101,24 @@ impl<'a> MacroSolver<'a> {
             step_lb_solver.precompute()?;
         }
 
+        let timer = ScopedTimer::new("Beam Search");
+        let beam_solution = beam_search(
+            &self.settings,
+            &quality_ub_solver,
+            &step_lb_solver,
+            &self.interrupt_signal,
+            initial_state,
+        )?;
+        drop(timer);
+
         let timer = ScopedTimer::new("Search");
         let actions = self
-            .do_solve(&quality_ub_solver, &mut step_lb_solver, initial_state)?
+            .do_solve(
+                &quality_ub_solver,
+                &mut step_lb_solver,
+                initial_state,
+                beam_solution,
+            )?
             .actions();
         drop(timer);
 
@@ -116,10 +132,16 @@ impl<'a> MacroSolver<'a> {
         quality_ub_solver: &QualityUbSolver,
         step_lb_solver: &mut StepLbSolver,
         state: SimulationState,
+        mut solution: Option<Solution>,
     ) -> Result<Solution, SolverException> {
         let mut search_queue = SearchQueue::new(self.settings, state);
-        let mut solution: Option<Solution> = None;
-        let mut min_accepted_score = SearchScore::MIN;
+        let mut min_accepted_score = match &solution {
+            Some(solution) => {
+                (self.solution_callback)(&solution.actions());
+                solution.score.0
+            }
+            None => SearchScore::MIN,
+        };
 
         while let Some(Batch {
             max_score: score,
@@ -280,57 +302,69 @@ impl<'main, 'alloc> WorkerData<'main, 'alloc> {
     ) -> Result<(), SolverException> {
         for action in FULL_SEARCH_ACTIONS {
             if let Ok(state) = use_action_combo(self.settings, state, action) {
-                if !state.is_final(&self.settings.simulator_settings) {
-                    let Some(quality_upper_bound) =
-                        self.quality_ub_solver.quality_upper_bound(state)?
-                    else {
-                        continue;
-                    };
-                    let quality_upper_bound =
-                        std::cmp::min(score.quality_upper_bound, quality_upper_bound);
-
-                    if !self.settings.allow_non_max_quality_solutions
-                        && quality_upper_bound < self.settings.max_quality()
-                    {
-                        continue;
-                    }
-
-                    let step_lb_hint = score
-                        .steps_lower_bound
-                        .saturating_sub(score.current_steps + action.steps());
-                    let steps_lower_bound = match quality_upper_bound >= self.settings.max_quality()
-                    {
-                        true => self
-                            .step_lb_solver
-                            .step_lower_bound(state, step_lb_hint)?
-                            .saturating_add(score.current_steps + action.steps()),
-                        false => score.current_steps + action.steps(),
-                    };
-
-                    let child_score = SearchScore {
-                        quality_upper_bound,
-                        steps_lower_bound,
-                        duration_lower_bound: score.current_duration + action.duration() + 3,
-                        current_steps: score.current_steps + action.steps(),
-                        current_duration: score.current_duration + action.duration(),
-                    };
-                    self.add_candidate_state(state, child_score, action, backtrack_id)?;
-                } else if state.progress >= self.settings.max_progress() {
-                    let solution_score = SearchScore {
-                        quality_upper_bound: std::cmp::min(
-                            state.quality,
-                            self.settings.max_quality(),
-                        ),
-                        steps_lower_bound: score.current_steps + action.steps(),
-                        duration_lower_bound: score.current_duration + action.duration(),
-                        current_steps: score.current_steps + action.steps(),
-                        current_duration: score.current_duration + action.duration(),
-                    };
-                    self.update_min_score(solution_score);
-                    self.add_candidate_state(state, solution_score, action, backtrack_id)?;
+                let Some(child_score) = score_child(
+                    self.settings,
+                    self.quality_ub_solver,
+                    self.step_lb_solver,
+                    &state,
+                    score,
+                    action,
+                )?
+                else {
+                    continue;
+                };
+                if state.progress >= self.settings.max_progress() {
+                    self.update_min_score(child_score);
                 }
+                self.add_candidate_state(state, child_score, action, backtrack_id)?;
             }
         }
         Ok(())
     }
+}
+
+/// Returns `None` if the child state cannot lead to a valid solution.
+pub fn score_child(
+    settings: &SolverSettings,
+    quality_ub_solver: &QualityUbSolver,
+    step_lb_solver: &StepLbSolver,
+    state: &SimulationState,
+    parent_score: SearchScore,
+    action: ActionCombo,
+) -> Result<Option<SearchScore>, SolverException> {
+    let current_steps = parent_score.current_steps + action.steps();
+    let current_duration = parent_score.current_duration + action.duration();
+    if state.progress >= settings.max_progress() {
+        return Ok(Some(SearchScore {
+            quality_upper_bound: std::cmp::min(state.quality, settings.max_quality()),
+            steps_lower_bound: current_steps,
+            duration_lower_bound: current_duration,
+            current_steps,
+            current_duration,
+        }));
+    }
+    if state.is_final(&settings.simulator_settings) {
+        return Ok(None);
+    }
+    let Some(quality_upper_bound) = quality_ub_solver.quality_upper_bound(*state)? else {
+        return Ok(None);
+    };
+    let quality_upper_bound = std::cmp::min(parent_score.quality_upper_bound, quality_upper_bound);
+    let steps_lower_bound = if quality_upper_bound >= settings.max_quality() {
+        let hint = parent_score.steps_lower_bound.saturating_sub(current_steps);
+        step_lb_solver
+            .step_lower_bound(*state, hint)?
+            .saturating_add(current_steps)
+    } else if settings.allow_non_max_quality_solutions {
+        current_steps
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(SearchScore {
+        quality_upper_bound,
+        steps_lower_bound,
+        duration_lower_bound: current_duration + 3,
+        current_steps,
+        current_duration,
+    }))
 }
