@@ -102,7 +102,7 @@ fn stuffed_peppers() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 669880,
+                inserted_nodes: 664297,
                 processed_nodes: 43779,
             },
             quality_ub_stats: QualityUbSolverStats {
@@ -206,7 +206,7 @@ fn test_mountain_chromite_ingot_no_manipulation() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 592242,
+                inserted_nodes: 304141,
                 processed_nodes: 40711,
             },
             quality_ub_stats: QualityUbSolverStats {
@@ -254,8 +254,8 @@ fn test_indagator_3858_4057() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 492291,
-                processed_nodes: 29865,
+                inserted_nodes: 35437,
+                processed_nodes: 25239,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2776604,
@@ -306,7 +306,7 @@ fn test_rare_tacos_4628_4410() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 24726683,
+                inserted_nodes: 4335741,
                 processed_nodes: 1385006,
             },
             quality_ub_stats: QualityUbSolverStats {
@@ -357,7 +357,7 @@ fn issue_113() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 34730270,
+                inserted_nodes: 4930846,
                 processed_nodes: 1816909,
             },
             quality_ub_stats: QualityUbSolverStats {
@@ -406,8 +406,8 @@ fn issue_118() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 11083527,
-                processed_nodes: 677891,
+                inserted_nodes: 1206496,
+                processed_nodes: 677221,
             },
             quality_ub_stats: QualityUbSolverStats {
                 states: 2127000,
