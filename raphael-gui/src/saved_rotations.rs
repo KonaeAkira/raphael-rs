@@ -261,8 +261,11 @@ impl SavedRotationsData {
 }
 
 impl Rotation {
-    pub fn duration(&self) -> u8 {
-        self.actions.iter().map(|action| action.time_cost()).sum()
+    pub fn duration(&self) -> u16 {
+        self.actions
+            .iter()
+            .map(|action| u16::from(action.time_cost()))
+            .sum()
     }
 
     pub fn recipe(&self) -> Option<&Recipe> {
