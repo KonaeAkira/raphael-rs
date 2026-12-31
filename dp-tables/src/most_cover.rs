@@ -78,8 +78,8 @@ fn near(moves: &[Move]) -> &[Move] {
 impl Merged {
     /// Merge the rows with the same group. `rows` has the number, the group and the moves of every
     /// row, and begins with the root. The numbers begin at 0, and each occurs once.
-    pub fn new<G: Eq + Hash, M: Iterator<Item = Move>>(
-        rows: impl ExactSizeIterator<Item = (RowId, G, M)> + Clone,
+    pub fn new<'a, G: Eq + Hash>(
+        rows: impl ExactSizeIterator<Item = (RowId, G, &'a [Move])> + Clone,
     ) -> Self {
         let mut index = FxHashMap::default();
         let mut ids = vec![usize::MAX; rows.len()];
@@ -90,7 +90,7 @@ impl Merged {
         let mut merged = vec![Vec::new(); index.len()];
         for (RowId(row), _, moves) in rows {
             let id = ids[row];
-            for m in moves {
+            for &m in moves {
                 let child = ids[m.child.0];
                 // Skip a move that covers nothing and stays in the same row.
                 if m.cover != 0 || child != id {
@@ -363,8 +363,7 @@ mod tests {
 
     fn reach<G: Eq + Hash>(rows: &[Vec<Move>], group: impl Fn(usize) -> G, h: usize) -> Reach {
         let numbered = rows.iter().enumerate();
-        let merged =
-            Merged::new(numbered.map(|(row, m)| (RowId(row), group(row), m.iter().copied())));
+        let merged = Merged::new(numbered.map(|(row, m)| (RowId(row), group(row), m.as_slice())));
         Reach::new(&merged, h, &scratch(usize::MAX, &AtomicFlag::new())).unwrap()
     }
 
@@ -422,7 +421,7 @@ mod tests {
             let separate = Merged::new(
                 rows.iter()
                     .enumerate()
-                    .map(|(i, m)| (RowId(i), i, m.iter().copied())),
+                    .map(|(i, m)| (RowId(i), i, m.as_slice())),
             );
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
@@ -452,7 +451,8 @@ mod tests {
 
     #[test]
     fn the_largest_budget_is_too_large() {
-        let rows = [(RowId(0), (), [a_move(0, 1, 1, 1)].into_iter())];
+        let moves = [a_move(0, 1, 1, 1)];
+        let rows = [(RowId(0), (), moves.as_slice())];
         let merged = Merged::new(rows.into_iter());
         let reaches = |h| merged.reaches(1, h, &scratch(64, &AtomicFlag::new()));
         assert_eq!(reaches(1), Ok(true));

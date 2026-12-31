@@ -384,7 +384,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             let row = row as usize;
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
-            (most_cover::RowId(row), group, moves.iter().copied())
+            (most_cover::RowId(row), group, moves.as_slice())
         }));
         drop(moves);
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
