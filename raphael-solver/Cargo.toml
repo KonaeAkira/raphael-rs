@@ -11,6 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 dp-tables = { workspace = true }
 raphael-sim = { workspace = true }
+tropical-algebra = { workspace = true }
 rustc-hash = "2.1.1"
 bitfield-struct = "0.12.1"
 rayon = { workspace = true }

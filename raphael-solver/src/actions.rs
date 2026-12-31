@@ -114,8 +114,22 @@ impl ActionCombo {
     }
 
     pub fn duration(self) -> u8 {
-        self.actions().iter().map(|action| action.time_cost()).sum()
+        let mut seconds = 0;
+        for action in self.actions() {
+            seconds += action.time_cost();
+        }
+        seconds
     }
+
+    /// The number of steps that take 3 seconds. The others take 2.
+    pub fn slow_steps(self) -> u8 {
+        self.duration() - 2 * self.steps()
+    }
+}
+
+/// The seconds that `steps` steps take if `slow_steps` of them take 3 seconds.
+pub fn duration(steps: u8, slow_steps: u8) -> u16 {
+    2 * u16::from(steps) + u16::from(slow_steps)
 }
 
 pub const FULL_SEARCH_ACTIONS: [ActionCombo; 37] = [

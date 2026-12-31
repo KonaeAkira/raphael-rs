@@ -1,0 +1,290 @@
+//! A table of bounds from one function, which says what the table sees when it looks at a craft.
+//! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal views
+//! and builds the graph.
+pub(super) mod contour;
+mod explore;
+
+use crate::actions::finish_combo;
+pub(super) use contour::{ContourTable, PlannedContour, Selection, select};
+pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule};
+use raphael_sim::{
+    Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
+};
+use tropical_algebra::number::Number;
+
+/// What a table sees when it looks at a craft.
+///
+/// The function can use `if` on the buffs. The other quantities of a craft can only be added with
+/// weights that are the same for all crafts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// Crafts with equal `buffs` share their cells.
+    pub buffs: Effects,
+    /// What the craft can still spend.
+    pub budget: i32,
+    /// What the craft must still reach. At most 0 at the end.
+    pub needs: i32,
+    /// What the craft has. For a `ContourTable`, this must be in points of quality, and at the end at
+    /// least the quality of the craft.
+    pub value: i32,
+}
+
+/// Larger steps make the table smaller and the bounds looser.
+#[derive(Clone, Copy, Debug)]
+pub struct Steps {
+    pub budget: i32,
+    pub needs: i32,
+}
+
+/// The weights of each quantity in the budget, the needs and the value.
+type Weights = Amounts<[i32; 3]>;
+
+fn numbers(view: View) -> [i32; 3] {
+    [view.budget, view.needs, view.value]
+}
+
+/// What the amounts add to the budget, the needs and the value.
+#[inline]
+fn weigh<N: Number>(weights: &Weights, amounts: Amounts<N>) -> [N; 3] {
+    let weights = weights.to_array();
+    let amounts = amounts.to_array();
+    std::array::from_fn(|k| {
+        let weighed = amounts.iter().zip(&weights);
+        weighed.fold(N::splat(0), |sum, (&amount, weight)| {
+            sum + amount * weight[k]
+        })
+    })
+}
+
+fn weights_at(view: &impl Fn(&Craft) -> View, buffs: Effects) -> Weights {
+    let constant = numbers(view(&Craft::empty(buffs)));
+    Amounts::from_array(std::array::from_fn(|i| {
+        let mut amounts = [0; 6];
+        amounts[i] = 1;
+        let one = numbers(view(&Craft::new(buffs, Amounts::from_array(amounts))));
+        std::array::from_fn(|k| one[k] - constant[k])
+    }))
+}
+
+fn round_up(amount: i32, step: i32) -> i32 {
+    (amount.max(0) + step - 1).div_euclid(step)
+}
+
+/// A number for each quantity of a `Craft`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Amounts<T> {
+    cp: T,
+    durability: T,
+    progress_left: T,
+    quality: T,
+    quality_left: T,
+    steps_left: T,
+}
+
+impl<T: Copy> Amounts<T> {
+    fn from_array(
+        [
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        ]: [T; 6],
+    ) -> Self {
+        Self {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        }
+    }
+
+    /// In the order of `from_array`.
+    #[inline]
+    fn to_array(self) -> [T; 6] {
+        let Self {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        } = self;
+        [
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Craft {
+    /// Without Manipulation, which is part of `durability`.
+    pub buffs: Effects,
+    pub cp: i32,
+    /// What the craft can still spend without another repair, in units of 5 points. This counts the
+    /// turns of Manipulation that are left, and what the last action can overdraw.
+    pub durability: i32,
+    pub progress_left: i32,
+    pub quality: i32,
+    /// The part of the full quality that is missing.
+    pub quality_left: i32,
+    pub steps_left: i32,
+}
+
+impl Craft {
+    fn new(buffs: Effects, amounts: Amounts<i32>) -> Self {
+        let Amounts {
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        } = amounts;
+        Self {
+            buffs,
+            cp,
+            durability,
+            progress_left,
+            quality,
+            quality_left,
+            steps_left,
+        }
+    }
+
+    pub fn empty(buffs: Effects) -> Self {
+        Self::new(buffs, Amounts::default())
+    }
+}
+
+/// The buffs, and how much quality the craft lacks if its last touch was Poor. This is an index into
+/// `Setup::losses`. A table takes the worse one of the two losses next to that of a craft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct State {
+    pub buffs: Effects,
+    pub loss: u8,
+}
+
+impl State {
+    /// A move that costs nothing or gives budget back uses up a turn, a
+    /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
+    /// turns that it gives.
+    pub fn turns_left(&self) -> u16 {
+        let buffs = self.buffs;
+        let guard = match buffs.special_quality_state() {
+            SpecialQualityState::AdversarialGuard2 => 2,
+            SpecialQualityState::AdversarialGuard => 1,
+            SpecialQualityState::Normal | SpecialQualityState::Forbidden => 0,
+        };
+        let turns = (buffs.waste_not())
+            .max(buffs.innovation())
+            .max(buffs.veneration())
+            .max(buffs.stellar_steady_hand());
+        u16::from(turns)
+            + u16::from(buffs.combo() != Combo::None)
+            + guard
+            + u16::from(self.loss > 0)
+            + 4 * u16::from(buffs.stellar_steady_hand_charges())
+    }
+}
+
+const CP: i32 = 2000;
+const DURABILITY: i32 = 100;
+
+/// The most losses that a table can tell apart.
+const MOST_LOSSES: usize = 5;
+
+/// The losses that a table tells apart. The first one is 0 and the last one is `u16::MAX`, so every
+/// loss is one of them or between two of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Losses {
+    /// In ascending order. The places from `count` on are `u16::MAX`.
+    values: [u16; MOST_LOSSES],
+    count: usize,
+}
+
+impl Losses {
+    /// No loss and any loss.
+    pub const NONE_AND_ANY: Self = Self {
+        values: [0, u16::MAX, u16::MAX, u16::MAX, u16::MAX],
+        count: 2,
+    };
+
+    /// Tell `loss` apart too.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there are already `MOST_LOSSES` others.
+    #[must_use]
+    pub fn with(mut self, loss: u16) -> Self {
+        let level = self.values().partition_point(|&p| p < loss);
+        if self.values[level] != loss {
+            assert!(self.count < MOST_LOSSES, "too many losses");
+            self.values[level..].rotate_right(1);
+            self.values[level] = loss;
+            self.count += 1;
+        }
+        self
+    }
+
+    pub fn values(&self) -> &[u16] {
+        &self.values[..self.count]
+    }
+
+    /// The first of the losses that is at least `loss`. A search would be hard to predict.
+    #[inline]
+    fn level(&self, loss: i32) -> usize {
+        let lower = self
+            .values
+            .map(|other| usize::from(i32::from(other) < loss));
+        lower.into_iter().sum()
+    }
+
+    /// The one or two losses next to `loss`, and the quality of each case above that of the craft.
+    #[inline]
+    pub fn cases(&self, loss: u16) -> [(u8, i32); 2] {
+        let level = self.level(loss.into());
+        if self.values[level] == loss {
+            return [(level as u8, 0); 2];
+        }
+        let more = i32::from(loss - self.values[level - 1]);
+        [(level as u8 - 1, more), (level as u8, 0)]
+    }
+}
+
+fn play(
+    settings: &Settings,
+    mut state: SimulationState,
+    combo: &[Action],
+) -> Option<SimulationState> {
+    for &action in combo {
+        state = state.use_action(action, Condition::Normal, settings).ok()?;
+    }
+    Some(finish_combo(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn losses_are_sorted_and_keep_both_ends() {
+        let losses = Losses::NONE_AND_ANY;
+        assert_eq!(losses.values(), [0, u16::MAX]);
+        assert_eq!(losses.with(0).with(u16::MAX), losses);
+        let losses = losses.with(20).with(10).with(20).with(30);
+        assert_eq!(losses.values(), [0, 10, 20, 30, u16::MAX]);
+        assert_eq!(losses.with(10), losses);
+        assert_eq!(losses.cases(20), [(2, 0); 2]);
+        assert_eq!(losses.cases(25), [(2, 5), (3, 0)]);
+        assert_eq!(losses.cases(40), [(3, 10), (4, 0)]);
+    }
+}

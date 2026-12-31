@@ -259,14 +259,30 @@ fn SolverDialogs() -> Element {
                 SolverException::SearchQueueCapacityExceeded => (
                     t!(locale, "Search Queue Capacity Exceeded"),
                     rsx! {
-                        p { {t!(locale, "The number of nodes in the search queue exceeded the limit of the 32-bit web version.")} }
-                        p { {t!(locale, "Solving this configuration requires a 64-bit version of Raphael.")} }
-                        a {
-                            href: "https://github.com/KonaeAkira/raphael-rs/releases/latest",
-                            target: "_blank",
-                            rel: "noopener",
-                            {t!(locale, "Download latest release from GitHub")}
+                        if cfg!(target_pointer_width = "32") {
+                            p { {t!(locale, "The number of nodes in the search queue exceeded the limit of the 32-bit web version.")} }
+                            p { {t!(locale, "Solving this configuration requires a 64-bit version of Raphael.")} }
+                            a {
+                                href: "https://github.com/KonaeAkira/raphael-rs/releases/latest",
+                                target: "_blank",
+                                rel: "noopener",
+                                {t!(locale, "Download latest release from GitHub")}
+                            }
+                        } else {
+                            p { {t!(locale, "The search needs more nodes than the solver can store.")} }
                         }
+                    },
+                ),
+                SolverException::OutOfMemory => (
+                    t!(locale, "Out of Memory"),
+                    rsx! {
+                        p { {t!(locale, "The search needs more memory than is available.")} }
+                    },
+                ),
+                SolverException::UnsupportedSettings(message) => (
+                    t!(locale, "Unsupported Settings"),
+                    rsx! {
+                        p { "{message}" }
                     },
                 ),
                 SolverException::InternalError(message) => (

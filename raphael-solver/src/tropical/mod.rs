@@ -1,0 +1,115 @@
+//! Search macros of all lengths at once with Contour.
+mod bound_table;
+mod contour;
+mod layer;
+mod query;
+mod repair;
+mod shared_action;
+mod state_block;
+mod trace;
+mod view;
+
+use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
+use dp_tables::memory::MemoryBudget;
+use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
+use raphael_sim::Action;
+
+/// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
+/// the search does not count, such as temporary copies. The budget is the same on all platforms, so
+/// that a craft has the same tables everywhere.
+const MEMORY: MemoryBudget = MemoryBudget(((1u64 << 32) / 10 * 9) as usize);
+const _: () = assert!(MEMORY.0 as u64 == (1 << 32) / 10 * 9);
+/// The most memory for the tables of one search. The rest of the budget is for the states that the
+/// search keeps, because their number is not known in advance.
+const TABLE_BYTES: MemoryBudget = MemoryBudget(MEMORY.0 / 3);
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Statistics {
+    pub generated_labels: usize,
+    pub expanded_labels: usize,
+    pub bound_values: usize,
+}
+
+// Quality if the last touch that Poor could hit was Normal. In adversarial mode
+// `state.quality` assumes the worst case. In normal mode both are equal.
+#[cfg(test)]
+fn best_quality(state: raphael_sim::SimulationState) -> u32 {
+    u32::from(state.quality) + u32::from(state.unreliable_quality)
+}
+
+fn sort_key(fields: [u16; 4]) -> u64 {
+    fields.iter().fold(0, |key, &x| key << 16 | u64::from(x))
+}
+
+fn reversed(field: u16) -> u16 {
+    !field
+}
+
+type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
+type ProgressCallback<'a> = dyn Fn(usize) + 'a;
+
+pub struct TropicalSolver<'a> {
+    settings: SolverSettings,
+    solution_callback: Box<SolutionCallback<'a>>,
+    progress_callback: Box<ProgressCallback<'a>>,
+    interrupt_signal: AtomicFlag,
+    last_solve_runtime_stats: Statistics,
+}
+
+impl<'a> TropicalSolver<'a> {
+    pub fn new(
+        settings: SolverSettings,
+        solution_callback: Box<SolutionCallback<'a>>,
+        progress_callback: Box<ProgressCallback<'a>>,
+        interrupt_signal: AtomicFlag,
+    ) -> Self {
+        Self {
+            settings,
+            solution_callback,
+            progress_callback,
+            interrupt_signal,
+            last_solve_runtime_stats: Statistics::default(),
+        }
+    }
+
+    /// Find the macro with the best capped quality, then the fewest steps, then the shortest
+    /// duration.
+    ///
+    /// Requires job level 1..=100, positive base progress, base quality 1..=14316,
+    /// positive progress and positive durability.
+    ///
+    /// The solution callback receives only the final macro after replay.
+    ///
+    /// # Errors
+    ///
+    /// - [SolverException::UnsupportedSettings] for unsupported settings.
+    /// - [SolverException::NoSolution] if no macro meets the settings.
+    /// - [SolverException::Interrupted] for cancellation.
+    /// - [SolverException::SearchQueueCapacityExceeded] if the search expands more labels
+    ///   than a `u32` can index, or goes past 21,842 steps.
+    /// - [SolverException::OutOfMemory] if there is no memory left for the search, or if it needs
+    ///   more than its budget, which is the same on all platforms.
+    /// - [SolverException::InternalError] if the simulator rejects the macro that was found.
+    pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
+        self.last_solve_runtime_stats = Statistics::default();
+        let _total_time = ScopedTimer::new("Tropical / Total Time");
+        let query = Query::with_bounds(
+            self.settings,
+            &self.interrupt_signal,
+            ProgressReporter::new(&*self.progress_callback),
+            contour::quality_with_cp_and_durability,
+        )?;
+        let stats = &mut self.last_solve_runtime_stats;
+        let winner = contour::best_at_any_length(&query, stats)?;
+        let actions = query.replay(winner)?;
+        (self.solution_callback)(&actions);
+        Ok(actions)
+    }
+
+    pub fn runtime_stats(&self) -> Statistics {
+        self.last_solve_runtime_stats
+    }
+}
+
+#[cfg(test)]
+mod tests;
