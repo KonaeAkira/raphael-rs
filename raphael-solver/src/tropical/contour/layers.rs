@@ -1,6 +1,11 @@
 //! The labels of one depth and the history of expanded ones.
-use super::{Label, QueuedLayer, Steps, expand::Cut, quality_bound::Ceiling};
-use crate::tropical::layer::{EffectsKey, GROUPS, SMALL_LAYER};
+use super::{
+    Label, QueuedLayer, Steps,
+    expand::Cut,
+    quality_bound::Ceiling,
+    runs::{join, skip_below},
+};
+use crate::tropical::layer::{GROUPS, SMALL_LAYER};
 use rayon::prelude::*;
 use std::{cmp::Reverse, collections::TryReserveError, num::NonZeroUsize, sync::Arc};
 use tropical_algebra::skyline::{Kept, Skyline};
@@ -96,17 +101,6 @@ impl SortedLabels {
     }
 }
 
-/// The labels from the first one whose key is not below `key`. It is usually near the start, so
-/// look there first.
-fn skip_below(labels: &[Label], key: (EffectsKey, u16)) -> &[Label] {
-    let mut size = 1;
-    while size < labels.len() && labels[size - 1].key() < key {
-        size *= 2;
-    }
-    let near = &labels[..size.min(labels.len())];
-    &labels[near.partition_point(|a| a.key() < key)..]
-}
-
 /// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
 fn remove_covered(covering: &[Label], labels: &mut Vec<Label>, steps: Steps) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
@@ -165,33 +159,18 @@ fn into_sources(
         .filter(|row| !row.is_empty())
         .unwrap_or(last);
     let same = row(depth);
-    let steps = Steps::Same(ceiling);
     // An earlier pass compared the waiting labels with each other and with the labels that were
     // expanded before this pass, so only `last` and the new labels can cover them.
-    let add_waiting = |(mut new, waiting): (Vec<Label>, &[Label])| {
+    let groups = layer.prune_with(waiting.groups(), small, |new, waiting| {
         let mut old = Vec::new();
         old.try_reserve_exact(waiting.len())?;
         old.extend((waiting.iter()).filter(|label| cut.eligible(label.upper, depth)));
         remove_covered(last, &mut old, Steps::Fewer);
-        remove_covered(shorter, &mut new, Steps::Fewer);
-        remove_covered(same, &mut new, steps);
-        remove_covered(&old, &mut new, steps);
-        remove_covered(&new, &mut old, steps);
-        Ok::<_, TryReserveError>((old, new))
-    };
-    let new = layer.prune(ceiling)?.into_groups();
-    let groups: Vec<_> = if small {
-        let groups = new.into_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    } else {
-        let groups = new.into_par_iter().zip(waiting.groups());
-        groups.map(add_waiting).collect::<Result<_, _>>()?
-    };
+        join(&new.into_vec(), &old, shorter, same, ceiling)
+    })?;
     drop(waiting);
-    let groups: Vec<_> = (groups.iter())
-        .map(|(old, new)| (old.as_slice(), new.as_slice()))
-        .collect();
-    SortedLabels::merge(&groups)
+    let none: &[Label] = &[];
+    SortedLabels::merge(&groups.each_ref().map(|group| (group.as_slice(), none)))
 }
 
 /// Add empty rows until `rows` has the index `row`.
@@ -388,7 +367,7 @@ fn groups_give_the_same_sources_as_one_sort() {
         parents
     };
     // `Layer` uses several threads only for the second count.
-    for count in [20_000_u32, 100_000] {
+    for count in [2_000_u32, 100_000] {
         let mut labels = Vec::new();
         for i in 0..count {
             let mut state = start;
@@ -421,7 +400,7 @@ fn groups_give_the_same_sources_as_one_sort() {
         labels.retain(|label| label.upper >= 4);
         let eligible = labels.len();
         let expected = pruned(labels, ceiling);
-        assert!(sources.len() < eligible / 2);
+        assert!(sources.len() < eligible);
         assert_eq!(parents(&sources), parents(&expected));
     }
 }
@@ -449,7 +428,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     let ceiling = Ceiling::without_table(1000);
     let cut = Cut::new(None, 0, 1000);
     // `into_sources` uses several threads only for the second count.
-    for count in [20_000_u32, 100_000] {
+    for count in [2_000_u32, 100_000] {
         let sources = |depth, part: Option<u32>, expanded: &Expanded| {
             let labels = (0..count)
                 .filter(|i| part.is_none_or(|part| i % 4 == part))

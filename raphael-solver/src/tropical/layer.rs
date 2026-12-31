@@ -1,9 +1,10 @@
 //! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
-use std::collections::TryReserveError;
+use std::{collections::TryReserveError, hash::Hash, ops::Range};
 
 use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 use crate::actions::ActionCombo;
 use dp_tables::label_list::{LabelList, append};
@@ -15,8 +16,9 @@ const _: () = assert!(GROUPS.is_power_of_two());
 /// quarter of a layer.
 const GROUPS_AT_ONCE: usize = 4;
 
-/// Most layers are small. Giving their groups to other threads would take longer than the work.
-pub(super) const SMALL_LAYER: usize = 1 << 15;
+/// Giving the groups of a small layer to other threads would take longer than the work. The groups
+/// of a larger layer have on average at least 128 labels, as many as a task of `Expansion` has.
+pub(super) const SMALL_LAYER: usize = GROUPS * 128;
 
 /// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
@@ -59,7 +61,7 @@ const _: () = assert!(KEY_FACTOR % 2 == 1);
 
 /// Different effects have different keys, because the factor is odd. The high bits depend on
 /// all effects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct EffectsKey(u64);
 
 impl EffectsKey {
@@ -71,6 +73,55 @@ impl EffectsKey {
     pub fn group(self) -> usize {
         (self.0 >> (u64::BITS - GROUPS.ilog2())) as usize
     }
+}
+
+/// The entries of labels, and the part of them for each of the effects.
+pub(super) type ByEffects<E, K> = (Vec<E>, Vec<(K, Range<usize>)>);
+
+/// Create an entry from each label and its index. Group the entries by the effects of the labels,
+/// in the order of `key`, which must differ for different effects.
+///
+/// The number of different effects is much lower than the number of labels, so a hash table groups
+/// the labels faster than a sort does.
+pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
+    labels: &[L],
+    key: impl Fn(Effects) -> K,
+    entry: impl Fn(&L, u32) -> E,
+) -> Result<ByEffects<E, K>, TryReserveError> {
+    let mut found: FxHashMap<K, u32> = FxHashMap::default();
+    let mut counts: Vec<(K, usize)> = Vec::new();
+    let mut class_of: Vec<u32> = Vec::new();
+    class_of.try_reserve_exact(labels.len())?;
+    for label in labels {
+        let key = key(label.effects());
+        let class = *found.entry(key).or_insert_with(|| {
+            counts.push((key, 0));
+            counts.len() as u32 - 1
+        });
+        counts[class as usize].1 += 1;
+        class_of.push(class);
+    }
+    let mut classes: Vec<usize> = (0..counts.len()).collect();
+    classes.sort_unstable_by_key(|&class| counts[class].0);
+    let mut next = vec![0; counts.len()];
+    let mut effects = Vec::with_capacity(counts.len());
+    let mut start = 0;
+    for class in classes {
+        let (key, count) = counts[class];
+        let end = start + count;
+        next[class] = start;
+        effects.push((key, start..end));
+        start = end;
+    }
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(labels.len())?;
+    entries.resize(labels.len(), E::default());
+    for ((i, label), class) in (0..).zip(labels).zip(class_of) {
+        let next = &mut next[class as usize];
+        entries[*next] = entry(label, i);
+        *next += 1;
+    }
+    Ok((entries, effects))
 }
 
 /// The labels of one depth. Other modules add labels only through `Pending::push`, so that a layer
@@ -138,11 +189,23 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    pub fn prune(mut self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
+    pub fn prune(self, rule: L::Rule) -> Result<PrunedLayer<L>, TryReserveError> {
         let small = self.count() <= SMALL_LAYER;
+        let groups = self.prune_with([(); GROUPS], small, |labels, ()| L::prune(labels, rule))?;
+        Ok(PrunedLayer { groups })
+    }
+
+    /// Call `prune` with the labels and the item of `with` for each group.
+    pub fn prune_with<T: Copy + Send>(
+        mut self,
+        mut with: [T; GROUPS],
+        small: bool,
+        prune: impl Fn(SameDepth<L>, T) -> Result<Vec<L>, TryReserveError> + Sync,
+    ) -> Result<[Vec<L>; GROUPS], TryReserveError> {
         let prune =
-            |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
-                *pruned = L::prune(SameDepth(std::mem::take(group).into_vec()?), rule)?;
+            |((group, &mut with), pruned): ((&mut LabelList<L>, &mut T), &mut Vec<L>)|
+             -> Result<(), TryReserveError> {
+                *pruned = prune(SameDepth(std::mem::take(group).into_vec()?), with)?;
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
@@ -152,18 +215,17 @@ impl<L: PendingLabel + Send> Layer<L> {
                 Ok(())
             };
         let mut groups: [Vec<L>; GROUPS] = Default::default();
-        for (from, to) in self
-            .groups
-            .chunks_mut(GROUPS_AT_ONCE)
+        for ((from, with), to) in (self.groups.chunks_mut(GROUPS_AT_ONCE))
+            .zip(with.chunks_mut(GROUPS_AT_ONCE))
             .zip(groups.chunks_mut(GROUPS_AT_ONCE))
         {
             if small {
-                from.iter_mut().zip(to).try_for_each(prune)?;
+                (from.iter_mut().zip(with).zip(to)).try_for_each(prune)?;
             } else {
-                from.par_iter_mut().zip(to).try_for_each(prune)?;
+                (from.par_iter_mut().zip(with).zip(to)).try_for_each(prune)?;
             }
         }
-        Ok(PrunedLayer { groups })
+        Ok(groups)
     }
 }
 

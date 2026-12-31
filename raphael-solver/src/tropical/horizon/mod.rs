@@ -12,7 +12,7 @@ use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, SameDepth},
+    layer::{EffectsKey, Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
     sort_key,
@@ -37,7 +37,7 @@ use std::cmp::Reverse;
 use std::collections::TryReserveError;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
-use std::ops::{AddAssign, Range};
+use std::ops::AddAssign;
 use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
@@ -286,14 +286,15 @@ impl Label {
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
 fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
-    let Sorted { mut order, effects } = Sorted::new(labels)?;
+    let (mut order, effects) = group_by_effects(labels, |effects| effects, Packed::new)?;
     let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
     let slowest = slowest.unwrap_or(0);
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
     let mut used = 0;
-    for range in effects {
+    for (_, range) in effects {
+        order[range.clone()].sort_unstable();
         let mut group = used;
         for i in range {
             let x = order[i];
@@ -332,7 +333,7 @@ fn prune(labels: &[Label]) -> Result<Vec<Label>, TryReserveError> {
 
 /// The fields of a label that `prune` compares, in the order of the sort, and the index of the
 /// label. `prune` reads these numbers instead of the labels, which are twice as large.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Packed(u128);
 
 impl Packed {
@@ -367,55 +368,6 @@ impl Packed {
 
     fn index(self) -> usize {
         self.0 as u32 as usize
-    }
-}
-
-struct Sorted {
-    order: Vec<Packed>,
-    /// The part of `order` for each `Effects`.
-    effects: Vec<Range<usize>>,
-}
-
-impl Sorted {
-    /// The number of different effects is much lower than the number of labels, so a hash table
-    /// groups the labels by effects faster than a sort does.
-    fn new(labels: &[Label]) -> Result<Self, TryReserveError> {
-        let mut found: FxHashMap<Effects, u32> = FxHashMap::default();
-        let mut counts: Vec<(Effects, usize)> = Vec::new();
-        let mut class_of: Vec<u32> = Vec::new();
-        class_of.try_reserve_exact(labels.len())?;
-        for label in labels {
-            let effects = label.state.effects;
-            let class = *found.entry(effects).or_insert_with(|| {
-                counts.push((effects, 0));
-                counts.len() as u32 - 1
-            });
-            counts[class as usize].1 += 1;
-            class_of.push(class);
-        }
-        let mut classes: Vec<usize> = (0..counts.len()).collect();
-        classes.sort_unstable_by_key(|&class| counts[class].0);
-        let mut next = vec![0; counts.len()];
-        let mut effects = Vec::with_capacity(counts.len());
-        let mut start = 0;
-        for class in classes {
-            let end = start + counts[class].1;
-            next[class] = start;
-            effects.push(start..end);
-            start = end;
-        }
-        let mut order = Vec::new();
-        order.try_reserve_exact(labels.len())?;
-        order.resize(labels.len(), Packed(0));
-        for ((i, label), class) in (0..).zip(labels).zip(class_of) {
-            let next = &mut next[class as usize];
-            order[*next] = Packed::new(label, i);
-            *next += 1;
-        }
-        for range in &effects {
-            order[range.clone()].sort_unstable();
-        }
-        Ok(Self { order, effects })
     }
 }
 
