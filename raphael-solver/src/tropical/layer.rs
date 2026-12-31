@@ -28,6 +28,11 @@ pub(super) trait PendingLabel: Copy {
         self.state().effects
     }
 
+    /// The group of the label in its `Layer`. Labels that `prune` compares must be in the same group.
+    fn group(&self) -> usize {
+        EffectsKey::new(self.effects()).group()
+    }
+
     /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
@@ -35,8 +40,8 @@ pub(super) trait PendingLabel: Copy {
     type Rule: Copy + Sync;
 
     /// Sort the labels and remove the dominated ones. A label may be compared only with labels
-    /// that have the same effects.
-    fn prune(labels: &mut SameDepth<Self>, rule: Self::Rule);
+    /// that have the same `group`.
+    fn prune(labels: SameDepth<Self>, rule: Self::Rule) -> Result<Vec<Self>, TryReserveError>;
 }
 
 /// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
@@ -44,12 +49,8 @@ pub(super) trait PendingLabel: Copy {
 pub(super) struct SameDepth<L>(Vec<L>);
 
 impl<L> SameDepth<L> {
-    pub fn as_mut_slice(&mut self) -> &mut [L] {
-        &mut self.0
-    }
-
-    pub fn truncate(&mut self, len: usize) {
-        self.0.truncate(len);
+    pub fn into_vec(self) -> Vec<L> {
+        self.0
     }
 }
 
@@ -114,7 +115,7 @@ pub(super) struct PrunedLayer<L> {
 
 impl<L: PendingLabel + Send> Layer<L> {
     fn push(&mut self, label: L) -> Result<(), TryReserveError> {
-        self.groups[EffectsKey::new(label.effects()).group()].push(label)
+        self.groups[label.group()].push(label)
     }
 
     // The closure makes formal verification easier than a method path does.
@@ -141,9 +142,7 @@ impl<L: PendingLabel + Send> Layer<L> {
         let small = self.count() <= SMALL_LAYER;
         let prune =
             |(group, pruned): (&mut LabelList<L>, &mut Vec<L>)| -> Result<(), TryReserveError> {
-                let mut labels = SameDepth(std::mem::take(group).into_vec()?);
-                L::prune(&mut labels, rule);
-                *pruned = labels.0;
+                *pruned = L::prune(SameDepth(std::mem::take(group).into_vec()?), rule)?;
                 // `prune` often removes more than half of the labels. Free that memory before the
                 // same thread copies the next group, unless there is no memory for the copy.
                 let mut kept = Vec::new();
@@ -276,7 +275,5 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
 /// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth.
 #[cfg(test)]
 pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
-    let mut labels = SameDepth(labels);
-    L::prune(&mut labels, rule);
-    labels.0
+    L::prune(SameDepth(labels), rule).unwrap()
 }

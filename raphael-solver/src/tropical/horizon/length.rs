@@ -3,6 +3,7 @@ use super::{
     AtLength, BoundTiming, CHUNK, Candidate, Checks, DurabilityGraph, HorizonSettings,
     HorizonSolver, Label, LabelCounts, OnceCell, Pending, ProgressInSteps, PrunedLayer, Query,
     Score, SimulationState, SolverException, Statistics, Trace, TryReserveError, Verdict,
+    WasteNotRule,
     bound::{self, RemainingLayers},
     duration, into_parts, quality_bound_is_due,
 };
@@ -64,7 +65,11 @@ impl<'a> FixedLength<'a> {
             return Err(SolverException::Interrupted);
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        Ok(Some(layer.prune(())?))
+        Ok(Some(layer.prune(self.waste_not_rule())?))
+    }
+
+    fn waste_not_rule(&self) -> WasteNotRule {
+        WasteNotRule::new(&self.settings.simulator_settings)
     }
 
     pub(super) fn expand(
@@ -116,7 +121,7 @@ impl<'a> FixedLength<'a> {
                     .pending
                     .retain(|v| quality.may_reach_cap(v.state));
             }
-            self.frontier.prune_if_full()?;
+            self.frontier.prune_if_full(self.waste_not_rule())?;
             left -= part.len();
         }
         self.query.report(stats.expanded_labels);
@@ -183,12 +188,12 @@ impl Frontier {
             .saturating_add(count.saturating_mul(size_of::<Label>()));
     }
 
-    fn prune_if_full(&mut self) -> Result<(), TryReserveError> {
+    fn prune_if_full(&mut self, rule: WasteNotRule) -> Result<(), TryReserveError> {
         if self.pending.exceeds_limit() {
             if let Some(best) = self.fastest {
                 self.pending.retain(|v| v.may_improve(&best));
             }
-            self.pending.prune(())?;
+            self.pending.prune(rule)?;
         }
         Ok(())
     }

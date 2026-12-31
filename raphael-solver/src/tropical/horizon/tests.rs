@@ -71,16 +71,21 @@ fn early_pruning_preserves_each_pending_frontier() {
         *late = vec![make(9, 4, 0), make(10, 4, 0), make(8, 7, d), make(10, 4, 0)];
         late.iter().for_each(|label| pending.push(*label).unwrap());
     }
-    pending.prune(()).unwrap();
+    pending.prune(WasteNotRule::MoreIsBetter).unwrap();
     for (d, late) in (4u16..).zip(late) {
         let (depth, layer) = pending.advance().into_depth_and_layer();
         assert_eq!((depth, layer.count()), (d, 2));
-        let early = layer.prune(()).unwrap().into_groups().concat();
+        let early = layer
+            .prune(WasteNotRule::MoreIsBetter)
+            .unwrap()
+            .into_groups()
+            .concat();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
         x.state.quality = 5;
-        let [early, late] = [early, late].map(|labels| pruned([labels, vec![x]].concat(), ()));
+        let [early, late] = [early, late]
+            .map(|labels| pruned([labels, vec![x]].concat(), WasteNotRule::MoreIsBetter));
         let keys = |a: &[Label]| {
             a.iter()
                 .map(|v| (v.key(), v.state.cp, v.state.quality, v.slow_steps))
@@ -231,7 +236,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             label.state.unreliable_quality += 1;
         }
         let all = labels.clone();
-        let labels = pruned(labels, ());
+        let labels = pruned(labels, WasteNotRule::MoreIsBetter);
         assert!(labels.is_sorted_by_key(|x| (
             x.key(),
             Reverse(x.state.cp),
@@ -243,7 +248,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             assert!(
                 labels
                     .iter()
-                    .any(|y| x.key() == y.key() && y.term().covers(x.term()))
+                    .any(|y| y.covers(&x, WasteNotRule::MoreIsBetter))
             );
         }
         for (i, x) in labels.iter().enumerate() {
@@ -255,6 +260,116 @@ fn cp_sweep_matches_pairwise_dominance() {
             );
         }
     }
+}
+
+/// `Label::covers` is correct if it still holds after any action, or after an action that replaces a
+/// prudent one.
+#[test]
+fn a_label_still_covers_after_each_action() {
+    let mut rng = StdRng::seed_from_u64(0);
+    let (mut checked, mut replaced, mut finished) = (0, 0, 0);
+    for _ in 0..200_000 {
+        let sim = Settings {
+            max_cp: 500,
+            max_durability: 40,
+            max_progress: 2000,
+            max_quality: 5000,
+            base_progress: 200,
+            base_quality: 200,
+            job_level: 100,
+            allowed_actions: ActionMask::all(),
+            adversarial: rng.random(),
+            backload_progress: rng.random(),
+            stellar_steady_hand_charges: 2,
+        };
+        let settings = SolverSettings {
+            simulator_settings: sim,
+            allow_non_max_quality_solutions: false,
+        };
+        let mut better = SimulationState::new(&sim);
+        for _ in 0..rng.random_range(0..10) {
+            let &action = FULL_SEARCH_ACTIONS.choose(&mut rng).unwrap();
+            if let Ok(child) = use_action_combo(&settings, better, action)
+                && !child.is_final(&sim)
+            {
+                better = child;
+            }
+        }
+        better.cp = rng.random_range(0..=sim.max_cp);
+        better.durability = rng.random_range(1..=sim.max_durability);
+        let mut worse = better;
+        worse.durability = rng.random_range(1..=better.durability);
+        let e = better.effects;
+        worse.effects = e
+            .with_manipulation(rng.random_range(0..=e.manipulation()))
+            .with_waste_not(rng.random_range(0..=e.waste_not()))
+            .with_great_strides(rng.random_range(0..=e.great_strides()))
+            .with_innovation(rng.random_range(0..=e.innovation()))
+            .with_stellar_steady_hand(rng.random_range(0..=e.stellar_steady_hand()));
+        let label = |state, slow_steps| Label {
+            state,
+            slow_steps,
+            parent: 0,
+            action: None,
+        };
+        let rule = WasteNotRule::MoreIsBetter;
+        if !label(better, 0).covers(&label(worse, 0), rule) {
+            continue;
+        }
+        for action in FULL_SEARCH_ACTIONS {
+            let Ok(worse) = use_action_combo(&settings, worse, action) else {
+                continue;
+            };
+            let same = use_action_combo(&settings, better, action).map(|state| (state, action));
+            let (mut better, used) = same.unwrap_or_else(|_| {
+                replaced += 1;
+                let other = ActionCombo::Single(match action {
+                    ActionCombo::Single(Action::PrudentTouch) => Action::BasicTouch,
+                    ActionCombo::Single(Action::PrudentSynthesis) => Action::CarefulSynthesis,
+                    _ => panic!("{action:?} {better:?} {worse:?}"),
+                });
+                (use_action_combo(&settings, better, other).unwrap(), other)
+            });
+            assert!(used.slow_steps() <= action.slow_steps());
+            checked += 1;
+            if worse.progress >= sim.max_progress {
+                finished += 1;
+                assert!(better.progress >= sim.max_progress && better.quality >= worse.quality);
+            } else if !worse.is_final(&sim) {
+                // Expedience only matters during Steady Hand, and it ends before the next one.
+                if worse.effects.stellar_steady_hand() == 0 {
+                    better.effects.set_expedience(worse.effects.expedience());
+                }
+                assert!(!better.is_final(&sim));
+                let covers = label(better, 0).covers(&label(worse, 0), rule);
+                assert!(covers, "{action:?} {better:?} {worse:?}");
+            }
+        }
+    }
+    assert!(checked > 0 && replaced > 0 && finished > 0);
+}
+
+/// Another order of the same actions can leave more turns.
+#[test]
+fn prune_removes_a_label_with_shorter_timers() {
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let label = |cp, great_strides, veneration| {
+        let mut state = SimulationState::new(&sim);
+        state.cp = cp;
+        state.effects = (state.effects)
+            .with_great_strides(great_strides)
+            .with_veneration(veneration);
+        Label {
+            state,
+            slow_steps: 0,
+            action: None,
+            parent: 0,
+        }
+    };
+    let kept = |labels: [Label; 2]| pruned(labels.to_vec(), WasteNotRule::MoreIsBetter).len();
+    assert_eq!(kept([label(10, 3, 1), label(10, 2, 1)]), 1);
+    assert_eq!(kept([label(10, 3, 1), label(10, 3, 2)]), 2);
+    assert_eq!(kept([label(10, 3, 1), label(11, 2, 1)]), 2);
 }
 
 #[test]
@@ -272,7 +387,7 @@ fn prune_keeps_a_label_with_more_unreliable_quality() {
             parent: 0,
         }
     });
-    assert_eq!(pruned(labels.to_vec(), ()).len(), 2);
+    assert_eq!(pruned(labels.to_vec(), WasteNotRule::MoreIsBetter).len(), 2);
 }
 
 #[test]
@@ -297,8 +412,8 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         }
         let (_, layer) = QueuedLayer::new(10, labels.iter().copied()).into_depth_and_layer();
         assert_eq!(layer.count(), labels.len());
-        let whole = pruned(labels, ());
-        let parts = into_parts(layer.prune(()).unwrap()).unwrap();
+        let whole = pruned(labels, WasteNotRule::MoreIsBetter);
+        let parts = into_parts(layer.prune(WasteNotRule::MoreIsBetter).unwrap()).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {

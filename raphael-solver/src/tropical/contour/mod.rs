@@ -10,7 +10,7 @@ mod quality_bound;
 #[cfg(test)]
 use std::cmp::Reverse;
 
-use std::num::NonZeroUsize;
+use std::{collections::TryReserveError, num::NonZeroUsize};
 
 use raphael_sim::*;
 use rayon::prelude::*;
@@ -137,11 +137,12 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: &mut SameDepth<Self>, ceiling: Ceiling) {
-        let sorted = labels.as_mut_slice();
-        order_labels(sorted);
-        let used = skyline::remove_covered(sorted, Steps::Same(ceiling));
-        labels.truncate(used);
+    fn prune(labels: SameDepth<Self>, ceiling: Ceiling) -> Result<Vec<Self>, TryReserveError> {
+        let mut sorted = labels.into_vec();
+        order_labels(&mut sorted);
+        let used = skyline::remove_covered(&mut sorted, Steps::Same(ceiling));
+        sorted.truncate(used);
+        Ok(sorted)
     }
 }
 
