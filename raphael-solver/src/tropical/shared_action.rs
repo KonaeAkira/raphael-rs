@@ -114,6 +114,10 @@ impl<P> SharedAction<P> {
         duration(self.steps.get(), self.slow_steps)
     }
 
+    pub fn slow_steps(&self) -> u8 {
+        self.slow_steps
+    }
+
     pub fn change(&self) -> Option<&StateChange<P>> {
         self.change.as_ref()
     }
@@ -261,7 +265,10 @@ impl<P> StateChange<P> {
 mod tests {
     use super::*;
     use crate::SolverSettings;
-    use crate::tropical::{bound_table::FrozenBound, state_block::States};
+    use crate::tropical::{
+        bound_table::{Finished, FrozenBound},
+        state_block::States,
+    };
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
     use raphael_sim::{ActionMask, Settings, StellarSteadyHand};
     use std::convert::Infallible;
@@ -279,6 +286,8 @@ mod tests {
     }
 
     impl FrozenBound for Infallible {
+        const FINISHED: Finished = Finished::Keep;
+
         fn upper(&self, _: States) -> i32x8 {
             match *self {}
         }

@@ -30,7 +30,7 @@ fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for target in [1, 100, 1] {
-        let query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
             query
                 .quality_with_cp_and_durability(&mut stats)
@@ -41,7 +41,7 @@ fn consecutive_targets_have_independent_tables() {
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = best_at_any_length(&query, &mut stats).unwrap().actions;
+        let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -55,12 +55,13 @@ fn progress_and_quality_use_different_targets() {
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
+    assert!(quality_bound.may_reach_cap(root));
     assert_eq!(
-        best_at_any_length(&query, &mut stats)
+        best_at_any_length(&mut query, &mut stats)
             .unwrap()
             .actions
             .len(),
@@ -91,8 +92,8 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         for mut settings in [short, second] {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
-            let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = best_at_any_length(&query, &mut stats);
+            let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+            let result = best_at_any_length(&mut query, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
         }
@@ -152,9 +153,9 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
-    let query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
+    let mut query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        best_at_any_length(&query, &mut stats),
+        best_at_any_length(&mut query, &mut stats),
         Err(SolverException::Interrupted)
     ));
 }

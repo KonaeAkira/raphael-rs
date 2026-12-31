@@ -1,6 +1,7 @@
 //! The oracle has no search combos, bounds, passes or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
+use crate::tropical::horizon::{self, HorizonResult};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -69,6 +70,21 @@ fn compare(sim: Settings) {
     for allow in [false, true] {
         settings.allow_non_max_quality_solutions = allow;
         let expected = if allow { optimum } else { full };
+        let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let fixed = match horizon::shortest_at_full_quality(&query, &mut stats) {
+            Ok(HorizonResult::Solved(winner)) => {
+                let replayed = score(&sim, &winner.actions);
+                assert_eq!(replayed, winner.score.rank(sim.max_quality));
+                Some(replayed)
+            }
+            Ok(HorizonResult::Handoff) => None,
+            Err(SolverException::NoSolution) => {
+                assert_eq!(expected, None, "incorrect exclusion for {settings:?}");
+                None
+            }
+            Err(e) => panic!("{e:?}"),
+        };
+        assert_eq!(fixed, full, "fixed length {settings:?}");
         for use_table in [false, true] {
             let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
             let query = if use_table {
@@ -102,7 +118,7 @@ fn compare(sim: Settings) {
 }
 
 #[test]
-fn search_matches_the_simulator() {
+fn both_solvers_match_the_simulator() {
     // At level 13 the only repair is Master's Mend. Even unrestricted
     // enumeration of all legal actions is small at these CP budgets.
     for (cp, d) in [(0, 5), (18, 20), (43, 20), (95, 10)] {
@@ -412,8 +428,8 @@ fn no_table_still_decides_the_threshold_and_allows_interruption() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let run = |s, st: &mut Statistics| {
-        let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
-        let winner = best_at_any_length(&query, st)?;
+        let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?.without_table();
+        let winner = best_at_any_length(&mut query, st)?;
         query.replay(winner)
     };
     assert_eq!(run(s, &mut stats), Ok(vec![Action::BasicSynthesis]));

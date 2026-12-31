@@ -1,5 +1,5 @@
 use raphael_sim::*;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings, TropicalSolver};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -47,7 +47,11 @@ fn solution_score(
     })
 }
 
-/// Checks the solver against the snapshots. Returns its macro.
+/// Checks the stock solver against the snapshots, and Tropical against the
+/// stock solver's capped quality, steps and duration. Equal scores can come
+/// from different macros. The overflow quality is not compared, because the
+/// stock solver does not always return the macro with the most of it.
+/// Returns the stock solver's macro.
 pub fn test_with_settings(
     settings: SolverSettings,
     expected_score: expect_test::Expect,
@@ -63,5 +67,20 @@ pub fn test_with_settings(
     let score = solution_score(settings, &result);
     expected_score.assert_debug_eq(&score);
     expected_runtime_stats.assert_debug_eq(&solver.runtime_stats());
+
+    let mut tropical = TropicalSolver::new(
+        settings,
+        Box::new(|_| {}),
+        Box::new(|_| {}),
+        AtomicFlag::new(),
+    );
+    let tropical_result = tropical.solve();
+    let without_overflow = |score: Result<SolutionScore, SolverException>| {
+        score.map(|score| (score.capped_quality, score.steps, score.duration))
+    };
+    assert_eq!(
+        without_overflow(solution_score(settings, &tropical_result)),
+        without_overflow(score)
+    );
     result.unwrap_or_default()
 }

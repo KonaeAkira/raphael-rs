@@ -37,7 +37,7 @@ use crate::{
     utils::ScopedTimer,
 };
 use beam::Beam;
-pub(super) use bound::PlannedBound;
+pub(super) use bound::{ColumnWidth, PlannedBound};
 use dp_tables::{BuildError, Graph, Recurrence, Transition, one_if as done_if};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
@@ -79,10 +79,11 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
 }
 
 pub(super) fn best_at_any_length(
-    query: &Query<'_>,
+    query: &mut Query<'_>,
     stats: &mut Statistics,
 ) -> Result<Candidate, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
+    query.drop_bound_if_out_of_memory();
     let best = solve(query, stats)?;
     if query.stop().is_set() {
         return Err(SolverException::Interrupted);
@@ -320,8 +321,8 @@ mod feasibility {
         };
         let stop = AtomicFlag::new();
         let run = |s| {
-            let query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-            let winner = best_at_any_length(&query, &mut Statistics::default())?;
+            let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
+            let winner = best_at_any_length(&mut query, &mut Statistics::default())?;
             query.replay(winner)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
@@ -401,7 +402,8 @@ mod stellar {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let mut query =
+                    Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
                 let bound = query
                     .quality_with_cp_and_durability(&mut stats)
                     .unwrap()
@@ -410,7 +412,7 @@ mod stellar {
                 bound::tests::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
-                let actions = best_at_any_length(&query, &mut stats).unwrap().actions;
+                let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(

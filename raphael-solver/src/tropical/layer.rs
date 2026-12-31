@@ -1,4 +1,4 @@
-//! The labels of one depth that wait for expansion. The search sorts a layer to remove
+//! The labels of one depth that wait for expansion. Both searches sort a layer to remove
 //! the dominated labels. `Layer` splits it into groups, so that sorting copies only a part.
 use std::collections::TryReserveError;
 
@@ -243,6 +243,12 @@ impl<L: PendingLabel + Send> Pending<L> {
 
     pub fn exceeds_limit(&self) -> bool {
         self.count() > self.limit
+    }
+
+    pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
+        for layer in &mut self.layers {
+            layer.retain(&keep);
+        }
     }
 
     /// The new limit is twice the number of labels that are left, so the total cost of pruning

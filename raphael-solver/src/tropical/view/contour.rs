@@ -116,19 +116,34 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
 
 pub type ContourTable = Table<BoxedView>;
 
-pub type PlannedContour = Planned<BoxedView>;
+pub struct PlannedContour {
+    pub width: ColumnWidth,
+    pub table: Planned<BoxedView>,
+}
+
+/// The width of the progress columns of a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnWidth {
+    /// One of `WIDTHS`.
+    Narrow,
+    /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
+    /// often the quality cap even if the cap is out of reach.
+    Wide,
+}
 
 /// The widths to try. After `WIDTHS`, each one is twice as large as the one before. With the last
 /// one, all progress is less than `BLOCK` columns. A table has at least this many, so wider columns
 /// would not make it smaller.
-fn widths(settings: &Settings) -> impl Iterator<Item = i32> {
+fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     let (base, max) = (settings.base_progress, settings.max_progress);
     let [.., widest] = WIDTHS;
     let wider = std::iter::successors(Some(widest), move |width| {
         let covered = (BLOCK as i32 - 1) * i32::from(base) * width;
         (covered < 1000 * i32::from(max)).then_some(2 * width)
     });
-    WIDTHS.into_iter().chain(wider.skip(1))
+    let narrow = WIDTHS.map(|width| (width, ColumnWidth::Narrow));
+    let wide = wider.skip(1).map(|width| (width, ColumnWidth::Wide));
+    narrow.into_iter().chain(wide)
 }
 
 pub struct Selection<T> {
@@ -170,9 +185,12 @@ pub fn select<T>(
     let mut refusals = Vec::new();
     let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
     if let Some(merged) = accepted(merged, &mut refusals)? {
-        for step in widths(settings) {
+        for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
-            let accept = |planned: Planned<_>| accept(planned.boxed());
+            let accept = |planned: Planned<_>| {
+                let table = planned.boxed();
+                accept(PlannedContour { width, table })
+            };
             let table =
                 merged.whole_table(needs_step, MOST_SHARED, bytes, stop, &mut refusals, accept);
             if let Some(table) = accepted(table, &mut refusals)?.flatten() {
@@ -226,7 +244,7 @@ mod tests {
                 usize::MAX,
                 &stop,
                 quality_with_cp_and_durability,
-                |planned| planned.fill(&stop),
+                |planned| planned.table.fill(&stop),
             );
             let table = table.unwrap().accepted.unwrap();
             let solver = crate::SolverSettings {
@@ -273,12 +291,18 @@ mod tests {
             &AtomicFlag::new(),
             quality_with_cp_and_durability,
             |planned| {
-                tried.push(planned.estimate().budget_rounding);
+                tried.push((planned.width, planned.table.estimate().budget_rounding));
                 Err::<(), _>(Refusal::OutOfMemory.into())
             },
         )
         .unwrap();
-        assert_eq!(tried, [0, 1, 2].repeat(4));
+        let widths = [ColumnWidth::Narrow; 3]
+            .into_iter()
+            .chain([ColumnWidth::Wide]);
+        let expected: Vec<_> = widths
+            .flat_map(|width| [0, 1, 2].map(|rounding| (width, rounding)))
+            .collect();
+        assert_eq!(tried, expected);
         assert!(selection.accepted.is_none());
         assert_eq!(selection.refusals, [Refusal::OutOfMemory; 12]);
     }
@@ -308,10 +332,10 @@ mod tests {
                 let columns =
                     |width: i32| (1000 * u64::from(max)).div_ceil(u64::from(base) * width as u64);
                 let (first, wider) = widths.split_at(WIDTHS.len());
-                assert_eq!(first, WIDTHS);
-                assert!(columns(widths[widths.len() - 1]) < BLOCK as u64);
-                for (&before, &width) in widths[first.len() - 1..].iter().zip(wider) {
-                    assert_eq!(width, 2 * before);
+                assert_eq!(first, WIDTHS.map(|width| (width, ColumnWidth::Narrow)));
+                assert!(columns(widths[widths.len() - 1].0) < BLOCK as u64);
+                for (&(before, _), &(width, kind)) in widths[first.len() - 1..].iter().zip(wider) {
+                    assert_eq!((width, kind), (2 * before, ColumnWidth::Wide));
                     assert!(columns(before) >= BLOCK as u64);
                 }
             }

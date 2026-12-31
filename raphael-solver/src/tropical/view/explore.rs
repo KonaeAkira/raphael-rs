@@ -4,7 +4,10 @@ use super::{
     play, round_up, weigh, weights_at,
 };
 use crate::{
-    tropical::{bound_table::FrozenBound, state_block::States},
+    tropical::{
+        bound_table::{Finished, FrozenBound},
+        state_block::States,
+    },
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{
@@ -361,6 +364,18 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         (self.view)(&Craft::empty(buffs))
     }
 
+    /// The node after a step without an action.
+    pub(super) fn wait(&self, node: State, buffs: Effects) -> State {
+        let after = buffs.tick_down().with_combo(Combo::None);
+        let loss = if buffs.adversarial_guard_active() {
+            node.loss
+        } else {
+            0
+        };
+        let buffs = self.constant(after).buffs;
+        State { buffs, loss }
+    }
+
     /// The sets of buffs that stand for all sets with the view `node`.
     ///
     /// These are all values of the buffs that the view leaves out. For some buffs fewer are enough:
@@ -685,8 +700,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         };
         let units = restored + i32::from(after.effects.manipulation());
         let step = MergedStep {
+            before: buffs,
             from,
             to: self.constant(after_buffs),
+            after: after_buffs,
             losses: cases.map(|(loss, _)| loss),
             changes: cases.map(|(_, more)| {
                 let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
@@ -720,8 +737,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
 #[derive(Clone, Copy)]
 pub(super) struct MergedStep {
+    pub(super) before: Effects,
     from: View,
     pub(super) to: View,
+    pub(super) after: Effects,
     pub(super) losses: [u8; 2],
     pub(super) changes: [Amounts<i32>; 2],
     pub(super) can_end: bool,
@@ -907,6 +926,11 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
         self.cells.estimate()
     }
 
+    /// The most memory while the table is filled.
+    pub fn peak_bytes(&self) -> usize {
+        self.estimate().peak_bytes + self.cells.node_map().bytes()
+    }
+
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
         Ok(Table {
             setup: self.setup,
@@ -1005,6 +1029,8 @@ impl<V: Fn(&Craft) -> View> Table<V> {
 }
 
 impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
+    const FINISHED: Finished = Finished::Keep;
+
     /// `Table::upper` for crafts with the buffs.
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
@@ -1111,5 +1137,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_source_of_horizon_is_the_only_one() {
+        use crate::{
+            actions::FULL_SEARCH_ACTIONS,
+            tropical::view::horizon::{Axis, Terms},
+        };
+        let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
+        let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
+        let mut views = 0;
+        for i in 0..64 {
+            let has = |bit| i >> bit & 1 == 1;
+            settings.allowed_actions = all;
+            if has(0) {
+                settings.allowed_actions = all
+                    .remove(Action::HeartAndSoul)
+                    .remove(Action::QuickInnovation);
+            }
+            settings.adversarial = has(1);
+            settings.backload_progress = has(2);
+            settings.stellar_steady_hand_charges = if has(3) { 3 } else { 0 };
+            let axis = if has(4) {
+                Axis::Progress
+            } else {
+                Axis::Quality
+            };
+            (settings.base_progress, settings.base_quality) =
+                if has(5) { (100, 300) } else { (300, 100) };
+            let setup = Setup {
+                settings,
+                actions: FULL_SEARCH_ACTIONS
+                    .map(|combo| combo.actions().to_vec())
+                    .to_vec(),
+                losses: Losses::NONE_AND_ANY,
+            };
+            let terms = Terms::new(&settings, axis);
+            let mut explorer = Explorer::new(&setup, |craft| terms.view(craft));
+            let explored = explorer
+                .explore(NODE_LIMIT, &AtomicFlag::new(), |explorer, node, sources| {
+                    assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
+                    explorer.moves(node, sources, 1)
+                })
+                .unwrap();
+            views += explored.nodes.len();
+        }
+        assert!(views > 10_000, "{views}");
     }
 }

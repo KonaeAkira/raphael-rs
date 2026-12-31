@@ -62,6 +62,112 @@ fn callback_and_cancellation_use_the_real_layers() {
 }
 
 #[test]
+fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
+    let mut s = settings(&[Action::BasicSynthesis]);
+    s.simulator_settings.max_progress = 100;
+    let stop = AtomicFlag::new();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut stats = Statistics::default();
+    assert!(matches!(
+        horizon::shortest_at_full_quality(&query, &mut stats),
+        Ok(horizon::HorizonResult::Handoff)
+    ));
+    assert!(query.cached_quality_bound().is_none());
+    let winner = contour::best_at_any_length(&mut query, &mut stats).unwrap();
+    assert!(query.cached_quality_bound().is_some());
+    let answers = RefCell::new(Vec::new());
+    let mut solver = TropicalSolver::new(
+        s,
+        Box::new(|a| answers.borrow_mut().push(a.to_vec())),
+        Box::new(|_| {}),
+        stop.clone(),
+    );
+    let actions = solver.solve().unwrap();
+    assert_eq!(answers.borrow().as_slice(), &[winner.actions]);
+    assert_eq!(solver.runtime_stats().bound_values, stats.bound_values);
+    let end = SimulationState::from_macro(&s.simulator_settings, &actions).unwrap();
+    assert!(end.progress >= s.max_progress() && end.quality == 0);
+    assert_eq!(actions.len(), 1);
+    s.allow_non_max_quality_solutions = false;
+    let mut solver = TropicalSolver::new(
+        s,
+        Box::new(|_| panic!("no solution callback")),
+        Box::new(|_| {}),
+        stop,
+    );
+    assert_eq!(solver.solve(), Err(SolverException::NoSolution));
+}
+
+#[test]
+fn a_bound_that_ran_out_of_memory_is_built_again() {
+    let s = settings(&[Action::BasicSynthesis]);
+    let stop = AtomicFlag::new();
+    let query = || Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut stats = Statistics::default();
+    let mut too_large = query().without_table();
+    let reference = contour::best_at_any_length(&mut too_large, &mut stats).unwrap();
+    assert!(!too_large.cached_quality_bound().unwrap().has_table());
+    let planned = query().without_memory();
+    let built = query().without_memory();
+    assert!(
+        built
+            .quality_with_cp_and_durability(&mut stats)
+            .unwrap()
+            .ran_out_of_memory()
+    );
+    for mut query in [planned, built] {
+        let winner = contour::best_at_any_length(&mut query, &mut stats).unwrap();
+        assert_eq!(winner.actions, reference.actions);
+        assert!(query.cached_quality_bound().unwrap().has_table());
+    }
+}
+
+#[test]
+fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
+    // Two Basic Syntheses are required, leaving durability for two touches.
+    let mut s = settings(&[Action::BasicTouch, Action::BasicSynthesis]);
+    s.simulator_settings.job_level = 5;
+    s.simulator_settings.max_cp = 194;
+    s.simulator_settings.base_progress = 9;
+    s.simulator_settings.base_quality = 48;
+    s.simulator_settings.max_progress = 16;
+    let stop = AtomicFlag::new();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut stats = Statistics::default();
+    assert!(matches!(
+        horizon::shortest_at_full_quality(&query, &mut stats),
+        Ok(horizon::HorizonResult::Handoff)
+    ));
+    assert!(query.cached_quality_bound().is_some());
+    let built = stats.bound_values;
+
+    let mut fresh = Statistics::default();
+    let mut fresh_query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let cold = contour::best_at_any_length(&mut fresh_query, &mut fresh).unwrap();
+    assert!(fresh.bound_values > 0);
+    let expanded = stats.expanded_labels;
+    let generated = stats.generated_labels;
+    let warm = contour::best_at_any_length(&mut query, &mut stats).unwrap();
+    assert_eq!(stats.expanded_labels, expanded + fresh.expanded_labels);
+    assert_eq!(stats.generated_labels, generated + fresh.generated_labels);
+    assert_eq!(stats.bound_values, built);
+
+    let mut solver = TropicalSolver::new(s, Box::new(|_| {}), Box::new(|_| {}), stop.clone());
+    let dispatched = solver.solve().unwrap();
+    assert_eq!(solver.runtime_stats().bound_values, built);
+    let runtime = solver.runtime_stats();
+    assert_eq!(runtime.expanded_labels, stats.expanded_labels);
+    assert_eq!(runtime.generated_labels, stats.generated_labels);
+    for actions in [cold.actions, warm.actions, dispatched] {
+        let end = SimulationState::from_macro(&s.simulator_settings, &actions).unwrap();
+        assert!(end.progress >= s.max_progress());
+        assert_eq!(end.quality, 96);
+        assert_eq!(actions.len(), 4);
+        assert_eq!(actions.iter().map(|a| a.time_cost()).sum::<u8>(), 12);
+    }
+}
+
+#[test]
 fn unsupported_settings_decline_before_any_tables_are_written() {
     let base = settings(&[Action::BasicSynthesis]);
     type Change = fn(&mut Settings);
@@ -91,7 +197,7 @@ fn unsupported_settings_decline_before_any_tables_are_written() {
     }
 }
 
-// Dominance relies on this. The gaps cover values below, at and above
+// Dominance in both searches relies on this. The gaps cover values below, at and above
 // the loss from Poor of each touch.
 #[test]
 fn greater_worst_cases_stay_greater_after_every_suffix() {
@@ -153,6 +259,22 @@ fn greater_worst_cases_stay_greater_after_every_suffix() {
 }
 
 #[test]
+fn progress_certificate_retains_its_counters() {
+    let mut s = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
+    s.simulator_settings.max_progress = 7000;
+    let mut solver = TropicalSolver::new(
+        s,
+        Box::new(|_| panic!("no finish")),
+        Box::new(|_| {}),
+        AtomicFlag::new(),
+    );
+    assert_eq!(solver.solve(), Err(SolverException::NoSolution));
+    let stats = solver.runtime_stats();
+    assert!(stats.bound_values > 0);
+    assert_eq!(stats.expanded_labels, 0);
+}
+
+#[test]
 fn delicate_synthesis_required_to_finish() {
     let mut s = settings(&[Action::BasicSynthesis, Action::DelicateSynthesis]);
     s.simulator_settings.max_cp = 32;
@@ -169,8 +291,9 @@ fn replay_rejects_an_inconsistent_witness() {
     let mut s = settings(&[Action::BasicSynthesis]);
     s.simulator_settings.max_progress = 100;
     let stop = AtomicFlag::new();
-    let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let mut candidate = contour::best_at_any_length(&query, &mut Statistics::default()).unwrap();
+    let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let mut candidate =
+        contour::best_at_any_length(&mut query, &mut Statistics::default()).unwrap();
     candidate.score.duration += 1;
     assert!(matches!(
         query.replay(candidate),

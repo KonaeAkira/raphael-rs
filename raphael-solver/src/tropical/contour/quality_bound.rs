@@ -13,6 +13,8 @@ use std::num::NonZeroU8;
 pub(in crate::tropical) struct PooledQualityBound {
     ceiling: Ceiling,
     bound: BuiltBound,
+    /// Why better tables were not built.
+    refusals: Vec<Refusal>,
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +80,15 @@ impl PooledQualityBound {
                 Ceiling::without_table(target)
             }
         };
-        Ok(Self { ceiling, bound })
+        Ok(Self {
+            ceiling,
+            bound,
+            refusals,
+        })
+    }
+
+    pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
+        self.refusals.contains(&Refusal::OutOfMemory)
     }
 
     #[cfg(test)]
@@ -86,6 +96,7 @@ impl PooledQualityBound {
         Self {
             ceiling: Ceiling::without_table(target),
             bound: BuiltBound::SearchWithoutTable,
+            refusals: vec![Refusal::TooLarge],
         }
     }
 
@@ -119,6 +130,15 @@ impl PooledQualityBound {
             BuiltBound::Table(table) => u32::try_from(table.upper(state)).ok(),
             BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
         }
+    }
+
+    pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
+        !self.ceiling().below_cap()
+    }
+
+    #[inline]
+    pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
+        self.upper(state) >= Some(u32::from(self.ceiling.target))
     }
 }
 

@@ -11,6 +11,26 @@ use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::*;
 use wide::i32x8;
 
+impl PlannedBound {
+    /// A plan for the first table with wide columns.
+    pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
+        let first = select(self.settings, self.quality, stop, |planned| {
+            match planned.width {
+                ColumnWidth::Narrow => Err(Refusal::TooLarge.into()),
+                ColumnWidth::Wide => Ok(planned),
+            }
+        })
+        .unwrap();
+        assert!(first.accepted.is_some());
+        Self { first, ..self }
+    }
+
+    pub(in crate::tropical) fn without_memory(mut self) -> Self {
+        self.first.refusals.push(Refusal::OutOfMemory);
+        self
+    }
+}
+
 /// Call `check` for the table of every width and every number of amounts of budget that share cells.
 pub(in crate::tropical::contour) fn for_each_table(
     settings: &SolverSettings,
@@ -23,7 +43,7 @@ pub(in crate::tropical::contour) fn for_each_table(
         quality_with_cp_and_durability,
         &stop,
         |planned| {
-            check(&planned.fill(&stop)?);
+            check(&planned.table.fill(&stop)?);
             tables += 1;
             Err::<(), _>(Refusal::TooLarge.into())
         },
@@ -256,6 +276,18 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
 }
 
 #[test]
+fn every_charge_but_one_adds_work() {
+    let mut sim = settings(&[]).simulator_settings;
+    let mut work = |charges| {
+        sim.stellar_steady_hand_charges = charges;
+        PlannedBound::small_work(&sim, 100)
+    };
+    let one = work(1);
+    assert!(one > 0);
+    assert_eq!([work(0), work(3)], [one, 3 * one]);
+}
+
+#[test]
 fn a_table_that_does_not_fit_in_memory_is_replaced() {
     let settings = settings(&[Action::BasicSynthesis, Action::BasicTouch]);
     let settings = CraftSettings::new(settings).unwrap();
@@ -266,7 +298,7 @@ fn a_table_that_does_not_fit_in_memory_is_replaced() {
             full -= 1;
             return Err(Refusal::OutOfMemory.into());
         }
-        planned.fill(&stop)
+        planned.table.fill(&stop)
     })
     .unwrap();
     assert!(selection.accepted.is_some());
@@ -293,7 +325,7 @@ fn scalar_and_frozen_lookups_agree() {
             &stop,
         )
         .unwrap();
-        let table = planned.first.accepted.unwrap().fill(&stop).unwrap();
+        let table = planned.first.accepted.unwrap().table.fill(&stop).unwrap();
         for _ in 0..2000 {
             let mut state = SimulationState::new(&sim);
             for _ in 0..rng.random_range(0..12) {

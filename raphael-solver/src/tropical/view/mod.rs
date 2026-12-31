@@ -2,11 +2,14 @@
 //! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal views
 //! and builds the graph.
 pub(super) mod contour;
+mod counted;
 mod explore;
+pub(super) mod horizon;
 
 use crate::actions::finish_combo;
-pub(super) use contour::{ContourTable, PlannedContour, Selection, select};
-pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule};
+pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
+pub(super) use counted::{Change, Counted, Edge, Way};
+pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule, Setup};
 use raphael_sim::{
     Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
 };
@@ -28,6 +31,10 @@ pub struct View {
     /// least the quality of the craft.
     pub value: i32,
 }
+
+/// The one set of buffs that represents a view in `Counted::explore`. Choosing the wrong set
+/// can invalidate the bounds. Contour searches for its own sources.
+pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]

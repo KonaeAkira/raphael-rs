@@ -20,15 +20,28 @@ pub(super) trait BoundTable: Copy {
 
 /// A `BoundTable` with everything that is the same for all states after one action.
 pub(super) trait FrozenBound {
+    /// What `expand` does with a child that finishes the craft. `Drop` is correct only if `freeze`
+    /// returns `None` when no steps are left. This is a constant of the table, not an argument, so
+    /// formal verification proves that once for each table.
+    const FINISHED: Finished;
+
     /// An upper bound for each state that is neither unpaid nor finished. The other states must be
     /// accepted, but their values are not used. The unit depends on the table.
     fn upper(&self, states: States) -> i32x8;
 }
 
+/// What to do with a child that finishes the craft.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finished {
+    Keep,
+    Drop,
+}
+
 /// Call `child` for each label and each action that the table does not exclude. The table excludes
 /// an unfinished child if its upper bound is below `min_upper`, which has the unit of the table.
-/// The arguments of `child` are the label, the index of the label in the trace, the action, and the
-/// upper bound if the table has one.
+/// `T::Frozen::FINISHED` decides what happens to a finished child. The arguments of `child` are
+/// the label, the index of the label in the trace, the action, and the upper bound if the table
+/// has one.
 pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     settings: &CheckedSettings,
     labels: &Recorded<'_, L>,
@@ -102,13 +115,17 @@ fn check<F: FrozenBound>(
 ) {
     let max_cp = i32::from(settings.max_cp());
     let max_progress = i32x8::splat(settings.max_progress().into());
+    let keep_finished = i32x8::splat(match F::FINISHED {
+        Finished::Keep => -1,
+        Finished::Drop => 0,
+    });
     for (block, uppers) in blocks.iter_mut().zip(uppers) {
         let states = block.after(change, max_cp);
         *uppers = frozen.upper(states);
         let unpaid = states.cp.simd_lt(i32x8::ZERO);
         let unfinished = states.progress.simd_lt(max_progress);
         let below = uppers.simd_lt(i32x8::splat(min_upper));
-        let dropped = unpaid | (unfinished & below);
+        let dropped = unpaid | unfinished.blend(below, !keep_finished);
         for (kept, dropped) in block.kept.iter_mut().zip(dropped.to_array()) {
             *kept &= !(u64::from(dropped != 0) << index);
         }
@@ -121,25 +138,39 @@ mod tests {
     use crate::{SolverSettings, actions::ActionCombo};
     use raphael_sim::{Action, ActionMask, Settings, SimulationState};
 
-    #[derive(Clone, Copy)]
-    struct ConstantTable(i32);
+    macro_rules! constant_table {
+        ($name:ident, $finished:expr) => {
+            #[derive(Clone, Copy)]
+            struct $name(i32);
 
-    impl BoundTable for ConstantTable {
-        type Frozen = Self;
+            impl BoundTable for $name {
+                type Frozen = Self;
 
-        fn freeze(self, _: Effects, _: NonZeroU8) -> Option<Self> {
-            Some(self)
-        }
+                fn freeze(self, _: Effects, _: NonZeroU8) -> Option<Self> {
+                    Some(self)
+                }
+            }
+
+            impl FrozenBound for $name {
+                const FINISHED: Finished = $finished;
+
+                fn upper(&self, _: States) -> i32x8 {
+                    i32x8::splat(self.0)
+                }
+            }
+        };
     }
 
-    impl FrozenBound for ConstantTable {
-        fn upper(&self, _: States) -> i32x8 {
-            i32x8::splat(self.0)
-        }
-    }
+    constant_table!(KeepFinished, Finished::Keep);
+    constant_table!(DropFinished, Finished::Drop);
 
     #[test]
     fn check_drops_at_the_exact_limits() {
+        check_limits(KeepFinished);
+        check_limits(DropFinished);
+    }
+
+    fn check_limits<T: BoundTable>(table: impl Fn(i32) -> T) {
         let settings = CheckedSettings::new(SolverSettings {
             simulator_settings: Settings {
                 max_cp: 100,
@@ -162,13 +193,9 @@ mod tests {
         let (cost, gain) = (7, 180);
         const MIN_UPPER: i32 = 50;
         for upper in [MIN_UPPER - 1, MIN_UPPER] {
-            let actions: Vec<_> = SharedAction::all(
-                &settings,
-                initial.effects,
-                StateBlock::LEN,
-                ConstantTable(upper),
-            )
-            .collect();
+            let actions: Vec<_> =
+                SharedAction::all(&settings, initial.effects, StateBlock::LEN, table(upper))
+                    .collect();
             let index = actions.iter().position(|a| a.action() == action).unwrap();
             let change = actions[index].change().unwrap();
             assert_eq!((change.cp, change.progress), (-cost, gain));
@@ -198,7 +225,7 @@ mod tests {
                 MIN_UPPER,
             );
             let high = upper >= MIN_UPPER;
-            let expected = [false, high, high, true];
+            let expected = [false, high, high, T::Frozen::FINISHED == Finished::Keep];
             for (i, expected) in expected.into_iter().enumerate() {
                 let dropped = u64::from(!expected) << index;
                 assert_eq!(blocks[0].kept[i], before[i] & !dropped, "{upper} {i}");

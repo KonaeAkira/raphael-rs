@@ -1,11 +1,16 @@
 //! An upper bound for every finishing suffix, over all lengths. `view::contour` pools CP and
 //! durability in one budget and rounds progress to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
-use crate::tropical::view::{self, ContourTable, PlannedContour, QualityRule, Selection};
+use crate::tropical::view::{
+    self, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
+};
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal};
+use raphael_sim::Settings;
+
+pub(in crate::tropical) use view::ColumnWidth;
 
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
@@ -33,6 +38,38 @@ impl PlannedBound {
         self.settings
     }
 
+    /// See `Estimate::updates` in `dp_tables`. Return `None` if no table fits.
+    pub(in crate::tropical) fn work(&self) -> Option<u64> {
+        let accepted = self.first.accepted.as_ref();
+        accepted.map(|planned| planned.table.estimate().updates)
+    }
+
+    /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
+    /// least `BLOCK` columns in every layer. `moves` is the number of moves in the graph of
+    /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
+    /// only some of these nodes before a charge is used, so those do not count.
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> u64 {
+        let layers = i32::from(sim.max_cp) / CP_STEP;
+        let charges = sim.stellar_steady_hand_charges.max(1);
+        moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64
+    }
+
+    /// The memory that `build` needs for the table and for filling it.
+    pub(in crate::tropical) fn bytes(&self) -> usize {
+        let accepted = self.first.accepted.as_ref();
+        accepted.map_or(0, |planned| planned.table.peak_bytes())
+    }
+
+    /// Return `None` if no table fits.
+    pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
+        let accepted = self.first.accepted.as_ref();
+        accepted.map(|planned| planned.width)
+    }
+
+    pub(in crate::tropical) fn ran_out_of_memory(&self) -> bool {
+        self.first.refusals.contains(&Refusal::OutOfMemory)
+    }
+
     /// The table, and why better ones were not built.
     pub(super) fn build(
         self,
@@ -40,8 +77,8 @@ impl PlannedBound {
         stats: &mut Statistics,
     ) -> Result<(BuiltBound, Vec<Refusal>), SolverException> {
         let mut fill = |planned: PlannedContour| {
-            let cells = planned.estimate().cells;
-            let table = planned.fill(stop)?;
+            let cells = planned.table.estimate().cells;
+            let table = planned.table.fill(stop)?;
             stats.bound_values = stats.bound_values.saturating_add(cells);
             Ok(table)
         };

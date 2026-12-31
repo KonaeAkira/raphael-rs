@@ -1,6 +1,8 @@
-//! Search macros of all lengths at once with Contour.
+//! Try full quality at successive fixed lengths, then resolve any remaining
+//! query with Contour's all-length search.
 mod bound_table;
 mod contour;
+mod horizon;
 mod layer;
 mod query;
 mod repair;
@@ -11,8 +13,9 @@ mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use dp_tables::memory::MemoryBudget;
+use horizon::HorizonResult;
 use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
-use raphael_sim::Action;
+use raphael_sim::{Action, SimulationState};
 
 /// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
 /// the search does not count, such as temporary copies. The budget is the same on all platforms, so
@@ -32,8 +35,7 @@ pub struct Statistics {
 
 // Quality if the last touch that Poor could hit was Normal. In adversarial mode
 // `state.quality` assumes the worst case. In normal mode both are equal.
-#[cfg(test)]
-fn best_quality(state: raphael_sim::SimulationState) -> u32 {
+fn best_quality(state: SimulationState) -> u32 {
     u32::from(state.quality) + u32::from(state.unreliable_quality)
 }
 
@@ -72,8 +74,9 @@ impl<'a> TropicalSolver<'a> {
         }
     }
 
-    /// Find the macro with the best capped quality, then the fewest steps, then the shortest
-    /// duration.
+    /// Search for a full-quality macro at successive fixed lengths. A completed
+    /// length can settle the optimum, and the progress and quality bounds can
+    /// exclude every finish. Resolve all other requests over all lengths.
     ///
     /// Requires job level 1..=100, positive base progress, base quality 1..=14316,
     /// positive progress and positive durability.
@@ -93,14 +96,18 @@ impl<'a> TropicalSolver<'a> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let query = Query::with_bounds(
+        let mut query = Query::with_bounds(
             self.settings,
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
+            horizon::reward_in_exact_steps,
             contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = contour::best_at_any_length(&query, stats)?;
+        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
+            HorizonResult::Solved(candidate) => candidate,
+            HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
+        };
         let actions = query.replay(winner)?;
         (self.solution_callback)(&actions);
         Ok(actions)
