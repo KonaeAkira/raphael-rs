@@ -1780,6 +1780,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dp-tables"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "rand 0.9.2",
+ "rayon",
+ "rustc-hash 2.1.1",
+ "tropical-algebra",
+ "wide",
+]
+
+[[package]]
 name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4803,6 +4815,7 @@ version = "0.0.0"
 dependencies = [
  "bitfield-struct",
  "bump-scope",
+ "dp-tables",
  "env_logger",
  "expect-test",
  "log",

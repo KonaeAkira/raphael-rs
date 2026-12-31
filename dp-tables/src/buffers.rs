@@ -1,0 +1,170 @@
+//! The last layers that were filled, for a table that does not store them as the fill reads them.
+use crate::{Refusal, layout::Layout, memory::vec_bytes};
+use rayon::prelude::*;
+use std::{cmp::Reverse, collections::VecDeque};
+
+/// The number of earlier layers that should keep all rows, so that the buffers take the least memory.
+/// The layers before them keep only the rows that a more expensive move reads. `reads` has the
+/// highest cost with which a move reads each row, in descending order.
+fn full_layers(reads: &[usize]) -> usize {
+    let longest = reads.first().copied().unwrap_or(0);
+    let rows = |full: usize| {
+        let read_later = reads.partition_point(|&cost| cost > full);
+        // One more buffer has the layer that is being filled.
+        reads.len() as u64 * (full as u64 + 1) + read_later as u64 * (longest - full) as u64
+    };
+    (0..=longest).min_by_key(|&full| rows(full)).unwrap_or(0)
+}
+
+/// Whether each row should be one of the first, so that the buffers take the least memory. `reads` has
+/// the highest cost with which a move reads each row.
+pub fn long_reads(reads: &[usize]) -> impl Fn(usize) -> bool {
+    let mut sorted = reads.to_vec();
+    sorted.sort_unstable_by_key(|&cost| Reverse(cost));
+    let full = full_layers(&sorted);
+    move |row| reads[row] > full
+}
+
+/// Which rows of the earlier layers the fill keeps.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    /// The number of rows of a layer.
+    rows: usize,
+    /// The number of earlier layers with all rows.
+    pub full: usize,
+    /// The number of layers before them that a move can read.
+    old: usize,
+    /// The number of rows of these old layers. Later rows are only read from the full layers.
+    pub old_rows: usize,
+}
+
+impl Window {
+    /// `reads` has the highest cost with which a move reads each row.
+    pub fn new(mut reads: Vec<usize>) -> Self {
+        // An old layer keeps all rows before the last one that is read.
+        let mut longest = 0;
+        for cost in reads.iter_mut().rev() {
+            longest = longest.max(*cost);
+            *cost = longest;
+        }
+        let full = full_layers(&reads);
+        Self {
+            rows: reads.len(),
+            full,
+            old: longest - full,
+            old_rows: reads.partition_point(|&cost| cost > full),
+        }
+    }
+
+    /// The number of cells of each buffer for the full layers, and then of each one for the old
+    /// layers.
+    pub fn cells(self, layout: &Layout) -> [impl Iterator<Item = usize>; 2] {
+        // One more buffer has the layer that is being filled.
+        let rings = [(self.rows, self.full + 1), (self.old_rows, self.old)];
+        rings.map(|(rows, count)| {
+            (0..count).map(move |t| {
+                // A buffer holds layer `t` and then every `count`th layer after it.
+                let layers = layout.layers.iter().skip(t).step_by(count);
+                let widest = layers.map(|layer| layer.needed.width()).max();
+                rows.saturating_mul(widest.unwrap_or(0))
+            })
+        })
+    }
+}
+
+/// Buffers that layers use in turn.
+struct Ring<V> {
+    /// The newest one first.
+    layers: VecDeque<Vec<V>>,
+    /// The memory for the next layers.
+    free: VecDeque<Vec<V>>,
+}
+
+impl<V> Ring<V> {
+    fn new() -> Self {
+        Self {
+            layers: VecDeque::new(),
+            free: VecDeque::new(),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        let Self { layers, free } = self;
+        let places = (layers.capacity() + free.capacity()) * size_of::<Vec<V>>();
+        places + layers.iter().chain(free).map(vec_bytes).sum::<usize>()
+    }
+
+    /// Allocate the buffers that are missing. `cells` has the number of cells of each buffer.
+    fn reserve(&mut self, cells: impl Iterator<Item = usize>) -> Result<(), Refusal> {
+        for cells in cells.skip(self.layers.len() + self.free.len()) {
+            let mut buffer = Vec::new();
+            (buffer.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;
+            self.free.push_back(buffer);
+        }
+        Ok(())
+    }
+}
+
+/// The last layers that were filled, with the rows in the order of the fill.
+pub struct Buffers<V> {
+    window: Window,
+    /// These have all rows.
+    full: Ring<V>,
+    /// The layers before `full`, with the first rows.
+    old: Ring<V>,
+}
+
+impl<V: Copy + Send + Sync> Buffers<V> {
+    pub fn new(window: Window) -> Self {
+        Self {
+            window,
+            full: Ring::new(),
+            old: Ring::new(),
+        }
+    }
+
+    pub fn reserve(&mut self, layout: &Layout) -> Result<(), Refusal> {
+        let [full, old] = self.window.cells(layout);
+        self.full.reserve(full)?;
+        self.old.reserve(old)
+    }
+
+    /// Free all layers.
+    pub fn clear(&mut self) {
+        *self = Self::new(self.window);
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.full.bytes() + self.old.bytes()
+    }
+
+    /// The memory for the next layer. It can have the values of another layer.
+    pub fn next(&mut self) -> Vec<V> {
+        self.full.free.pop_front().expect("a buffer is free")
+    }
+
+    /// The newest one first.
+    pub fn layers(&self) -> impl Iterator<Item = &Vec<V>> {
+        self.full.layers.iter().chain(&self.old.layers)
+    }
+
+    /// Add layer `t`, and drop what no later layer can read.
+    pub fn push(&mut self, layer: Vec<V>, t: usize, layout: &Layout) {
+        let Self { window, full, old } = self;
+        full.layers.push_front(layer);
+        if full.layers.len() <= window.full {
+            return;
+        }
+        let layer = full.layers.pop_back().expect("a layer was added");
+        if old.layers.len() == window.old {
+            old.free.extend(old.layers.pop_back());
+        }
+        if let Some(mut rows) = old.free.pop_front() {
+            let width = layout.layers[t - window.full].needed.width();
+            rows.clear();
+            rows.par_extend(&layer[..window.old_rows * width]);
+            old.layers.push_front(rows);
+        }
+        full.free.push_back(layer);
+    }
+}

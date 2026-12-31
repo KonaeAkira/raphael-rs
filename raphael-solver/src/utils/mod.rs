@@ -1,8 +1,7 @@
-mod atomic_flag;
 mod min_quality_lut;
 mod quality_curve;
 
-pub use atomic_flag::AtomicFlag;
+pub use dp_tables::AtomicFlag;
 pub use min_quality_lut::MinQualityLut;
 pub use quality_curve::{ProgressScale, QualityCurve, QualityCurveBuilder};
 use raphael_sim::*;

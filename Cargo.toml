@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "dp-tables",
     "raphael-sim",
     "raphael-solver",
     "raphael-data",
@@ -24,6 +25,7 @@ clippy.redundant_closure_for_method_calls = "warn"
 clippy.use_self = "warn"
 
 [workspace.dependencies]
+dp-tables = { path = "dp-tables" }
 raphael-sim = { path = "raphael-sim" }
 raphael-solver = { path = "raphael-solver" }
 raphael-data = { path = "raphael-data" }
