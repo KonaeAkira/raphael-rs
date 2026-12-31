@@ -13,7 +13,6 @@ use crate::{
 use rayon::prelude::*;
 use rustc_hash::FxHasher;
 use std::{
-    cmp::Reverse,
     collections::BinaryHeap,
     hash::{Hash, Hasher},
     iter::{once, repeat_n},
@@ -359,17 +358,15 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
 
     /// The demands of each layer that a walk from the root needs.
     fn strips(&self, shape: &Shape<N, E>, scratch: &Scratch<'_>) -> Result<Vec<Strip>, BuildError> {
-        // Every node still has a row of its own.
         let nodes = &shape.rows.nodes;
-        let mut rows: Vec<_> = (0..nodes.len()).collect();
-        // The root is the only node with the last layer, so it is the first one. `Merged::new` needs fewer
-        // rounds if most moves lead to later rows.
-        rows.sort_by_key(|&row| Reverse(shape.rows.last[row]));
-        let moves = |row: usize| {
-            let layers = shape.rows.row_layers(nodes[row]);
-            let all = shape.graph.parts.moves.of(nodes[row]);
+        // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
+        let rows = &shape.rows.stored;
+        let moves = |&row: &u32| {
+            let node = nodes[row as usize];
+            let layers = shape.rows.row_layers(node);
+            let all = shape.graph.parts.moves.of(node);
             let mut packed = Vec::with_capacity(2 * all.len());
-            for outcomes in shape.possible_moves(nodes[row], layers) {
+            for outcomes in shape.possible_moves(node, layers) {
                 packed.extend(outcomes.as_slice().iter().map(|&outcome| {
                     let packed = shape.pack(layers, outcome, |_| ());
                     most_cover::Move {
@@ -382,13 +379,14 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             }
             packed
         };
-        let moves: Vec<_> = rows.par_iter().map(|&row| moves(row)).collect();
+        let moves: Vec<_> = rows.par_iter().map(moves).collect();
         let merged = Merged::new(rows.iter().zip(&moves).map(|(&row, moves)| {
+            let row = row as usize;
             let NodeId(node) = nodes[row];
             let group = self.reach_groups[node as usize];
             (most_cover::RowId(row), group, moves.iter().copied())
         }));
-        drop((rows, moves));
+        drop(moves);
         let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
         let strips = reach.strips(shape.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
