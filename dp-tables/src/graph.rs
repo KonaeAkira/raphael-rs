@@ -368,7 +368,8 @@ impl<'s, N: Node, E> Batch<'_, 's, N, E> {
     /// # Errors
     ///
     /// The same as [`Self::expand_with`], but this checks `stop` only after the moves of several nodes,
-    /// and the budget counts the collected moves.
+    /// and the budget counts the collected moves. Each thread has lists that grow, so the number of
+    /// threads can decide whether the last bytes of the budget are enough.
     pub fn expand<R>(self, expand: impl Fn(N) -> R + Sync) -> Result<(), BuildError>
     where
         R: IntoIterator<Item = Outcomes<(N, E)>>,
@@ -539,7 +540,7 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         row: impl IntoIterator<Item = Outcomes<(N, E)>>,
     ) -> Result<(), BuildError> {
         for outcomes in row {
-            // A method that takes `add_edge` as a closure makes small crafts 2 to 3% slower in Chrome.
+            // A method that takes `add_edge` as a closure makes small crafts 4 to 5% slower in Chrome.
             let numbered = match outcomes {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
                 Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
@@ -716,6 +717,7 @@ impl<N: Node, E> Graph<N, E> {
             *end = [move_count, edge_count];
         }
         let mut edges = memory.buffer(edge_count)?;
+        // Every edge gets its own value below.
         if let Some(edge) = self.parts.edges.first() {
             edges.par_extend(repeat_n(edge.clone(), edge_count));
         }
@@ -827,7 +829,7 @@ impl<N: Node, E> Graph<N, E> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkList, EdgeId, GraphBuilder, MemoryBudget, NodeId, Refusal};
+    use super::{ChunkList, EdgeId, GraphBuilder, MemoryBudget, NodeId, Outcomes, Refusal};
 
     #[test]
     fn the_edge_count_must_fit_after_insertion() {
@@ -840,5 +842,19 @@ mod tests {
         let edge = ((), ());
         assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
         assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));
+    }
+
+    #[test]
+    fn the_edges_of_a_batch_must_fit() {
+        let memory = MemoryBudget::new(1 << 10);
+        let stop = crate::AtomicFlag::new();
+        for (count, expected) in [(1, Ok(())), (2, Err(Refusal::TooLarge.into()))] {
+            let mut graph = GraphBuilder::new(0, 2, &memory, &stop).unwrap();
+            let edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
+            graph.edges = ChunkList::with_chunk(&memory, edges);
+            let batch = graph.next_batch().unwrap();
+            let moves = |_| (0..count).map(|to| Outcomes::Single((to, ())));
+            assert_eq!(batch.expand(moves), expected);
+        }
     }
 }

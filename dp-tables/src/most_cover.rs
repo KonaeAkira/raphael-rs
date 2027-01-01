@@ -89,7 +89,8 @@ struct Lists {
 }
 
 impl Lists {
-    /// `items` has the list of each item and the item. The items of a list stay in this order.
+    /// Each pair in `items` is the index of a list and an item for it. The items of a list stay in
+    /// this order.
     fn new(
         memory: &MemoryBudget,
         count: usize,
@@ -142,7 +143,8 @@ impl Merged {
         let members = Lists::new(memory, count, rows.map(|(RowId(row), _)| (ids[row], row)))?;
         // A list of moves that grows has room for the first 4 moves, and later for up to 3 times its
         // moves while they are copied.
-        let mut counted = memory.reserve((3 * most_moves + 4 * count) * size_of::<Move>())?;
+        let most = most_moves.saturating_mul(3).saturating_add(4 * count);
+        let mut counted = memory.reserve(most.saturating_mul(size_of::<Move>()))?;
         let merge = |(id, merged): (usize, &mut Vec<Move>)| {
             for &row in members.of(id) {
                 for m in moves_of(RowId(row)) {

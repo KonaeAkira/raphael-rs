@@ -85,6 +85,8 @@ impl<T> ChunkList<T> {
 
     #[inline]
     pub fn get(&self, index: usize) -> &T {
+        // A chunk of items without a size never gets full, so the items have other positions.
+        const { assert!(size_of::<T>() > 0) };
         if index < Self::LARGEST_CHUNK {
             let chunk = (index / Self::FIRST_CHUNK).checked_ilog2();
             let chunk = chunk.map_or(0, |log| log as usize + 1);
@@ -102,9 +104,10 @@ impl<T> ChunkList<T> {
         (last.expect("a list that is not full has a chunk")).push(item);
     }
 
-    /// Get memory for more items. The list must be full.
+    /// Get memory for more items. Panics if the list is not full.
     #[cold]
     pub fn add_chunk(&mut self) -> Result<(), OutOfMemory> {
+        assert!(self.is_full(), "the last chunk has room");
         self.chunks.try_reserve(1)?;
         let chunk = self.memory.buffer(Self::size(self.chunks.len()))?;
         self.before = self.count();

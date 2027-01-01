@@ -4,6 +4,7 @@ use dp_tables::{
     Refusal,
     memory::{MemoryBudget, OutOfMemory},
 };
+use rayon::ThreadPoolBuilder;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Explore with the same calls of `Batch::expand_with` for all batches.
@@ -97,11 +98,17 @@ fn nodes_that_several_threads_find_have_the_same_numbers_as_without_threads() {
             }
         }
     });
-    let mut graph = GraphBuilder::new(1, 10_001, &memory, &stop).unwrap();
-    while let Some(batch) = graph.next_batch() {
-        batch.expand(moves).unwrap();
-    }
-    let [serial, parallel] = [serial.unwrap(), graph.finish().unwrap()].map(|graph| {
+    let in_batches = |threads| {
+        let pool = ThreadPoolBuilder::new().num_threads(threads).build();
+        pool.unwrap().install(|| {
+            let mut graph = GraphBuilder::new(1, 10_001, &memory, &stop).unwrap();
+            while let Some(batch) = graph.next_batch() {
+                batch.expand(moves).unwrap();
+            }
+            graph.finish().unwrap()
+        })
+    };
+    let [serial, one, four] = [serial.unwrap(), in_batches(1), in_batches(4)].map(|graph| {
         let rows = graph.nodes().map(|(&node, row)| {
             (
                 node,
@@ -111,7 +118,8 @@ fn nodes_that_several_threads_find_have_the_same_numbers_as_without_threads() {
         rows.collect::<Vec<(u32, Vec<_>)>>()
     });
     assert!(serial.len() > 5_000);
-    assert_eq!(serial, parallel);
+    assert_eq!(serial, one);
+    assert_eq!(serial, four);
 }
 
 #[test]
@@ -221,6 +229,29 @@ fn a_graph_cannot_be_used_after_an_error_and_frees_its_memory() {
         assert!(catch_unwind(AssertUnwindSafe(|| graph.finish())).is_err());
         assert_eq!(memory.left(), BYTES);
     }
+}
+
+#[test]
+fn a_batch_without_enough_memory_frees_what_it_found() {
+    let stop = AtomicFlag::new();
+    let [mut refused, mut expanded] = [0; 2];
+    // Each step of the expansion is the first one without enough memory for some of the budgets.
+    for bytes in (1 << 10..32 << 10).step_by(64) {
+        let memory = MemoryBudget::new(bytes);
+        let mut graph = GraphBuilder::new(0, usize::MAX, &memory, &stop).unwrap();
+        let batch = graph.next_batch().unwrap();
+        match batch.expand(|_| (1..300).map(|to| Single((to, ())))) {
+            Ok(()) => expanded += 1,
+            Err(error) => {
+                assert_eq!(error, Refusal::OutOfMemory.into());
+                assert!(catch_unwind(AssertUnwindSafe(|| graph.next_batch().is_some())).is_err());
+                refused += 1;
+            }
+        }
+        drop(graph);
+        assert_eq!(memory.left(), bytes);
+    }
+    assert!(refused > 50 && expanded > 50, "{refused} {expanded}");
 }
 
 #[test]

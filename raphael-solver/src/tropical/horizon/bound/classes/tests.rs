@@ -225,6 +225,18 @@ fn a_loop_that_breaks_even_is_bounded() {
 }
 
 #[test]
+fn every_loop_is_found_once() {
+    let to = |child, cp| {
+        let term = CP.powi(cp);
+        Some(Move { child, term })
+    };
+    // Classes 0 and 4 lead to the loop of 1 and 2, and class 3 is a loop of its own.
+    let best = [to(1, 1), to(2, 2), to(1, 3), to(3, 4), to(2, 5), None];
+    assert_eq!(find_loops(&best).unwrap(), [CP.powi(5), CP.powi(4)]);
+    assert!(find_loops(&[to(1, 1), None]).unwrap().is_empty());
+}
+
+#[test]
 fn numbers_that_do_not_fit_are_errors() {
     let limit = i64::from(u32::MAX);
     assert!(ClassPrices::new([limit; 9], limit + 1).is_err());

@@ -917,7 +917,7 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     let _counted = memory.reserve(map_bytes::<u64, usize>(open.len()))?;
     let mut found: Map<u64, usize> = Map::default();
     found.try_reserve(open.len())?;
-    // The first node of the class of each node. Below, its class.
+    // The first node of the class of each node. The last loop replaces it with the class.
     let mut of_nodes = memory.collect(0..nodes as u32)?;
     while !open.is_empty() {
         for (node, hash) in open.iter_mut() {

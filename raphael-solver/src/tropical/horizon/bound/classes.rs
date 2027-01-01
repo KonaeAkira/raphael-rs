@@ -230,6 +230,7 @@ pub(super) enum CapCheck {
 /// small graph starting threads each time takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
+/// The memory budget does not count the classes. `NODE_LIMIT` keeps them small.
 pub(super) struct Classes<'a> {
     graph: &'a PriceGraph,
     moves: Vec<Vec<Move>>,
