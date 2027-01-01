@@ -1,7 +1,8 @@
 //! The function of Contour's table.
 use super::{
     Craft, Losses, ReducedState,
-    explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
+    explore::Setup,
+    table::{BoxedView, Merged, Planned, QualityRule, Table, accepted},
 };
 use crate::{
     AtomicFlag,

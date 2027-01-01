@@ -5,15 +5,17 @@ pub(super) mod contour;
 mod counted;
 mod explore;
 pub(super) mod horizon;
+mod table;
 
 use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule, Setup};
+pub(super) use explore::{PooledEdge, Setup};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
     StellarSteadyHand,
 };
+pub(super) use table::{BoxedView, Frozen, QualityRule};
 use tropical_algebra::number::Number;
 
 /// What a table sees when it looks at a craft.
