@@ -147,7 +147,7 @@ impl MemoryBudget {
         capacity: usize,
     ) -> Result<CountedMap<K, V>, OutOfMemory> {
         let mut map = CountedMap::new(self);
-        map.try_reserve(capacity)?;
+        map.grow(capacity)?;
         Ok(map)
     }
 

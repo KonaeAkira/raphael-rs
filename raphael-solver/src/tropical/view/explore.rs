@@ -543,11 +543,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         if new.is_empty() {
             return Ok(Prepared::Enough);
         }
-        known.of_views.try_reserve(new.len())?;
         let sources = new.par_iter().map(|&buffs| self.sources(buffs, memory));
         let sources: Vec<_> = sources.collect::<Result<_, _>>()?;
         for (view, of_view) in new.into_iter().zip(sources) {
-            known.of_views.insert(view, of_view.list);
+            known.of_views.insert(view, of_view.list)?;
             for (buff, found) in self.buffs.iter_mut().zip(of_view.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;

@@ -437,7 +437,7 @@ fn remove_shorter_timers(
     let (previous, covered, indices) = (&mut *previous, &mut *covered, &**kept);
     let label = |i: u32| labels.get(indices[i as usize] as usize);
     for (&fingerprint, i) in fingerprints.iter().zip(0..) {
-        let (mut newer, mut other) = (i, last.insert(fingerprint, i).unwrap_or(NONE));
+        let (mut newer, mut other) = (i, last.insert(fingerprint, i)?.unwrap_or(NONE));
         previous[i as usize] = other;
         while other != NONE {
             let (x, y) = (label(i), label(other));

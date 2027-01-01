@@ -64,7 +64,7 @@ impl<N: Node> NodeMap<N> {
     ) -> Result<Self, OutOfMemory> {
         let mut ids = memory.map(nodes.len())?;
         for (node, id) in nodes {
-            ids.insert(node, id);
+            ids.insert(node, id)?;
         }
         Ok(Self {
             ids,
@@ -506,9 +506,8 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
             return Err(Refusal::TooManyNodes);
         }
         let id = NodeId(next_id(self.nodes.len())?);
-        self.node_map.ids.try_reserve(1)?;
         self.nodes.push_or_grow(node)?;
-        self.node_map.ids.insert(node, id);
+        self.node_map.ids.insert(node, id)?;
         Ok(id)
     }
 

@@ -413,14 +413,15 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
     ) -> Result<Self, OutOfMemory> {
         let count = self.graph.parts.nodes.len();
         let mut first = self.memory().map(count)?;
+        let mut reach_groups = self.memory().buffer(count)?;
         let nodes = (0..count as u32).map(NodeId);
         let nodes = nodes.zip(&self.graph.parts.nodes);
-        let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
+        for ((id, node), layers) in nodes.zip(&self.node_layers) {
             let shift = layers.map(|layers| layers.shift);
-            first.get_or_insert((group(node), shift), id)
-        });
+            reach_groups.push(first.get_or_insert((group(node), shift), id)?);
+        }
         Ok(Self {
-            reach_groups: self.memory().collect(groups)?,
+            reach_groups,
             ..self
         })
     }
@@ -918,7 +919,7 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     let mut of_nodes = memory.collect(0..nodes as u32)?;
     while !open.is_empty() {
         for (node, hash) in open.iter_mut() {
-            of_nodes[*node] = found.get_or_insert(*hash, *node) as u32;
+            of_nodes[*node] = found.get_or_insert(*hash, *node)? as u32;
             // Different keys can have the same hash. Those nodes look for their class at the next one.
             *hash = hash.wrapping_add(1);
         }

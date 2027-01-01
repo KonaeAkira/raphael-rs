@@ -131,7 +131,7 @@ impl Merged {
         let mut ids = memory.zeroed::<usize>(rows.len())?;
         for (RowId(row), group) in rows.clone() {
             let next = index.count();
-            ids[row] = index.get_or_insert(group, next);
+            ids[row] = index.get_or_insert(group, next)?;
         }
         let count = index.count();
         drop(index);
