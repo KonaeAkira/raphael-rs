@@ -261,6 +261,79 @@ fn next_id(len: usize) -> Result<u32, Refusal> {
 /// The most nodes in a `Batch`.
 const BATCH: usize = 1 << 12;
 
+/// `Batch::expand` collects the moves of this many nodes in the same lists, so that the lists need few
+/// allocations.
+const EXPAND_CHUNK: usize = 1 << 5;
+
+/// Where a move leads before all nodes of a batch have numbers.
+#[derive(Clone, Copy)]
+enum Target {
+    Known(NodeId),
+    /// An index in `Found::new_nodes`.
+    New(u32),
+}
+
+/// The moves of some nodes of a batch. Threads can collect them at the same time, because they only
+/// read the graph.
+struct Found<N, E> {
+    /// The nodes that the graph did not have before the batch, in the order of the moves. A node can
+    /// occur more than once.
+    new_nodes: Buffer<N>,
+    /// The edges of all moves, in the order of the moves.
+    edges: Buffer<E>,
+    moves: Buffer<Outcomes<Target>>,
+    /// Where the moves of each node end in `moves`.
+    ends: Buffer<usize>,
+}
+
+impl<N: Node, E> Found<N, E> {
+    fn new(memory: &MemoryBudget, nodes: usize) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            new_nodes: memory.buffer(0)?,
+            edges: memory.buffer(0)?,
+            moves: memory.buffer(0)?,
+            ends: memory.buffer(nodes)?,
+        })
+    }
+
+    /// Add the moves of the next node.
+    fn push_row(
+        &mut self,
+        node_map: &NodeMap<N>,
+        row: impl IntoIterator<Item = Outcomes<(N, E)>>,
+    ) -> Result<(), Refusal> {
+        // Consecutive outcomes often lead to the same node. Skip the second lookup.
+        let mut last = None;
+        for outcomes in row {
+            let mut target = |found: &mut Self, (to, edge)| {
+                let target = match last {
+                    Some((node, target)) if node == to => target,
+                    _ => found.find(node_map, to)?,
+                };
+                last = Some((to, target));
+                found.edges.push_or_grow(edge)?;
+                Ok::<_, Refusal>(target)
+            };
+            let targets = match outcomes {
+                Outcomes::Single(a) => Outcomes::Single(target(self, a)?),
+                Outcomes::Worst([a, b]) => Outcomes::Worst([target(self, a)?, target(self, b)?]),
+            };
+            self.moves.push_or_grow(targets)?;
+        }
+        self.ends.push(self.moves.len());
+        Ok(())
+    }
+
+    fn find(&mut self, node_map: &NodeMap<N>, node: N) -> Result<Target, Refusal> {
+        if let Some(&id) = node_map.ids.get(&node) {
+            return Ok(Target::Known(id));
+        }
+        let index = next_id(self.new_nodes.len())?;
+        self.new_nodes.push_or_grow(node)?;
+        Ok(Target::New(index))
+    }
+}
+
 /// A graph that the solver explores in batches, for example to prepare something for the next nodes or
 /// to use several threads. [`Graph::explore`] is simpler if it needs neither.
 ///
@@ -298,7 +371,7 @@ pub struct Batch<'a, 's, N, E> {
     graph: &'a mut GraphBuilder<'s, N, E>,
 }
 
-impl<N: Node, E> Batch<'_, '_, N, E> {
+impl<'s, N: Node, E> Batch<'_, 's, N, E> {
     /// In the order in which the graph found them.
     pub fn nodes(&self) -> &[N] {
         let nodes = self.graph.pending();
@@ -310,12 +383,24 @@ impl<N: Node, E> Batch<'_, '_, N, E> {
     ///
     /// # Errors
     ///
-    /// See [`Self::expand_with`].
+    /// The same as [`Self::expand_with`], but this checks `stop` only after the moves of several nodes,
+    /// and the budget counts the collected moves.
     pub fn expand<R>(self, expand: impl Fn(N) -> R + Sync) -> Result<(), BuildError>
     where
-        R: Send + IntoIterator<Item = Outcomes<(N, E)>>,
+        R: IntoIterator<Item = Outcomes<(N, E)>>,
+        E: Send,
     {
-        self.expand_with(expand, Ok)
+        let memory = self.graph.memory.clone();
+        let collect = |node_map: &NodeMap<N>, nodes: &[N]| {
+            let mut found = Found::new(&memory, nodes.len())?;
+            for &node in nodes {
+                found.push_row(node_map, expand(node))?;
+            }
+            Ok::<_, BuildError>(found)
+        };
+        self.expand_chunks(EXPAND_CHUNK, collect, |graph, found| {
+            graph.push_found(found?)
+        })
     }
 
     /// Call `expand` for each node in parallel. Then call `append` for each result, one after the other
@@ -338,15 +423,31 @@ impl<N: Node, E> Batch<'_, '_, N, E> {
         expand: impl Fn(N) -> R + Sync,
         mut append: impl FnMut(R) -> Result<M, BuildError>,
     ) -> Result<(), BuildError> {
+        self.expand_chunks(
+            1,
+            |_, nodes| expand(nodes[0]),
+            |graph, result| graph.push_row(append(result)?),
+        )
+    }
+
+    /// Call `expand` in parallel for each `size` nodes. Then call `add` for each result in the order of
+    /// the nodes.
+    fn expand_chunks<R: Send>(
+        self,
+        size: usize,
+        expand: impl Fn(&NodeMap<N>, &[N]) -> R + Sync,
+        mut add: impl FnMut(&mut GraphBuilder<'s, N, E>, R) -> Result<(), BuildError>,
+    ) -> Result<(), BuildError> {
         self.graph.poisoned = true;
         check_stop(self.graph.stop)?;
-        let nodes = self.nodes();
-        let mut results = self.graph.memory.buffer(nodes.len())?;
-        results.par_extend(nodes.par_iter().map(|&node| expand(node)));
+        let chunks = self.nodes().par_chunks(size);
+        let mut results = self.graph.memory.buffer(chunks.len())?;
+        let node_map = &self.graph.node_map;
+        results.par_extend(chunks.map(|nodes| expand(node_map, nodes)));
         let graph = self.graph;
         check_stop(graph.stop)?;
         for result in results.drain(..) {
-            let added = append(result).and_then(|row| graph.push_row(row));
+            let added = add(graph, result);
             check_stop(graph.stop)?;
             added?;
         }
@@ -411,15 +512,18 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
-            let id = match self.node_map.ids.get(&to) {
-                Some(&id) => id,
-                None => self.add_node(to)?,
-            };
-            self.last = (to, id);
+            self.last = (to, self.find_or_add_node(to)?);
         }
         let id = EdgeId(next_id(self.edges.len())?);
         self.edges.push_or_grow(edge)?;
         Ok((self.last.1, id))
+    }
+
+    fn find_or_add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
+        match self.node_map.ids.get(&node) {
+            Some(&id) => Ok(id),
+            None => self.add_node(node),
+        }
     }
 
     fn add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
@@ -457,6 +561,35 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             self.moves.all.push_or_grow(numbered)?;
         }
         Ok(self.moves.finish_node()?)
+    }
+
+    fn push_found(&mut self, mut found: Found<N, E>) -> Result<(), BuildError> {
+        let mut new_ids = self.memory.buffer(found.new_nodes.len())?;
+        for &node in &found.new_nodes {
+            new_ids.push(self.find_or_add_node(node)?);
+        }
+        let first_edge = self.edges.len();
+        // Check the number of the last edge.
+        next_id(first_edge + found.edges.len().saturating_sub(1))?;
+        for edge in found.edges.drain(..) {
+            self.edges.push_or_grow(edge)?;
+        }
+        let mut edges = (first_edge as u32..).map(EdgeId);
+        let first_move = self.moves.all.len();
+        for &outcomes in &found.moves {
+            let numbered = outcomes.map(|target| {
+                let to = match target {
+                    Target::Known(id) => id,
+                    Target::New(index) => new_ids[index as usize],
+                };
+                (to, edges.next().expect("every edge has a number"))
+            });
+            self.moves.all.push_or_grow(numbered)?;
+        }
+        for end in &found.ends {
+            self.moves.ends.push_or_grow(first_move + end)?;
+        }
+        Ok(())
     }
 
     /// # Panics

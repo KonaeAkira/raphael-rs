@@ -75,6 +75,46 @@ fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
 }
 
 #[test]
+fn nodes_that_several_threads_find_have_the_same_numbers_as_without_threads() {
+    let moves = |node: u32| {
+        (0..=node % 7).map(move |i| {
+            let to = (node * 7 + i) % 10_000 + 1;
+            if i % 3 == 0 {
+                Single((to, i))
+            } else {
+                // The node before is often the one that the last move leads to.
+                Worst([(to - 1, i), ((node + 31 * i) % 10_000, node)])
+            }
+        })
+    };
+    let stop = AtomicFlag::new();
+    let memory = MemoryBudget::unlimited();
+    let serial = Graph::explore(1, 10_001, &memory, &stop, |node, out| {
+        for m in moves(node) {
+            match m {
+                Single((to, edge)) => out.to(to, edge),
+                Worst(pair) => out.worst_of(pair),
+            }
+        }
+    });
+    let mut graph = GraphBuilder::new(1, 10_001, &memory, &stop).unwrap();
+    while let Some(batch) = graph.next_batch() {
+        batch.expand(moves).unwrap();
+    }
+    let [serial, parallel] = [serial.unwrap(), graph.finish()].map(|graph| {
+        let rows = graph.nodes().map(|(&node, row)| {
+            (
+                node,
+                row.map(|m| m.map(|(&to, &edge)| (to, edge))).collect(),
+            )
+        });
+        rows.collect::<Vec<(u32, Vec<_>)>>()
+    });
+    assert!(serial.len() > 5_000);
+    assert_eq!(serial, parallel);
+}
+
+#[test]
 fn the_root_counts_towards_the_limit() {
     let stop = AtomicFlag::new();
     let memory = MemoryBudget::unlimited();
@@ -212,7 +252,7 @@ fn a_node_above_the_limit_needs_no_memory() {
     // The map of the nodes is full with 7 of them, and the budget is too small for a larger one.
     let mut graph = GraphBuilder::new(0, 7, &MemoryBudget::new(400), &stop).unwrap();
     let batch = graph.next_batch().unwrap();
-    let result = batch.expand(|_| (1..8).map(|to| Single((to, ()))));
+    let result = batch.expand_with(|_| (1..8).map(|to| Single((to, ()))), Ok);
     assert_eq!(result, Err(BuildError::Refused(Refusal::TooManyNodes)));
 }
 
