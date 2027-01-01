@@ -706,6 +706,26 @@ fn may_have_walk_matches_brute_force() {
 }
 
 #[test]
+fn a_walk_needs_a_budget_that_fits_in_u16() {
+    let stop = AtomicFlag::new();
+    let graph = Graph::explore(0, 2, &MemoryBudget::unlimited(), &stop, |node, out| {
+        if node == 0 {
+            out.to(1, ());
+        }
+    });
+    let graph = graph.unwrap();
+    // The move gives back 1, which the largest budget must have room for.
+    let answer = |budget| {
+        graph.may_have_walk(at(0, budget, 1), &scratch(&stop), |_, (), _| {
+            (Cost::new(-1), Cover::new(1, End::Allowed))
+        })
+    };
+    let most = i32::from(u16::MAX) - 1;
+    assert_eq!(answer(most), Ok(MayHaveWalk::Yes));
+    assert_eq!(answer(most + 1), Err(Refusal::TooLarge.into()));
+}
+
+#[test]
 fn stand_ins_are_never_too_low() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(4);

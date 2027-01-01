@@ -5,7 +5,6 @@ use crate::{
     most_cover::{self, Merged},
     stages::read_edges,
 };
-use std::num::TryFromIntError;
 
 /// The answer of `Graph::may_have_walk`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,6 +21,11 @@ impl<N: Node, E> Graph<N, E> {
     /// that give budget back. It takes both outcomes of a move for moves of their own and lets a walk
     /// end with every move, and it does not look for a walk if the demand is 0. So it can miss that a
     /// position has no complete walk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::CheapCycle`] if a cycle gives budget back, and [`Refusal::TooLarge`] if the
+    /// budget and what a walk can get back are more than `u16::MAX` together.
     ///
     /// # Panics
     ///
@@ -51,19 +55,19 @@ impl<N: Node, E> Graph<N, E> {
             .min()
             .expect("a walk reaches `start`");
         let shift = |NodeId(node): NodeId| spent[node as usize].map(|spent| spent + refund);
-        let highest = i64::from(from.budget) + refund;
+        let highest = u16::try_from(i64::from(from.budget) + refund);
+        let highest = highest.map_err(|_| Refusal::TooLarge)?;
         let shifted = |node, (to, EdgeId(edge)): (NodeId, EdgeId)| {
             let (cost, cover) = edges[edge as usize];
             let [before, after] = [shift(node)?, shift(to)?];
             let needs = i64::from(cost.needs) + before;
             // No walk has the budget for a move that is left out here.
-            (needs <= highest).then(|| {
-                Ok::<_, TryFromIntError>(most_cover::Move {
-                    child: most_cover::RowId(to.0 as usize),
-                    cover: cover.demand.clamp(0, u16::MAX.into()) as u16,
-                    cost: u16::try_from(i64::from(cost.spends) + before - after)?,
-                    needs: u16::try_from(needs)?,
-                })
+            // The cost of the others is at least 0 and at most `needs`, so both numbers fit.
+            (needs <= highest.into()).then(|| most_cover::Move {
+                child: most_cover::RowId(to.0 as usize),
+                cover: cover.demand.clamp(0, u16::MAX.into()) as u16,
+                cost: (i64::from(cost.spends) + before - after) as u16,
+                needs: needs as u16,
             })
         };
         let moves_of = |most_cover::RowId(node)| {
@@ -72,23 +76,16 @@ impl<N: Node, E> Graph<N, E> {
             let shifted = &shifted;
             outcomes.filter_map(move |&outcome| shifted(node, outcome))
         };
-        let mut all = (0..moves.len()).flat_map(|node| moves_of(most_cover::RowId(node)));
-        if all.any(|m| m.is_err()) {
-            return Err(Refusal::TooLarge.into());
-        }
         // `Merged` answers for the first row.
         let mut order = memory.collect(0..moves.len())?;
         order.swap(0, start);
         let rows = order.iter().map(|&node| (most_cover::RowId(node), node));
-        let merged = Merged::new(memory, rows, edges.len(), |row| {
-            moves_of(row).map(|m| m.expect("the numbers of every move fit"))
-        })?;
+        let merged = Merged::new(memory, rows, edges.len(), moves_of)?;
         // The tables of `reaches` are the peak of this function.
         drop((edges, spent, counted));
         let demand = from.demand.max(0) as usize;
-        let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
         let reaches = scratch.run(memory, |memory| {
-            merged.reaches(demand, highest, memory, scratch.stop)
+            merged.reaches(demand, highest.into(), memory, scratch.stop)
         })?;
         Ok(if reaches {
             MayHaveWalk::Yes
