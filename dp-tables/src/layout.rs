@@ -61,6 +61,14 @@ pub(crate) struct Layer {
     pub stored: Strip,
 }
 
+impl Layer {
+    /// The number of cells of the group that begins with this layer, or `usize::MAX` if it is larger. The
+    /// first layer of a group has the most rows.
+    pub fn group_cells(&self) -> usize {
+        self.rows.saturating_mul(self.stored.width)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Layout {
     pub layers: Buffer<Layer>,
@@ -115,8 +123,7 @@ impl Layout {
     /// The number of cells of each group, or `usize::MAX` if it is larger.
     pub fn group_cells(&self) -> impl Iterator<Item = usize> {
         let groups = self.layers.chunk_by(|a, b| a.group == b.group);
-        // The first layer of a group has the most rows.
-        groups.map(|group| group[0].rows.saturating_mul(group[0].stored.width))
+        groups.map(|group| group[0].group_cells())
     }
 
     pub fn bytes(&self) -> usize {

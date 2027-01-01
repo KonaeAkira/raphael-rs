@@ -184,9 +184,8 @@ impl Case {
         // Each thread, and the one that waits for them, can have lists with the moves of one node.
         // `earns` needs the most, about 64 bytes for each move.
         let threads = std::thread::available_parallelism().map_or(1, usize::from) + 1;
-        // A layer takes 72 bytes in every copy of a plan. `steps` has several copies at once. `fill`
-        // needs the most, about 270 bytes for each layer.
-        SLACK + 64 * threads * self.moves as usize + 300 * usize::from(self.budget)
+        // `reserve` has a list with the buffers of the layers, which takes 40 bytes for each layer.
+        SLACK + 64 * threads * self.moves as usize + 64 * usize::from(self.budget)
     }
 
     /// The moves of a node, which are all different. The first one makes every node reachable.
@@ -350,11 +349,16 @@ fn every_allocation_that_grows_is_counted() {
     });
     let large: Vec<_> = large.collect();
     for case in &large {
-        assert_eq!(
-            case.run(usize::MAX).1,
-            Ok(()),
-            "{case:?} does not take every step"
-        );
+        let (steps, result) = case.run(usize::MAX);
+        assert_eq!(result, Ok(()), "{case:?} does not take every step");
+        let most = steps.iter().map(|&(_, uncounted)| uncounted).max();
+        if case.budget == 1000 {
+            let (most, slack) = (most.unwrap(), case.slack());
+            assert!(
+                slack < 4 * most,
+                "{slack} bytes hide mistakes, {most} are enough"
+            );
+        }
     }
     for case in random.chain(large) {
         // The second budget is often too small.

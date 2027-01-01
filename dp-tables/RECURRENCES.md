@@ -739,8 +739,8 @@ that a solver can try a smaller table.
 
 Nodes and edges cannot own memory that is not counted. Some things are not
 counted: the results of a batch until their moves are in the graph, a few
-numbers for each amount of budget while a plan is made, and two bytes for
-each row while `reserve` runs.
+numbers for each amount of budget while a plan is made or a table is
+filled, and two bytes for each row while `reserve` runs.
 
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution

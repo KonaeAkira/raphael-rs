@@ -23,7 +23,8 @@ pub struct Estimate {
     pub cells: usize,
     /// The table after the fill, without `shared_bytes`.
     pub own_bytes: usize,
-    /// The parts that other tables of the same `Shape` also use.
+    /// What the clones of the plan and their tables also use, without the `NodeMap`. It is a part of
+    /// `Shape::bytes`, except for the list of layers if `Plan::share_budgets` made a new one.
     pub shared_bytes: usize,
     /// Everything during the fill: cells, moves, buffers and the shared parts.
     pub peak_bytes: usize,
@@ -194,6 +195,24 @@ impl<N: Node> Rows<N> {
     }
 }
 
+/// Who writes the first values to the memory of the cells.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum FirstWrite {
+    /// The operating system zeroes new memory when a thread first writes to it, so the threads that fill
+    /// the rows share that work.
+    System,
+    /// In WebAssembly the allocator would write the zeros, so the fill writes its own values instead.
+    Fill,
+}
+
+impl FirstWrite {
+    pub const DEFAULT: Self = if cfg!(target_family = "wasm") {
+        Self::Fill
+    } else {
+        Self::System
+    };
+}
+
 /// A table that is not filled. A plan is cheap to clone, so a solver can keep several.
 pub struct Plan<N, C: Encoding> {
     pub(crate) cells: C,
@@ -208,6 +227,7 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) window: Arc<OnceLock<Window>>,
     /// See `Plan::task_cells`.
     pub(crate) task_cells: usize,
+    pub(crate) first_write: FirstWrite,
     /// The memory of the graph. It does not count what `window` uses for a moment, which is 2 bytes for
     /// each row.
     pub(crate) memory: MemoryBudget,
@@ -226,6 +246,7 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             most_demand: self.most_demand,
             window: Arc::clone(&self.window),
             task_cells: self.task_cells,
+            first_write: self.first_write,
             memory: self.memory.clone(),
         }
     }
@@ -355,14 +376,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// The memory for the cells of these groups of layers.
     fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Buffer<C::Cell>>, OutOfMemory> {
         let cells = self.layout.group_cells();
-        // The operating system zeroes new memory when a thread first writes to it, so the threads
-        // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
-        let group = |cells: usize| {
-            if cfg!(not(target_family = "wasm")) {
-                self.memory.zeroed(cells)
-            } else {
-                self.memory.buffer(cells)
-            }
+        let group = |cells: usize| match self.first_write {
+            FirstWrite::System => self.memory.zeroed(cells),
+            FirstWrite::Fill => self.memory.buffer(cells),
         };
         cells
             .take(groups.end)
@@ -607,13 +623,6 @@ impl<N: Node, C: Encoding> Table<N, C> {
         self.groups.bytes() + self.groups.iter().map(Buffer::bytes).sum::<usize>()
     }
 
-    /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
-    /// which the tables of all shapes share. A solver that adds up several tables counts it once, or
-    /// not at all if it counts `Shape::bytes`.
-    pub fn shared_bytes(&self) -> usize {
-        self.rows.bytes() + self.layout.bytes()
-    }
-
     /// `index` is `Place::index`. Return `None` if the layer leaves out the demand.
     pub(crate) fn cell(&self, layer: usize, index: u32, demand: usize) -> Option<C::Cell> {
         let Layer {
@@ -647,33 +656,28 @@ impl<N: Node, C: Encoding> Table<N, C> {
             if stop.is_set() {
                 return Err(Interrupted);
             }
-            let Layer {
-                rows,
-                group,
-                stored,
-                ..
-            } = self.layout.layers[t];
+            let layer = self.layout.layers[t];
             if let Some(buffers) = &mut buffers {
-                let mut layer = buffers.next();
-                plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
-                if group == self.groups.len() {
+                let mut values = buffers.next();
+                plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut values);
+                if layer.group == self.groups.len() {
                     let mut cells = next_group();
                     // `new_groups` returns either all cells or none.
                     if cells.is_empty() {
-                        let size = rows * stored.width();
                         // Use all threads, because this is the first write to the memory.
-                        cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
+                        let nothing = rayon::iter::repeat_n(plan.nothing(), layer.group_cells());
+                        cells.par_extend(nothing);
                     }
                     self.groups.push(cells);
-                    self.store_first(t, &layer, plan);
+                    self.store_first(t, &values, plan);
                 } else {
-                    self.raise(t, &layer, plan);
+                    self.raise(t, &values, plan);
                 }
-                buffers.push(layer, t, &self.layout);
+                buffers.push(values, t, &self.layout);
             } else {
-                let mut layer = next_group();
-                plan.fill_layer(t, rows, self.groups.iter().rev(), &mut layer);
-                self.groups.push(layer);
+                let mut cells = next_group();
+                plan.fill_layer(t, layer.rows, self.groups.iter().rev(), &mut cells);
+                self.groups.push(cells);
             }
             self.filled += 1;
         }

@@ -8,7 +8,7 @@ use crate::{
     layout::{Layout, Strip},
     memory::{Buffer, Counted, MemoryBudget, OutOfMemory},
     most_cover::{self, Merged, Reach},
-    table::{NodeLayers, Place, Plan, Rows},
+    table::{FirstWrite, NodeLayers, Place, Plan, Rows},
 };
 use rayon::prelude::*;
 use rustc_hash::FxHasher;
@@ -582,7 +582,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     }
 
     /// The memory of this shape, without `cost_and_cover_bytes`. With `MoveStorage::SharedShape`, this
-    /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
+    /// has the moves of all its tables.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
         self.owners.bytes() + self.packing.rows.bytes() + self.layout.bytes() + moves
@@ -778,6 +778,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             most_demand: packing.demand.into(),
             window: Arc::default(),
             task_cells: TASK_CELLS,
+            first_write: FirstWrite::DEFAULT,
             memory: memory.clone(),
         })
     }

@@ -90,9 +90,8 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
         let uncounted = bytes - table.own_bytes();
         (table, uncounted)
     };
-    let (first, first_table) = table(&exact);
+    let (_first, first_table) = table(&exact);
     let (_second, second_table) = table(&free);
-    assert!(first.table().shared_bytes() <= exact.bytes());
     let shapes = [
         exact_bytes - exact.bytes() - exact.cost_and_cover_bytes(),
         free_bytes - free.bytes(),

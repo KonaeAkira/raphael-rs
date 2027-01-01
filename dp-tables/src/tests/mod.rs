@@ -11,6 +11,7 @@ use crate::{
     memory::MemoryBudget,
     one,
     stages::{self, read_edges},
+    table::FirstWrite,
 };
 use brute_force::{Edge, Problem, Question};
 use costed::Costed;
@@ -890,20 +891,23 @@ fn keys_with_equal_hashes_get_different_classes() {
         fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
     }
     let memory = MemoryBudget::unlimited();
-    let keys = [3, 1, 3, 2, 1, 2, 3, 3];
-    let split = |is_alone: fn(usize) -> bool| {
+    let split = |keys: &[u32], is_alone: fn(usize) -> bool| {
         let key = |node| std::iter::once(Key(keys[node]));
         let classes = stages::split(&memory, keys.len(), is_alone, key).unwrap();
         (classes.of_nodes.to_vec(), classes.firsts.to_vec())
     };
+    let keys = [3, 1, 3, 2, 1, 2, 3, 3];
     assert_eq!(
-        split(|_| false),
+        split(&keys, |_| false),
         (vec![0, 1, 0, 2, 1, 2, 0, 0], vec![0, 1, 3])
     );
     assert_eq!(
-        split(|node| node == 2),
+        split(&keys, |node| node == 2),
         (vec![0, 1, 2, 3, 1, 3, 0, 0], vec![0, 1, 2, 3])
     );
+    // A hash map has room for exactly 7 entries.
+    let keys = [0, 1, 2, 3, 4, 5, 6];
+    assert_eq!(split(&keys, |_| false), (keys.to_vec(), (0..7).collect()));
 }
 
 /// Nodes 1 and 2 are equal, so the two moves of the root become one.
@@ -1043,6 +1047,27 @@ fn fill<C: Encoding>(plan: &Plan<usize, C>) -> Table<usize, C> {
     plan.reserve().unwrap().fill(&AtomicFlag::new()).unwrap()
 }
 
+#[test]
+fn first_write_changes_no_bound() {
+    for_random_shapes(13, 100, |graph, shape| {
+        let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
+        for amounts in 1..=3 {
+            let mut plan = (plan.clone())
+                .share_budgets(NonZeroUsize::new(amounts).unwrap())
+                .unwrap();
+            let tables = [FirstWrite::System, FirstWrite::Fill].map(|first_write| {
+                plan.first_write = first_write;
+                fill(&plan)
+            });
+            let [system, own] = &tables;
+            assert_eq!(system.own_bytes(), own.own_bytes());
+            for position in all_positions(graph) {
+                assert_eq!(system.bound(position), own.bound(position), "{position:?}");
+            }
+        }
+    });
+}
+
 /// The buffers must give the values of a table that reads its own layers.
 #[test]
 fn buffers_change_no_value() {
@@ -1097,7 +1122,8 @@ fn shared_budgets_are_the_best_of_their_group() {
     for_random_shapes(10, 200, |graph, shape| {
         let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
         let table = fill(&plan);
-        for amounts in 1..=4 {
+        // The last ones are more than the layers of most tables.
+        for amounts in 1..=10 {
             let shared = (plan.clone())
                 .share_budgets(NonZeroUsize::new(amounts).unwrap())
                 .unwrap();
@@ -1348,8 +1374,10 @@ fn estimate_matches_the_table() {
                 let estimate = plan.estimate();
                 let table = fill(&plan);
                 assert_eq!(estimate.own_bytes, table.own_bytes());
-                assert_eq!(estimate.shared_bytes, table.shared_bytes());
-                assert_eq!(estimate.budget_rounding, amounts - 1);
+                let amounts = NonZeroUsize::new(amounts).unwrap();
+                let cell_bytes = shape.cell_bytes::<Points>(amounts).unwrap();
+                assert_eq!(cell_bytes, estimate.cells * size_of::<i32>());
+                assert_eq!(estimate.budget_rounding, amounts.get() - 1);
                 let reserved = plan.reserve().unwrap();
                 let buffers = reserved.buffers.as_ref().map_or(0, Buffers::bytes);
                 let moves = plan.moves.bytes();
