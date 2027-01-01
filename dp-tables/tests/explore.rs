@@ -17,7 +17,7 @@ fn explore_batches<R: Send, I: Iterator<Item = Outcomes<(u32, ())>>>(
     while let Some(batch) = graph.next_batch() {
         batch.expand_with(&expand, |result| Ok(append(result)))?;
     }
-    Ok(graph.finish())
+    Ok(graph.finish()?)
 }
 
 fn moves(node: u8) -> Vec<Outcomes<(u8, u8)>> {
@@ -64,7 +64,7 @@ fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
         batch.expand_with(expand, append).unwrap();
     }
     assert_eq!(appended, order);
-    for graph in [serial, parallel.finish()] {
+    for graph in [serial, parallel.finish().unwrap()] {
         assert_eq!(graph.node_count(), order.len());
         for ((&node, row), expected) in graph.nodes().zip(order) {
             assert_eq!(node, expected);
@@ -101,7 +101,7 @@ fn nodes_that_several_threads_find_have_the_same_numbers_as_without_threads() {
     while let Some(batch) = graph.next_batch() {
         batch.expand(moves).unwrap();
     }
-    let [serial, parallel] = [serial.unwrap(), graph.finish()].map(|graph| {
+    let [serial, parallel] = [serial.unwrap(), graph.finish().unwrap()].map(|graph| {
         let rows = graph.nodes().map(|(&node, row)| {
             (
                 node,
@@ -171,7 +171,7 @@ fn a_large_level_has_several_batches() {
             .expand(|node| row(node).map(|to| Single((to, ()))))
             .unwrap();
     }
-    assert_eq!(graph.finish().node_count(), 10_001);
+    assert_eq!(graph.finish().unwrap().node_count(), 10_001);
     assert_eq!(sizes, [1, 4096, 4096, 1808]);
     assert!(nodes.into_iter().eq(0..10_001));
 }
@@ -193,7 +193,8 @@ fn a_graph_with_unexpanded_nodes_does_not_finish() {
     let stop = AtomicFlag::new();
     GraphBuilder::<_, ()>::new(0, 1, &MemoryBudget::unlimited(), &stop)
         .unwrap()
-        .finish();
+        .finish()
+        .unwrap();
 }
 
 #[test]
@@ -233,7 +234,7 @@ fn a_graph_does_not_finish_after_an_interruption_even_with_all_moves() {
     };
     let result = graph.next_batch().unwrap().expand_with(|_| (), append);
     assert_eq!(result, Err(BuildError::Interrupted));
-    graph.finish();
+    graph.finish().unwrap();
 }
 
 #[test]

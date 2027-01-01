@@ -226,7 +226,7 @@ impl Case {
             while let Some(batch) = graph.next_batch() {
                 batch.expand(|node| self.moves(node).into_iter().map(Outcomes::Single))?;
             }
-            return Ok(graph.finish());
+            return Ok(graph.finish()?);
         }
         Graph::explore(0, usize::MAX, memory, stop, |node, out| {
             for (to, edge) in self.moves(node) {

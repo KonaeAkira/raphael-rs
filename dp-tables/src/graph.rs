@@ -261,6 +261,59 @@ fn next_id(len: usize) -> Result<u32, Refusal> {
 /// The most nodes in a `Batch`.
 const BATCH: usize = 1 << 12;
 
+/// The most items in a part of `InParts`.
+const PART: usize = 1 << 14;
+
+/// A list that grows without moving its items. A `Buffer` copies all items each time, and it then needs
+/// memory for both copies.
+struct InParts<T> {
+    full: Vec<Buffer<T>>,
+    /// The number of items in `full`.
+    before: usize,
+    last: Buffer<T>,
+}
+
+impl<T> InParts<T> {
+    fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            full: Vec::new(),
+            before: 0,
+            last: memory.buffer(0)?,
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.before + self.last.len()
+    }
+
+    #[inline]
+    fn push(&mut self, memory: &MemoryBudget, item: T) -> Result<(), OutOfMemory> {
+        if self.last.is_full() {
+            self.start_part(memory)?;
+        }
+        self.last.push(item);
+        Ok(())
+    }
+
+    #[cold]
+    fn start_part(&mut self, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
+        let len = self.len();
+        let next = memory.buffer(len.clamp(4, PART))?;
+        self.full.push(std::mem::replace(&mut self.last, next));
+        self.before = len;
+        Ok(())
+    }
+
+    /// Copy the items to one buffer. This frees each part after its items are copied.
+    fn join(self, memory: &MemoryBudget) -> Result<Buffer<T>, OutOfMemory> {
+        let mut all = memory.buffer(self.len())?;
+        for mut part in self.full.into_iter().chain([self.last]) {
+            all.extend(part.drain(..));
+        }
+        Ok(all)
+    }
+}
+
 /// `Batch::expand` collects the moves of this many nodes in the same lists, so that the lists need few
 /// allocations.
 const EXPAND_CHUNK: usize = 1 << 5;
@@ -344,17 +397,19 @@ impl<N: Node, E> Found<N, E> {
 /// while let Some(batch) = graph.next_batch() {
 ///     batch.expand(|node| (2 * node..2 * node + 2).filter(|&to| to <= 20).map(|to| Single((to, ()))))?;
 /// }
-/// assert_eq!(graph.finish().node_count(), 20);
+/// assert_eq!(graph.finish()?.node_count(), 20);
 /// # Ok::<_, dp_tables::BuildError>(())
 /// ```
 pub struct GraphBuilder<'s, N, E> {
     memory: MemoryBudget,
     stop: &'s AtomicFlag,
-    /// In the order in which they were found. Those without moves in `moves` are not expanded yet.
+    /// In the order in which they were found. Those without an end in `ends` are not expanded yet.
     nodes: Buffer<N>,
     node_map: NodeMap<N>,
-    edges: Buffer<E>,
-    moves: NodeMoves,
+    edges: InParts<E>,
+    moves: InParts<Outcomes<(NodeId, EdgeId)>>,
+    /// See `NodeMoves::ends`.
+    ends: Buffer<usize>,
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
     limit: usize,
@@ -483,8 +538,9 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             stop,
             nodes: memory.collect([root].into_iter())?,
             node_map,
-            edges: memory.buffer(0)?,
-            moves: NodeMoves::new(memory, 0, 0)?,
+            edges: InParts::new(memory)?,
+            moves: InParts::new(memory)?,
+            ends: memory.collect([0].into_iter())?,
             last: first,
             limit,
             poisoned: false,
@@ -506,7 +562,7 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
     }
 
     fn pending(&self) -> &[N] {
-        &self.nodes[self.moves.len()..]
+        &self.nodes[self.ends.len() - 1..]
     }
 
     #[inline]
@@ -515,7 +571,7 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             self.last = (to, self.find_or_add_node(to)?);
         }
         let id = EdgeId(next_id(self.edges.len())?);
-        self.edges.push_or_grow(edge)?;
+        self.edges.push(&self.memory, edge)?;
         Ok((self.last.1, id))
     }
 
@@ -558,9 +614,9 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
                 Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
             };
-            self.moves.all.push_or_grow(numbered)?;
+            self.moves.push(&self.memory, numbered)?;
         }
-        Ok(self.moves.finish_node()?)
+        Ok(self.ends.push_or_grow(self.moves.len())?)
     }
 
     fn push_found(&mut self, mut found: Found<N, E>) -> Result<(), BuildError> {
@@ -572,10 +628,10 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         // Check the number of the last edge.
         next_id(first_edge + found.edges.len().saturating_sub(1))?;
         for edge in found.edges.drain(..) {
-            self.edges.push_or_grow(edge)?;
+            self.edges.push(&self.memory, edge)?;
         }
         let mut edges = (first_edge as u32..).map(EdgeId);
-        let first_move = self.moves.all.len();
+        let first_move = self.moves.len();
         for &outcomes in &found.moves {
             let numbered = outcomes.map(|target| {
                 let to = match target {
@@ -584,33 +640,39 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
                 };
                 (to, edges.next().expect("every edge has a number"))
             });
-            self.moves.all.push_or_grow(numbered)?;
+            self.moves.push(&self.memory, numbered)?;
         }
         for end in &found.ends {
-            self.moves.ends.push_or_grow(first_move + end)?;
+            self.ends.push_or_grow(first_move + end)?;
         }
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// Returns [`OutOfMemory`] if the budget has no room for a copy of the edges or the moves.
+    ///
     /// # Panics
     ///
     /// Panics if a node is not expanded, or if a batch returned an error.
-    pub fn finish(mut self) -> Graph<N, E> {
+    pub fn finish(mut self) -> Result<Graph<N, E>, OutOfMemory> {
         self.assert_usable();
         assert!(self.pending().is_empty(), "a node is not expanded");
         self.nodes.shrink_to_fit();
-        self.edges.shrink_to_fit();
-        self.moves.shrink_to_fit();
+        self.ends.shrink_to_fit();
         let parts = Parts {
             nodes: self.nodes,
             node_map: Arc::new(self.node_map),
-            edges: self.edges,
-            moves: self.moves,
+            edges: self.edges.join(&self.memory)?,
+            moves: NodeMoves {
+                all: self.moves.join(&self.memory)?,
+                ends: self.ends,
+            },
             memory: self.memory,
         };
-        Graph {
+        Ok(Graph {
             parts: Arc::new(parts),
-        }
+        })
     }
 }
 
@@ -665,7 +727,7 @@ impl<N: Node, E> Graph<N, E> {
             check_stop(stop)?;
             result?;
         }
-        Ok(graph.finish())
+        Ok(graph.finish()?)
     }
 
     /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
@@ -847,7 +909,7 @@ mod tests {
         let stop = crate::AtomicFlag::new();
         let mut graph = GraphBuilder::new((), 1, &memory, &stop).unwrap();
         // Unit edges let us exercise the actual limit without allocating storage for them.
-        graph.edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
+        graph.edges.before = u32::MAX as usize - 1;
         let edge = ((), ());
         assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
         assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));

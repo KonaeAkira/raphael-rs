@@ -589,9 +589,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 }
                 batch.expand(|node| expand(self, node, &sources.of_views[&node.buffs]))?;
             }
-            // `finish` needs memory to shrink the graph.
+            // `finish` needs memory to copy the graph.
             drop(sources);
-            return Ok(graph.finish());
+            return Ok(graph.finish()?);
         }
     }
 
