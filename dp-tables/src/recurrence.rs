@@ -512,7 +512,10 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
     /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
     /// each budget needs. A group whose nodes cover different amounts makes the table wider than
     /// necessary. The crate never puts nodes with different shifts in one group.
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Result<Self, OutOfMemory> {
+    pub fn reach_group<G: Copy + Eq + Hash>(
+        self,
+        group: impl Fn(&N) -> G,
+    ) -> Result<Self, OutOfMemory> {
         Ok(Self {
             schedule: self.schedule.reach_group(group)?,
             ..self

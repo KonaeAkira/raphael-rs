@@ -7,7 +7,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use crate::actions::ActionCombo;
-use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, Reservation};
+use dp_tables::memory::{Buffer, ChunkList, Counted, MemoryBudget, OutOfMemory, Reservation};
 
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -194,7 +194,7 @@ pub(super) struct Layer<L> {
     groups: [ChunkList<L>; GROUPS],
 }
 
-impl<L> Layer<L> {
+impl<L: Counted> Layer<L> {
     fn new(memory: &MemoryBudget) -> Self {
         Self {
             groups: std::array::from_fn(|_| ChunkList::new(memory)),

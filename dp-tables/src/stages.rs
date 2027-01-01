@@ -6,7 +6,7 @@ use crate::{
     fill::{MoveList, Moves, TASK_CELLS},
     graph::{EdgeId, KnownNode, NODES_PER_TASK, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
-    memory::{Buffer, MemoryBudget, OutOfMemory},
+    memory::{Buffer, Counted, MemoryBudget, OutOfMemory},
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
@@ -153,7 +153,7 @@ impl Scratch<'_> {
 }
 
 /// `read` for every edge, in the order of `EdgeId`.
-pub(crate) fn read_edges<N: Node, E, T>(
+pub(crate) fn read_edges<N: Node, E, T: Counted>(
     graph: &Graph<N, E>,
     read: impl Fn(&N, &E, &N) -> T,
 ) -> Result<Buffer<T>, OutOfMemory> {
@@ -407,7 +407,10 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         Ok(self)
     }
 
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Result<Self, OutOfMemory> {
+    pub fn reach_group<G: Copy + Eq + Hash>(
+        self,
+        group: impl Fn(&N) -> G,
+    ) -> Result<Self, OutOfMemory> {
         let count = self.graph.parts.nodes.len();
         let mut first = self.memory().map(count)?;
         let nodes = (0..count as u32).map(NodeId);

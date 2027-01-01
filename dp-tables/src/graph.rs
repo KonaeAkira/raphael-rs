@@ -1,7 +1,7 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{
     AtomicFlag, BuildError, Refusal,
-    memory::{Buffer, ChunkList, CountedMap, MemoryBudget, OutOfMemory},
+    memory::{Buffer, ChunkList, Counted, CountedMap, MemoryBudget, OutOfMemory},
     stages::{Classes, split, split_by_children},
 };
 use rayon::{iter::repeat_n, prelude::*};
@@ -262,7 +262,7 @@ struct Found<N, E> {
     ends: Buffer<usize>,
 }
 
-impl<N: Node, E> Found<N, E> {
+impl<N: Node, E: Counted> Found<N, E> {
     fn new(memory: &MemoryBudget, nodes: usize) -> Result<Self, OutOfMemory> {
         Ok(Self {
             new_nodes: memory.buffer(0)?,
@@ -349,7 +349,7 @@ pub struct Batch<'a, 's, N, E> {
     graph: &'a mut GraphBuilder<'s, N, E>,
 }
 
-impl<'s, N: Node, E> Batch<'_, 's, N, E> {
+impl<'s, N: Node, E: Counted> Batch<'_, 's, N, E> {
     /// In the order in which the graph found them.
     pub fn nodes(&self) -> &[N] {
         let nodes = self.graph.pending();
@@ -420,7 +420,7 @@ impl<'s, N: Node, E> Batch<'_, 's, N, E> {
         self.graph.poisoned = true;
         check_stop(self.graph.stop)?;
         let chunks = self.nodes().par_chunks(size);
-        let mut results = self.graph.memory.buffer(chunks.len())?;
+        let mut results = self.graph.memory.list(chunks.len())?;
         let node_map = &self.graph.node_map;
         results.par_extend(chunks.map(|nodes| expand(node_map, nodes)));
         let graph = self.graph;
@@ -435,7 +435,7 @@ impl<'s, N: Node, E> Batch<'_, 's, N, E> {
     }
 }
 
-impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
+impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
     /// A graph with only the root. The graph keeps a clone of `memory`, as in [`Graph::explore`].
     ///
     /// # Errors
@@ -608,7 +608,7 @@ impl<N: Node, E> Graph<N, E> {
     /// and scores.
     ///
     /// The graph keeps a clone of `memory`. The later stages and the tables take their memory from it
-    /// too. It does not count what a node or an edge allocates.
+    /// too.
     ///
     /// # Errors
     ///
@@ -624,7 +624,7 @@ impl<N: Node, E> Graph<N, E> {
         mut expand: impl FnMut(N, &mut Moves<N, E>),
     ) -> Result<Self, BuildError>
     where
-        E: PartialEq,
+        E: Counted + PartialEq,
     {
         let mut graph = GraphBuilder::new(root, limit, memory, stop)?;
         let mut found = Moves(Vec::new());
@@ -645,7 +645,7 @@ impl<N: Node, E> Graph<N, E> {
     pub fn merge_equal(&self) -> Result<Self, OutOfMemory>
     where
         N: Send + Sync,
-        E: Clone + Eq + Hash + Send + Sync,
+        E: Counted + Clone + Eq + Hash + Send + Sync,
     {
         let Parts {
             nodes,

@@ -13,7 +13,7 @@ use crate::{
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, GraphBuilder, Outcomes, Place, Plan, Position,
     Recurrence, Refusal, Scratch, Table as Filled,
-    memory::{CountedMap, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
+    memory::{Buffer, Counted, CountedMap, MemoryBudget, OutOfMemory},
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -295,23 +295,20 @@ pub(super) struct SourceBuffs {
 
 /// What `Explorer::sources` found for one view.
 struct Sources {
-    list: Vec<SourceBuffs>,
+    list: Buffer<SourceBuffs>,
     /// In the order of `BUFFS`.
     found: [Found; BUFFS.len()],
 }
 
 /// The sources of all views that an exploration has found.
 struct KnownSources {
-    of_views: CountedMap<Effects, Vec<SourceBuffs>>,
-    /// The memory of the lists in `of_views`.
-    of_lists: Reservation,
+    of_views: CountedMap<Effects, Buffer<SourceBuffs>>,
 }
 
 impl KnownSources {
     fn new(memory: &MemoryBudget) -> Self {
         Self {
             of_views: CountedMap::new(memory),
-            of_lists: Reservation::empty(memory),
         }
     }
 
@@ -425,7 +422,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     /// The first rule does not hold for Quick Innovation with `backload_progress`, see `BuffUse::fewer`.
     ///
     /// This needs a function that treats the buff the same everywhere. `explore` starts again if it finds another one.
-    fn sources(&self, node: Effects) -> Sources {
+    fn sources(&self, node: Effects, memory: &MemoryBudget) -> Result<Sources, OutOfMemory> {
         // One place where the function is uneven is enough.
         let mut found = self.buffs.each_ref().map(|buff| Found {
             used_fewer: false,
@@ -475,11 +472,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             sources.drain(..count);
         }
         // The function can leave out a buff only together with another one.
-        let mut list = Vec::with_capacity(sources.len());
+        let mut list = memory.buffer(sources.len())?;
         list.extend(sources.into_iter().map(|buffs| self.source(buffs)));
         list.retain(|source| source.view.buffs == node);
         self.note_uneven(&list, &mut found);
-        Sources { list, found }
+        Ok(Sources { list, found })
     }
 
     /// Notes the buffs of which `sources` needs all values, because the function does not treat them the
@@ -537,6 +534,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         &mut self,
         nodes: &[State],
         known: &mut KnownSources,
+        memory: &MemoryBudget,
     ) -> Result<Prepared, OutOfMemory> {
         let mut new: Vec<_> = nodes.iter().map(|node| node.buffs).collect();
         new.retain(|buffs| known.of_views.get(buffs).is_none());
@@ -546,9 +544,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             return Ok(Prepared::Enough);
         }
         known.of_views.try_reserve(new.len())?;
-        let sources: Vec<_> = new.par_iter().map(|&buffs| self.sources(buffs)).collect();
-        let lists: usize = sources.iter().map(|of_view| vec_bytes(&of_view.list)).sum();
-        (known.of_lists).try_resize(known.of_lists.bytes() + lists)?;
+        let sources = new.par_iter().map(|&buffs| self.sources(buffs, memory));
+        let sources: Vec<_> = sources.collect::<Result<_, _>>()?;
         for (view, of_view) in new.into_iter().zip(sources) {
             known.of_views.insert(view, of_view.list);
             for (buff, found) in self.buffs.iter_mut().zip(of_view.found) {
@@ -568,7 +565,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
     /// node.
-    pub(super) fn explore<E: Send, R: IntoIterator<Item = Outcomes<(State, E)>>>(
+    pub(super) fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(State, E)>>>(
         &mut self,
         node_limit: usize,
         memory: &MemoryBudget,
@@ -579,7 +576,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let mut sources = KnownSources::new(memory);
             let mut graph = GraphBuilder::new(self.root(), node_limit, memory, stop)?;
             while let Some(batch) = graph.next_batch() {
-                match self.find_sources(batch.nodes(), &mut sources)? {
+                match self.find_sources(batch.nodes(), &mut sources, memory)? {
                     Prepared::Enough => {}
                     Prepared::NeedsMoreValues => continue 'again,
                 }

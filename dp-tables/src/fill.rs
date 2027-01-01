@@ -40,7 +40,7 @@ pub(crate) struct MoveList<W> {
     most_cost: usize,
 }
 
-impl<W> MoveList<W> {
+impl<W: Copy> MoveList<W> {
     /// An empty list with room for this many rows and moves.
     pub fn with_room(
         memory: &MemoryBudget,

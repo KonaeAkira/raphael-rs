@@ -28,7 +28,7 @@ impl From<TryReserveError> for OutOfMemory {
 }
 
 /// The memory that `items` has allocated for its items, without what the items allocate.
-pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
+pub(crate) fn vec_bytes<T>(items: &Vec<T>) -> usize {
     items.capacity() * size_of::<T>()
 }
 
@@ -127,15 +127,25 @@ impl MemoryBudget {
     }
 
     /// An empty buffer for up to `capacity` items.
-    pub fn buffer<T>(&self, capacity: usize) -> Result<Buffer<T>, OutOfMemory> {
-        let reservation = Some(self.reserve_items::<T>(capacity)?);
+    pub fn buffer<T: Counted>(&self, capacity: usize) -> Result<Buffer<T>, OutOfMemory> {
+        let items = self.list(capacity)?;
+        Ok(Buffer { items })
+    }
+
+    /// An empty list for up to `capacity` items. Unlike a `Buffer`, its items can own memory that the
+    /// budget does not count.
+    pub(crate) fn list<T>(&self, capacity: usize) -> Result<Tracked<Vec<T>>, OutOfMemory> {
+        let reservation = self.reserve_items::<T>(capacity)?;
         let mut items = Vec::new();
         items.try_reserve_exact(capacity)?;
-        Ok(Buffer { items, reservation })
+        Ok(Tracked::new(items, reservation))
     }
 
     /// An empty map with room for this many keys.
-    pub fn map<K: Eq + Hash, V>(&self, capacity: usize) -> Result<CountedMap<K, V>, OutOfMemory> {
+    pub fn map<K: Counted + Eq + Hash, V: Counted>(
+        &self,
+        capacity: usize,
+    ) -> Result<CountedMap<K, V>, OutOfMemory> {
         let mut map = CountedMap::new(self);
         map.try_reserve(capacity)?;
         Ok(map)
@@ -143,14 +153,15 @@ impl MemoryBudget {
 
     /// A buffer with `len` zeros. The operating system can write them when a thread first uses the
     /// memory.
-    pub fn zeroed<T: Zeroable>(&self, len: usize) -> Result<Buffer<T>, OutOfMemory> {
-        let reservation = Some(self.reserve_items::<T>(len)?);
+    pub fn zeroed<T: Counted + Zeroable>(&self, len: usize) -> Result<Buffer<T>, OutOfMemory> {
+        let reservation = self.reserve_items::<T>(len)?;
         let items = try_zeroed_vec(len).map_err(|()| OutOfMemory)?;
-        Ok(Buffer { items, reservation })
+        let items = Tracked::new(items, reservation);
+        Ok(Buffer { items })
     }
 
     /// A buffer with exactly these items.
-    pub fn collect<T>(
+    pub fn collect<T: Counted>(
         &self,
         items: impl ExactSizeIterator<Item = T>,
     ) -> Result<Buffer<T>, OutOfMemory> {
@@ -160,11 +171,23 @@ impl MemoryBudget {
     }
 }
 
-/// Bytes that were taken from a `MemoryBudget`. Dropping this gives them back.
-#[derive(Debug)]
+/// A type whose values own no memory, or only memory that a `MemoryBudget` counts. The containers of
+/// this module only take such items, so a `Buffer<Vec<u8>>` does not compile:
+///
+/// ```compile_fail,E0277
+/// # use dp_tables::memory::{Buffer, MemoryBudget};
+/// let lists: Buffer<Vec<u8>> = MemoryBudget::unlimited().buffer(1).unwrap();
+/// ```
+pub trait Counted {}
+impl<T: Copy> Counted for T {}
+impl<T: Counted> Counted for Buffer<T> {}
+
+/// Bytes that were taken from a `MemoryBudget`. Dropping this gives them back. The default one has no
+/// budget, so it cannot grow.
+#[derive(Debug, Default)]
 #[must_use]
 pub struct Reservation {
-    memory: MemoryBudget,
+    memory: Option<MemoryBudget>,
     bytes: usize,
 }
 
@@ -172,7 +195,7 @@ impl Reservation {
     /// A reservation of 0 bytes, which `try_resize` can grow.
     pub fn empty(memory: &MemoryBudget) -> Self {
         Self {
-            memory: memory.clone(),
+            memory: Some(memory.clone()),
             bytes: 0,
         }
     }
@@ -184,18 +207,54 @@ impl Reservation {
     /// If there is not enough memory, the reservation keeps its old size.
     pub fn try_resize(&mut self, bytes: usize) -> Result<(), OutOfMemory> {
         if bytes > self.bytes {
-            self.memory.take(bytes - self.bytes)?;
-        } else {
-            self.memory.give_back(self.bytes - bytes);
+            self.memory()?.take(bytes - self.bytes)?;
+        } else if let Some(memory) = &self.memory {
+            memory.give_back(self.bytes - bytes);
         }
         self.bytes = bytes;
         Ok(())
+    }
+
+    fn memory(&self) -> Result<&MemoryBudget, OutOfMemory> {
+        self.memory.as_ref().ok_or(OutOfMemory)
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.memory.give_back(self.bytes);
+        if let Some(memory) = &self.memory {
+            memory.give_back(self.bytes);
+        }
+    }
+}
+
+/// A value and the reservation of its memory.
+#[derive(Debug, Default)]
+pub(crate) struct Tracked<T> {
+    // Fields are dropped in this order, so the value is freed before the budget gets its bytes back.
+    value: T,
+    pub reservation: Reservation,
+}
+
+impl<T> Tracked<T> {
+    pub fn new(value: T, reservation: Reservation) -> Self {
+        Self { value, reservation }
+    }
+}
+
+impl<T> Deref for Tracked<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> DerefMut for Tracked<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.value
     }
 }
 
@@ -203,23 +262,20 @@ impl Drop for Reservation {
 /// The other methods that add items panic if there is no room.
 #[derive(Debug)]
 pub struct Buffer<T> {
-    // The items are freed before the reservation.
-    items: Vec<T>,
-    reservation: Option<Reservation>,
+    items: Tracked<Vec<T>>,
 }
 
 impl<T> Default for Buffer<T> {
     fn default() -> Self {
         Self {
-            items: Vec::new(),
-            reservation: None,
+            items: Tracked::default(),
         }
     }
 }
 
 impl<T> Buffer<T> {
     pub fn bytes(&self) -> usize {
-        self.reservation.as_ref().map_or(0, |memory| memory.bytes)
+        self.items.reservation.bytes
     }
 
     #[inline]
@@ -272,10 +328,9 @@ impl<T> Buffer<T> {
 
     #[cold]
     fn change_capacity(&mut self, capacity: usize) -> Result<(), OutOfMemory> {
-        let memory = &self.reservation.as_ref().ok_or(OutOfMemory)?.memory;
-        let mut items = memory.buffer(capacity)?;
-        items.items.append(&mut self.items);
-        *self = items;
+        let mut items = self.items.reservation.memory()?.list(capacity)?;
+        items.append(&mut self.items);
+        self.items = items;
         Ok(())
     }
 

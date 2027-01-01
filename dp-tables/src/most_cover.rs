@@ -6,7 +6,7 @@ use crate::{
     AtomicFlag, BLOCK as W, BuildError, Refusal,
     graph::NODES_PER_TASK,
     layout::Strip,
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory, Tracked, vec_bytes},
 };
 use rayon::prelude::*;
 use std::hash::Hash;
@@ -66,9 +66,7 @@ impl Walk {
 #[derive(Debug)]
 pub struct Merged {
     /// The moves of each row, in the order of their costs. The first row contains the root.
-    rows: Buffer<Vec<Move>>,
-    /// The memory of the moves.
-    _counted: Reservation,
+    rows: Tracked<Vec<Vec<Move>>>,
     /// Every row once. Each of the first `ordered` rows comes after the rows that it reads in the
     /// same block. The others read each other in a cycle, or read such a row.
     order: Buffer<usize>,
@@ -123,7 +121,7 @@ impl Merged {
     /// Merge the rows with the same group. `rows` has the number and the group of every row, and begins
     /// with the root. The numbers begin at 0, and each occurs once. `moves_of` has the moves of a row,
     /// and all rows together have at most `most_moves`.
-    pub fn new<G: Eq + Hash, I: Iterator<Item = Move>>(
+    pub fn new<G: Copy + Eq + Hash, I: Iterator<Item = Move>>(
         memory: &MemoryBudget,
         rows: impl ExactSizeIterator<Item = (RowId, G)> + Clone,
         most_moves: usize,
@@ -141,7 +139,9 @@ impl Merged {
         // A list of moves that grows has room for the first 4 moves, and later for up to 3 times its
         // moves while they are copied.
         let most = most_moves.saturating_mul(3).saturating_add(4 * count);
-        let mut counted = memory.reserve(most.saturating_mul(size_of::<Move>()))?;
+        let most = most.saturating_mul(size_of::<Move>());
+        let lists = count * size_of::<Vec<Move>>();
+        let counted = memory.reserve(most.saturating_add(lists))?;
         let merge = |(id, merged): (usize, &mut Vec<Move>)| {
             for &row in members.of(id) {
                 for m in moves_of(RowId(row)) {
@@ -162,11 +162,13 @@ impl Merged {
             merged.sort_unstable_by_key(|m| m.cost);
             Ok::<_, OutOfMemory>(())
         };
-        let mut merged = memory.buffer(count)?;
+        let mut merged = Tracked::new(Vec::new(), counted);
+        merged.try_reserve_exact(count)?;
         merged.resize(count, Vec::new());
         let rows = merged.par_iter_mut().enumerate();
         rows.with_min_len(NODES_PER_TASK).try_for_each(merge)?;
-        counted.try_resize(merged.iter().map(vec_bytes).sum())?;
+        let moves: usize = merged.iter().map(vec_bytes).sum();
+        merged.reservation.try_resize(moves + lists)?;
         let reads = merged.iter().enumerate();
         let reads =
             reads.flat_map(|(row, moves)| near(moves).iter().map(move |m| (m.child.0, row)));
@@ -196,7 +198,6 @@ impl Merged {
         }
         Ok(Self {
             rows: merged,
-            _counted: counted,
             order,
             ordered: done,
         })
@@ -428,7 +429,11 @@ mod tests {
         }
     }
 
-    fn reach<G: Eq + Hash>(rows: &[Vec<Move>], group: impl Fn(usize) -> G, h: usize) -> Reach {
+    fn reach<G: Copy + Eq + Hash>(
+        rows: &[Vec<Move>],
+        group: impl Fn(usize) -> G,
+        h: usize,
+    ) -> Reach {
         let numbered = (0..rows.len()).map(|row| (RowId(row), group(row)));
         let memory = MemoryBudget::unlimited();
         let moves = rows.iter().map(Vec::len).sum();

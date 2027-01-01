@@ -1,19 +1,17 @@
-use super::{MemoryBudget, OutOfMemory, Reservation};
+use super::{Counted, MemoryBudget, OutOfMemory, Reservation, Tracked};
 use rustc_hash::FxHashMap;
 use std::{hash::Hash, mem};
 
 /// A hash map whose memory a budget counts. Like a `Buffer`, it grows only if the caller asks for that.
 #[derive(Debug)]
 pub struct CountedMap<K, V> {
-    entries: FxHashMap<K, V>,
-    reservation: Reservation,
+    entries: Tracked<FxHashMap<K, V>>,
 }
 
 impl<K, V> CountedMap<K, V> {
     pub fn new(memory: &MemoryBudget) -> Self {
         Self {
-            entries: FxHashMap::default(),
-            reservation: Reservation::empty(memory),
+            entries: Tracked::new(FxHashMap::default(), Reservation::empty(memory)),
         }
     }
 
@@ -24,7 +22,7 @@ impl<K, V> CountedMap<K, V> {
 
     /// At least the memory of the map, without what the keys and values allocate.
     pub fn bytes(&self) -> usize {
-        self.reservation.bytes()
+        self.entries.reservation.bytes()
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&K, &V)> + Clone {
@@ -37,7 +35,7 @@ impl<K, V> CountedMap<K, V> {
     }
 }
 
-impl<K: Eq + Hash, V> CountedMap<K, V> {
+impl<K: Counted + Eq + Hash, V: Counted> CountedMap<K, V> {
     #[inline]
     pub fn get(&self, key: &K) -> Option<&V> {
         self.entries.get(key)
@@ -54,13 +52,13 @@ impl<K: Eq + Hash, V> CountedMap<K, V> {
 
     #[cold]
     fn grow(&mut self, more: usize) -> Result<(), OutOfMemory> {
-        let Self {
-            entries,
+        let Tracked {
+            value: entries,
             reservation,
-        } = self;
+        } = &mut self.entries;
         let needed = entries.len().checked_add(more).ok_or(OutOfMemory)?;
         // The map moves its entries to a new allocation and then frees the old one.
-        let larger = (reservation.memory).reserve(map_bytes::<K, V>(needed))?;
+        let larger = (reservation.memory()?).reserve(map_bytes::<K, V>(needed))?;
         entries.try_reserve(more)?;
         *reservation = larger;
         Ok(())

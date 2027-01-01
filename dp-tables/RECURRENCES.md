@@ -737,10 +737,10 @@ returns `Refusal::OutOfMemory`. `Scratch::bytes` is a smaller limit for the
 temporary work of one layout, which then returns `Refusal::TooLarge`, so
 that a solver can try a smaller table.
 
-Some things are not counted: the results of a batch until their moves are
-in the graph, what nodes and edges allocate, a few numbers for each amount
-of budget while a plan is made, and two bytes for each row while `reserve`
-runs.
+Nodes and edges cannot own memory that is not counted. Some things are not
+counted: the results of a batch until their moves are in the graph, a few
+numbers for each amount of budget while a plan is made, and two bytes for
+each row while `reserve` runs.
 
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution

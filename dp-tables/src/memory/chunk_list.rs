@@ -1,4 +1,4 @@
-use super::{Buffer, MemoryBudget, OutOfMemory};
+use super::{Buffer, Counted, MemoryBudget, OutOfMemory};
 
 /// A list that grows without moving its items. A growing `Vec` holds its old and its new
 /// buffer while it copies, and then up to half of the new one is unused.
@@ -11,7 +11,7 @@ pub struct ChunkList<T> {
     memory: MemoryBudget,
 }
 
-impl<T> ChunkList<T> {
+impl<T: Counted> ChunkList<T> {
     pub fn new(memory: &MemoryBudget) -> Self {
         Self {
             chunks: Vec::new(),

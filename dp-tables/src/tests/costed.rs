@@ -40,7 +40,7 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         }
     }
 
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
+    pub fn reach_group<G: Copy + Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         Self {
             schedule: self.schedule.reach_group(group).unwrap(),
             ..self

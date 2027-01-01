@@ -83,7 +83,7 @@ struct Ring<V> {
     free: VecDeque<Buffer<V>>,
 }
 
-impl<V> Ring<V> {
+impl<V: Copy> Ring<V> {
     fn new() -> Self {
         Self {
             layers: VecDeque::new(),

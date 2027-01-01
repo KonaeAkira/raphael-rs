@@ -38,7 +38,7 @@ impl Node {
 }
 
 /// What an action does to the parts of a craft that are not in a `Node`.
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct Edge {
     steps: u8,
     progress: u16,
