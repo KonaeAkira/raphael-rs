@@ -13,7 +13,6 @@ use crate::{
 use rayon::prelude::*;
 use rustc_hash::FxHasher;
 use std::{
-    collections::BinaryHeap,
     hash::{Hash, Hasher},
     iter::{once, repeat_n},
     num::NonZeroUsize,
@@ -273,19 +272,18 @@ fn layers_to_read<N, E>(
     let first = budgets.next();
     let has_equal_budgets = budgets.all(|budget| Some(budget) == first);
     let mut edges = (0..graph.parts.edges.len() as u32).map(EdgeId);
-    let mut found = BinaryHeap::<(i64, usize)>::new();
-    let mut counted = Reservation::empty(memory);
+    let mut waiting = Waiting::new(memory, last.iter().copied().max())?;
     // If all nodes start with the same budget and no move gives budget back, then no walk has more
     // budget than at its start.
     if last.len() < shifts.len() || !has_equal_budgets || edges.any(|edge| cost(edge).spends < 0) {
-        counted.try_resize(last.len() * size_of::<(i64, usize)>())?;
-        found.reserve_exact(last.len());
-        found.extend(last.iter().copied().zip(0..));
+        for (node, &layer) in last.iter().enumerate() {
+            waiting.push(layer, node)?;
+        }
     }
     // This is negative if no walk reaches the node.
     last.resize(shifts.len(), -1);
-    // Every move leads to an earlier layer, so a node that comes from the heap has its last layer.
-    while let Some((layer, node)) = found.pop() {
+    // Every move leads to an earlier layer, so a node is first visited in its last layer.
+    while let Some((layer, node)) = waiting.pop() {
         if layer < last[node] {
             continue;
         }
@@ -313,15 +311,12 @@ fn layers_to_read<N, E>(
                 let next = budget - i64::from(cost(edge).spends) + shifts[to];
                 if next > last[to] {
                     last[to] = next;
-                    if found.len() == found.capacity() {
-                        grow(&mut found, &mut counted)?;
-                    }
-                    found.push((next, to));
+                    waiting.push(next, to)?;
                 }
             }
         }
     }
-    drop((found, counted));
+    drop(waiting);
     let layers = last.iter().zip(shifts).map(|(&last, &shift)| {
         let last = u16::try_from(last).ok()?;
         let shift = shift as u16;
@@ -330,15 +325,40 @@ fn layers_to_read<N, E>(
     memory.collect(layers)
 }
 
-/// Make room in a full heap. `counted` has its memory.
-#[cold]
-fn grow<T: Ord>(heap: &mut BinaryHeap<T>, counted: &mut Reservation) -> Result<(), OutOfMemory> {
-    let more = heap.len().max(4);
-    let items = |count: usize| count * size_of::<T>();
-    // The heap moves its items to a new allocation and then frees the old one.
-    counted.try_resize(items(2 * heap.len() + more))?;
-    heap.try_reserve_exact(more)?;
-    counted.try_resize(items(heap.capacity()))
+/// The nodes that `layers_to_read` still has to visit in each layer. A node can be in several layers.
+struct Waiting {
+    /// The number of the newest entry of each layer that is not done. The first entry has the number 1.
+    newest: Buffer<Option<NonZeroUsize>>,
+    /// A node, and the number of the entry that its layer got before this one.
+    entries: Buffer<(usize, Option<NonZeroUsize>)>,
+}
+
+impl Waiting {
+    fn new(memory: &MemoryBudget, last_layer: Option<i64>) -> Result<Self, OutOfMemory> {
+        let layers = last_layer.map_or(0, |last| last as usize + 1);
+        Ok(Self {
+            newest: memory.collect(repeat_n(None, layers))?,
+            entries: memory.buffer(0)?,
+        })
+    }
+
+    /// `layer` must not be after the last one that `pop` returned.
+    fn push(&mut self, layer: i64, node: usize) -> Result<(), OutOfMemory> {
+        let newest = &mut self.newest[layer as usize];
+        self.entries.push_or_grow((node, *newest))?;
+        *newest = NonZeroUsize::new(self.entries.len());
+        Ok(())
+    }
+
+    /// Remove a node of the last layer that has one.
+    fn pop(&mut self) -> Option<(i64, usize)> {
+        let layers = self.newest.iter().rposition(Option::is_some)? + 1;
+        self.newest.truncate(layers);
+        let newest = self.newest.last_mut()?;
+        let (node, before) = self.entries[newest.as_ref()?.get() - 1];
+        *newest = before;
+        Some((layers as i64 - 1, node))
+    }
 }
 
 /// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
