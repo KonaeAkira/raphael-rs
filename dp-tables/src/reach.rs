@@ -81,9 +81,8 @@ impl<N: Node, E> Graph<N, E> {
         // `Merged` answers for the first row.
         let mut order = memory.collect(0..moves.len())?;
         order.swap(0, start);
-        let rows =
-            (order.iter()).map(|&node| (most_cover::RowId(node), node, moves[node].as_slice()));
-        let merged = Merged::new(rows);
+        let rows = order.iter().map(|&node| (most_cover::RowId(node), node));
+        let merged = Merged::new(rows, |most_cover::RowId(node)| moves[node].iter().copied());
         // The tables of `reaches` are the peak of this function.
         drop((edges, spent, counted, moves, lists));
         let demand = from.demand.max(0) as usize;

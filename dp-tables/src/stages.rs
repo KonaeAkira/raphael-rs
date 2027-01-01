@@ -482,44 +482,33 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let nodes = &packing.rows.nodes;
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
-        let outcomes_of = |node| {
+        let outcomes_of = |node| -> usize {
             let moves = packing.graph.parts.moves.of(node).iter();
             moves.map(|outcomes| outcomes.as_slice().len()).sum()
         };
-        // The moves before and after they are merged, and the lists of the rows that read each one.
-        // `Merged` appends to its lists, so they can have twice the memory that they need.
-        let outcomes = nodes.iter().map(|&node| outcomes_of(node)).sum::<usize>();
-        let counted = memory.reserve(
-            outcomes * size_of::<most_cover::Move>()
-                + rows.len() * size_of::<Vec<most_cover::Move>>(),
-        )?;
-        let merged_bytes = Merged::most_bytes(rows.len(), outcomes);
-        let _merged = memory.reserve(merged_bytes)?;
-        let moves = |&row: &u32| {
-            let node = nodes[row as usize];
-            let layers = packing.rows.row_layers(node);
-            let mut packed = Vec::with_capacity(outcomes_of(node));
-            for outcomes in possible_moves(&packing.graph, &packing.limits, node, layers) {
-                packed.extend(outcomes.as_slice().iter().map(|&outcome| {
-                    let packed = packing.pack(layers, outcome, |_| ());
-                    most_cover::Move {
-                        child: most_cover::RowId(packed.child.row() as usize),
-                        cover: packed.cover,
-                        cost: packed.cost,
-                        needs: packed.needs,
-                    }
-                }));
-            }
-            packed
-        };
-        let moves: Vec<_> = rows.par_iter().map(moves).collect();
-        let merged = Merged::new(rows.iter().zip(&moves).map(|(&row, moves)| {
-            let row = row as usize;
-            let NodeId(node) = nodes[row];
+        let outcomes = nodes.iter().map(|&node| outcomes_of(node)).sum();
+        let _merged = memory.reserve(Merged::most_bytes(rows.len(), outcomes))?;
+        let groups = rows.iter().map(|&row| {
+            let NodeId(node) = nodes[row as usize];
             let group = self.reach_groups[node as usize];
-            (most_cover::RowId(row), group, moves.as_slice())
-        }));
-        drop((moves, counted));
+            (most_cover::RowId(row as usize), group)
+        });
+        let moves_of = |most_cover::RowId(row)| {
+            let node = nodes[row];
+            let layers = packing.rows.row_layers(node);
+            let moves = possible_moves(&packing.graph, &packing.limits, node, layers);
+            let outcomes = moves.flat_map(Outcomes::as_slice);
+            outcomes.map(move |&outcome| {
+                let packed = packing.pack(layers, outcome, |_| ());
+                most_cover::Move {
+                    child: most_cover::RowId(packed.child.row() as usize),
+                    cover: packed.cover,
+                    cost: packed.cost,
+                    needs: packed.needs,
+                }
+            })
+        };
+        let merged = Merged::new(groups, moves_of);
         let reach = Reach::new(&merged, self.layers.count - 1, memory, stop)?;
         let strips = reach.strips(packing.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
