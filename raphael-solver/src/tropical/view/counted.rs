@@ -2,7 +2,7 @@
 //! edge keeps all ways to take it.
 use super::{
     Amounts, Craft, Source, State, View,
-    explore::{self, Explorer, MergedStep, Setup},
+    explore::{self, Explorer, MergedStep, Setup, SourceBuffs},
     round_up,
 };
 use crate::AtomicFlag;
@@ -69,10 +69,10 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
     node: State,
-    sources: &[Effects],
+    sources: &[SourceBuffs],
     way: &impl Fn(Change) -> W,
 ) -> (Vec<Outcomes<(State, Edge)>>, WaysOfMoves<W>) {
-    let waited = explorer.wait(node, sources[0]);
+    let waited = explorer.wait(node, sources[0].buffs);
     let wait_edge = Edge {
         ways: 0,
         way_count: 0,
@@ -173,7 +173,7 @@ impl<W: Way> Counted<W> {
     ) -> Result<Self, BuildError> {
         let explorer = Explorer::new(setup, view);
         let expand = |node: State| {
-            let sources = [source(node.buffs)];
+            let sources = [explorer.source(source(node.buffs))];
             moves(&explorer, needs_step, node, &sources, &way)
         };
         let mut ways = memory.buffer(0)?;

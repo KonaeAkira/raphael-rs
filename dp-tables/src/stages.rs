@@ -47,6 +47,11 @@ impl Cost {
             ..self
         }
     }
+
+    /// The number of layers between a node and the child that a move with this cost leads to.
+    fn layers_between(self, from: NodeLayers, child: NodeLayers) -> u16 {
+        (self.spends + i32::from(from.shift) - i32::from(child.shift)) as u16
+    }
 }
 
 /// Whether a walk can end with a move.
@@ -394,25 +399,20 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let memory = self.memory();
         let owners = memory.collect((0..self.graph.parts.nodes.len() as u32).map(NodeId))?;
         let nodes = &self.graph.parts.node_map;
-        let order = self.order.iter().copied();
-        let rows = Rows::new(memory, nodes, &owners, &self.node_layers, order)?;
-        let mut packing = Packing {
+        let rows = |order: &[NodeId]| {
+            let order = order.iter().copied();
+            Rows::new(memory, nodes, &owners, &self.node_layers, order)
+        };
+        let rows = match self.scope {
+            Scope::FromRoot(_) => rows(&self.fill_order(&limits)?)?,
+            Scope::Everything(_) => rows(&self.order)?,
+        };
+        let packing = Packing {
             graph: self.graph.clone(),
             rows: Arc::new(rows),
             limits,
             demand,
         };
-        if let Scope::FromRoot(_) = self.scope {
-            let order = packing.fill_order(memory)?;
-            let rows = Rows::new(
-                memory,
-                nodes,
-                &owners,
-                &self.node_layers,
-                order.iter().copied(),
-            )?;
-            packing.rows = Arc::new(rows);
-        }
         let layout = match (self.scope, self.complete) {
             (Scope::Everything(_), _) | (_, Complete::Whenever) => packing
                 .rows
@@ -433,6 +433,39 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             owners,
             shared_moves: None,
         })
+    }
+
+    /// The nodes in the scope, in the order in which their rows are filled. Put the rows that expensive
+    /// moves read first.
+    fn fill_order(&self, limits: &[(Cost, Cover)]) -> Result<Buffer<NodeId>, OutOfMemory> {
+        let memory = self.memory();
+        let layers = |NodeId(node): NodeId| self.node_layers[node as usize];
+        let costs = |node: usize| {
+            let node = NodeId(node as u32);
+            let moves = layers(node).map(|from| {
+                let moves = possible_moves(&self.graph, limits, node, from);
+                let outcomes = moves.flat_map(Outcomes::as_slice);
+                outcomes.map(move |&(to, EdgeId(edge))| {
+                    let child = layers(to).expect("a possible move stays in the scope");
+                    (to.0, limits[edge as usize].0.layers_between(from, child))
+                })
+            });
+            moves.into_iter().flatten()
+        };
+        let count = self.node_layers.len();
+        // The costs of all nodes, those of the nodes in the scope, and the copy that `long_reads` sorts.
+        let _counted = memory.reserve(3 * count * size_of::<u16>())?;
+        let highest = highest_costs(count, costs);
+        let in_scope = self.order.iter().filter(|&&node| layers(node).is_some());
+        let mut reads = Vec::with_capacity(count);
+        reads.extend((in_scope.clone()).map(|&NodeId(node)| highest[node as usize]));
+        let is_long = long_reads(&reads);
+        let mut order = memory.buffer(reads.len())?;
+        for long in [true, false] {
+            let nodes = (in_scope.clone().enumerate()).filter(|&(row, _)| is_long(row) == long);
+            nodes.for_each(|(_, &node)| order.push(node));
+        }
+        Ok(order)
     }
 
     /// The demands of each layer that a walk from the root needs.
@@ -462,7 +495,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             let layers = packing.rows.row_layers(node);
             let all = packing.graph.parts.moves.of(node);
             let mut packed = Vec::with_capacity(2 * all.len());
-            for outcomes in packing.possible_moves(node, layers) {
+            for outcomes in possible_moves(&packing.graph, &packing.limits, node, layers) {
                 packed.extend(outcomes.as_slice().iter().map(|&outcome| {
                     let packed = packing.pack(layers, outcome, |_| ());
                     most_cover::Move {
@@ -690,7 +723,14 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             }
         }
         let possible = (packing.rows.nodes.iter())
-            .flat_map(|&node| packing.possible_moves(node, packing.rows.row_layers(node)))
+            .flat_map(|&node| {
+                possible_moves(
+                    &packing.graph,
+                    &packing.limits,
+                    node,
+                    packing.rows.row_layers(node),
+                )
+            })
             .flat_map(Outcomes::as_slice)
             .map(|&(_, edge)| weight(edge));
         // Every move costs at least one layer. The weights of all edges are next to each other, so check
@@ -733,6 +773,20 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     }
 }
 
+/// The moves of a node that the last one of `layers` has the budget for.
+fn possible_moves<'a, N, E>(
+    graph: &'a Graph<N, E>,
+    limits: &'a [(Cost, Cover)],
+    node: NodeId,
+    NodeLayers { shift, last }: NodeLayers,
+) -> impl Iterator<Item = &'a Outcomes<(NodeId, EdgeId)>> + Clone {
+    let most = i32::from(last - shift);
+    graph.parts.moves.of(node).iter().filter(move |outcomes| {
+        let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
+        edges.all(|edge| limits[edge as usize].0.needs <= most)
+    })
+}
+
 /// The inputs for packing moves, available before we know which cells the table needs.
 struct Packing<N, E> {
     graph: Graph<N, E>,
@@ -744,36 +798,11 @@ struct Packing<N, E> {
 }
 
 impl<N: Node, E: Send + Sync> Packing<N, E> {
-    /// Put the rows that expensive moves read first.
-    fn fill_order(&self, memory: &MemoryBudget) -> Result<Buffer<NodeId>, OutOfMemory> {
-        let costs = |row: usize| {
-            let node = self.rows.nodes[row];
-            let from = self.rows.row_layers(node);
-            let moves = self.possible_moves(node, from);
-            let outcomes = moves.flat_map(Outcomes::as_slice);
-            outcomes.map(move |&outcome| {
-                let packed = self.pack(from, outcome, |_| ());
-                (packed.child.row(), packed.cost)
-            })
-        };
-        let nodes = &self.rows.nodes;
-        // `long_reads` sorts a copy of the costs.
-        let _counted = memory.reserve(2 * nodes.len() * size_of::<u16>())?;
-        let reads = highest_costs(nodes.len(), costs);
-        let is_long = long_reads(&reads);
-        let mut order = memory.buffer(nodes.len())?;
-        for long in [true, false] {
-            let rows = (0..nodes.len()).filter(|&row| is_long(row) == long);
-            rows.for_each(|row| order.push(nodes[row]));
-        }
-        Ok(order)
-    }
-
     fn move_list(&self) -> Result<Arc<MoveList<()>>, OutOfMemory> {
         let moves = self.rows.nodes.iter().map(|&node| {
             let from = self.rows.row_layers(node);
             let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
-            let moves = self.possible_moves(node, from);
+            let moves = possible_moves(&self.graph, &self.limits, node, from);
             moves.map(move |outcomes| outcomes.map(pack))
         });
         Ok(Arc::new(MoveList::new(&self.graph.parts.memory, moves)?))
@@ -782,26 +811,8 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     /// The number of moves that a fill reads in one row for each amount of budget. A move with two
     /// outcomes counts twice.
     fn move_count_of(&self, node: NodeId) -> usize {
-        let moves = self.possible_moves(node, self.rows.row_layers(node));
+        let moves = possible_moves(&self.graph, &self.limits, node, self.rows.row_layers(node));
         moves.map(|outcomes| outcomes.as_slice().len()).sum()
-    }
-
-    /// The moves of a node that the last one of `layers` has the budget for.
-    fn possible_moves(
-        &self,
-        node: NodeId,
-        NodeLayers { shift, last }: NodeLayers,
-    ) -> impl Iterator<Item = &Outcomes<(NodeId, EdgeId)>> + Clone {
-        let most = i32::from(last - shift);
-        self.graph
-            .parts
-            .moves
-            .of(node)
-            .iter()
-            .filter(move |outcomes| {
-                let mut edges = outcomes.as_slice().iter().map(|&(_, EdgeId(edge))| edge);
-                edges.all(|edge| self.limits[edge as usize].0.needs <= most)
-            })
     }
 
     fn child(&self, to: NodeId) -> Place {
@@ -817,7 +828,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         weight: impl Fn(EdgeId) -> W,
     ) -> Vec<Move<W>> {
         let pack = |outcome: (NodeId, EdgeId)| (self.pack(from, outcome, &weight), outcome.1);
-        let moves = self.possible_moves(node, from);
+        let moves = possible_moves(&self.graph, &self.limits, node, from);
         let is_single = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Single(_));
         let single = moves.clone().filter(is_single);
         let moves = single.chain(moves.filter(|outcomes| !is_single(outcomes)));
@@ -836,10 +847,9 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     ) -> Packed<W> {
         let (cost, cover) = self.limits[edge as usize];
         let child = self.child(to);
-        let spends = cost.spends + i32::from(from.shift) - i32::from(child.layers.shift);
         Packed {
             child: Child::new(self.rows.fill_row(child), cover.end == End::Allowed),
-            cost: spends as u16,
+            cost: cost.layers_between(from, child.layers),
             needs: cost.needs as u16 + from.shift,
             cover: cover.demand.clamp(0, self.demand.into()) as u16,
             weight: weight(EdgeId(edge)),

@@ -624,11 +624,11 @@ impl PriceTables {
     /// Add the cuts of the tables to `cuts`, and return the prices that attain the least level that
     /// all of them allow. Return `None` if a table with these prices would lower the bound of the
     /// root by at most `TOLERANCE`, or if there cannot be a new table with these prices.
-    fn propose(&self, cuts: &mut RootCuts) -> Option<Proposal> {
+    fn propose(&mut self, cuts: &mut RootCuts) -> Option<Proposal> {
         let length = cuts.length;
         // Preserve price order, including ties between supporting cuts.
-        for table in &self.tables {
-            for cut in table.cuts(&self.graph, self.root, length) {
+        for table in &mut self.tables {
+            for &cut in table.cuts(&self.graph, self.root, length) {
                 if !cuts.terms.contains(&cut) {
                     cuts.terms.push(cut);
                 }
@@ -677,7 +677,7 @@ impl PriceTables {
             let mut others = indices.filter(|&i| Some(i) != best);
             let slack = others.clone().find(|&i| {
                 let cuts = self.tables[i].cuts(&self.graph, self.root, length);
-                cuts.into_iter().all(|cut| lower.is_slack(cut))
+                cuts.iter().all(|&cut| lower.is_slack(cut))
             });
             if let Some(dropped) = slack.or_else(|| others.next()) {
                 self.tables.remove(dropped);
@@ -774,6 +774,8 @@ pub(super) struct PriceTable {
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
     pub(super) table: Growing<State, Points>,
+    /// The length of the last call of `cuts`, and its result.
+    last_cuts: Option<(u8, Vec<Term>)>,
 }
 
 impl PriceTable {
@@ -794,6 +796,7 @@ impl PriceTable {
             price,
             perfection,
             table: plan.into_growing()?,
+            last_cuts: None,
         })
     }
 
@@ -837,13 +840,18 @@ impl PriceTable {
     }
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
-    fn cuts(&self, graph: &PriceGraph, root: Root, k: u8) -> Vec<Term> {
-        match self.witness(graph, root, k) {
-            Some(term) if root.state.effects.trained_perfection_available() => {
-                (term * optional_perfection()).into_iter().collect()
-            }
-            term => term.into_iter().collect(),
-        }
+    /// The table must be filled up to `k`.
+    fn cuts(&mut self, graph: &PriceGraph, root: Root, k: u8) -> &[Term] {
+        let cuts = match self.last_cuts.take() {
+            Some((length, cuts)) if length == k => cuts,
+            _ => match self.witness(graph, root, k) {
+                Some(term) if root.state.effects.trained_perfection_available() => {
+                    (term * optional_perfection()).into_iter().collect()
+                }
+                term => term.into_iter().collect(),
+            },
+        };
+        &self.last_cuts.insert((k, cuts)).1
     }
 
     // Differentiate only along a maximizing walk. A tie supplies a valid supporting plane regardless

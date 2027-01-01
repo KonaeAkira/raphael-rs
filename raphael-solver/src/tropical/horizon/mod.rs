@@ -511,33 +511,50 @@ impl Checks<'_> {
 
     /// Contour's bound is not checked, because its result is the same for every number of steps.
     fn count(&self, labels: &[Label]) -> LabelCounts {
-        let runs = || labels.chunk_by(|a, b| a.state.effects == b.state.effects);
-        let allowed = |steps_fewer| runs().map(|run| self.count_run(run, steps_fewer)).sum();
+        const STEPS_FEWER: [NonZeroU8; 2] = [NonZeroU8::MIN, NonZeroU8::new(2).unwrap()];
+        let mut allowed = [0; STEPS_FEWER.len()];
+        for run in labels.chunk_by(|a, b| a.state.effects == b.state.effects) {
+            let effects = run[0].state.effects;
+            let bounds = STEPS_FEWER.map(|steps_fewer| match self.bound.after(steps_fewer) {
+                Some(Child::Unfinished(bound)) => {
+                    Some((bound, self.bound.freeze(effects, steps_fewer)))
+                }
+                _ => None,
+            });
+            for labels in run.chunks(StateBlock::LEN) {
+                let states = States::new(labels.iter().map(|v| v.state));
+                for (allowed, bounds) in allowed.iter_mut().zip(&bounds) {
+                    if let Some((bound, frozen)) = bounds {
+                        *allowed += self.count_block(labels, states, *bound, frozen.as_ref());
+                    }
+                }
+            }
+        }
+        let [one_fewer, two_fewer] = allowed;
         LabelCounts {
             expanded: labels.len(),
-            one_fewer: allowed(NonZeroU8::MIN),
-            two_fewer: allowed(const { NonZeroU8::new(2).unwrap() }),
+            one_fewer,
+            two_fewer,
         }
     }
 
-    /// The number of labels in `run` that the bounds allow with `steps_fewer` steps fewer. All of
-    /// them have the same effects.
-    fn count_run(&self, run: &[Label], steps_fewer: NonZeroU8) -> usize {
-        let Some(Child::Unfinished(bound)) = self.bound.after(steps_fewer) else {
-            return 0;
-        };
-        let Some(frozen) = self.bound.freeze(run[0].state.effects, steps_fewer) else {
+    /// The number of `labels` that `bound` allows. `states` are their states, which all have the
+    /// effects of `frozen`.
+    fn count_block(
+        &self,
+        labels: &[Label],
+        states: States,
+        bound: ChildBound<'_>,
+        frozen: Option<&Frozen<'_>>,
+    ) -> usize {
+        let Some(frozen) = frozen else {
             let allowed =
                 |v: &&Label| bound.allows(v.state) && self.durability_allows(bound, v.state);
-            return run.iter().filter(allowed).count();
+            return labels.iter().filter(allowed).count();
         };
-        let counts = run.chunks(StateBlock::LEN).map(|labels| {
-            let uppers = frozen.upper(States::new(labels.iter().map(|v| v.state)));
-            (labels.iter().zip(uppers.to_array()))
-                .filter(|&(v, upper)| upper >= 0 && self.durability_allows(bound, v.state))
-                .count()
-        });
-        counts.sum()
+        (labels.iter().zip(frozen.upper(states).to_array()))
+            .filter(|&(v, upper)| upper >= 0 && self.durability_allows(bound, v.state))
+            .count()
     }
 
     fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {

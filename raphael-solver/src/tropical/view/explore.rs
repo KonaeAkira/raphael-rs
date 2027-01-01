@@ -286,16 +286,24 @@ fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
     credit[0] >= gain[0] && credit[1] <= gain[1] && credit[2] >= gain[2]
 }
 
+/// A set of buffs that stands for others with the same view, see `Explorer::sources`.
+#[derive(Clone, Copy)]
+pub(super) struct SourceBuffs {
+    pub buffs: Effects,
+    /// The view of a craft that has only these buffs.
+    view: View,
+}
+
 /// What `Explorer::sources` found for one view.
 struct Sources {
-    buffs: Vec<Effects>,
+    list: Vec<SourceBuffs>,
     /// In the order of `BUFFS`.
     found: [Found; BUFFS.len()],
 }
 
 /// The sources of all views that an exploration has found.
 struct KnownSources {
-    of_views: FxHashMap<Effects, Vec<Effects>>,
+    of_views: FxHashMap<Effects, Vec<SourceBuffs>>,
     memory: MemoryBudget,
     of_map: Reservation,
     of_lists: Reservation,
@@ -386,6 +394,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         (self.view)(&Craft::empty(buffs))
     }
 
+    pub(super) fn source(&self, buffs: Effects) -> SourceBuffs {
+        let view = self.constant(buffs);
+        SourceBuffs { buffs, view }
+    }
+
     /// The node after a step without an action.
     pub(super) fn wait(&self, node: State, buffs: Effects) -> State {
         let after = buffs.tick_down().with_combo(Combo::None);
@@ -460,17 +473,16 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             sources.drain(..count);
         }
         // The function can leave out a buff only together with another one.
-        sources.retain(|&source| self.constant(source).buffs == node);
-        self.note_uneven(&sources, &mut found);
-        Sources {
-            buffs: sources,
-            found,
-        }
+        let mut list = Vec::with_capacity(sources.len());
+        list.extend(sources.into_iter().map(|buffs| self.source(buffs)));
+        list.retain(|source| source.view.buffs == node);
+        self.note_uneven(&list, &mut found);
+        Sources { list, found }
     }
 
     /// Notes the buffs of which `sources` needs all values, because the function does not treat them the
     /// same way for `sources` as for the start of the craft.
-    fn note_uneven(&self, sources: &[Effects], found: &mut [Found; BUFFS.len()]) {
+    fn note_uneven(&self, sources: &[SourceBuffs], found: &mut [Found; BUFFS.len()]) {
         let mut others = Vec::new();
         let uses = self.buffs.iter().zip(found);
         for (buff, (of_buff, found)) in BUFFS.iter().zip(uses) {
@@ -480,7 +492,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let view = |buffs, value| self.constant((buff.with)(buffs, value));
             // The value of this buff in a source does not matter.
             others.clear();
-            others.extend(sources.iter().map(|&buffs| (buff.with)(buffs, 0)));
+            others.extend(sources.iter().map(|source| (buff.with)(source.buffs, 0)));
             others.sort_unstable_by_key(|buffs| buffs.into_bits());
             others.dedup();
             let same = others.iter().all(|&buffs| {
@@ -534,18 +546,15 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let views = known.of_views.len() + new.len();
         if views > known.of_views.capacity() {
             // The map moves its entries to a new allocation and then frees the old one.
-            let larger = (known.memory).reserve(map_bytes::<Effects, Vec<Effects>>(views))?;
+            let larger = (known.memory).reserve(map_bytes::<Effects, Vec<SourceBuffs>>(views))?;
             known.of_views.try_reserve(new.len())?;
             known.of_map = larger;
         }
         let sources: Vec<_> = new.par_iter().map(|&buffs| self.sources(buffs)).collect();
-        let lists: usize = sources
-            .iter()
-            .map(|of_view| vec_bytes(&of_view.buffs))
-            .sum();
+        let lists: usize = sources.iter().map(|of_view| vec_bytes(&of_view.list)).sum();
         (known.of_lists).try_resize(known.of_lists.bytes() + lists)?;
         for (view, of_view) in new.into_iter().zip(sources) {
-            known.of_views.insert(view, of_view.buffs);
+            known.of_views.insert(view, of_view.list);
             for (buff, found) in self.buffs.iter_mut().zip(of_view.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;
@@ -568,7 +577,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         node_limit: usize,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, State, &[Effects]) -> Vec<Outcomes<(State, E)>> + Sync,
+        expand: impl Fn(&Self, State, &[SourceBuffs]) -> Vec<Outcomes<(State, E)>> + Sync,
     ) -> Result<Graph<State, E>, BuildError> {
         'again: loop {
             let mut sources = KnownSources::new(memory);
@@ -612,7 +621,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     fn moves(
         &self,
         node: State,
-        sources: &[Effects],
+        sources: &[SourceBuffs],
         budget_step: i32,
     ) -> Vec<Outcomes<(State, PooledEdge)>> {
         let live = self.least_live(node.buffs, sources);
@@ -638,10 +647,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     pub(super) fn each_step(
         &self,
         node: State,
-        sources: &[Effects],
+        sources: &[SourceBuffs],
         mut add: impl FnMut(&MergedStep),
     ) {
-        let first = sources[0];
+        let first = sources[0].buffs;
         // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
         let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.buffs[i].fewer);
         let like_first = |buffs: Effects| {
@@ -653,11 +662,10 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 && (perfection || Self::perfection(buffs) == Self::perfection(first))
                 && (muscle_memory || buffs.muscle_memory() == first.muscle_memory())
         };
-        let views: Vec<_> = sources.iter().map(|&buffs| self.constant(buffs)).collect();
         for combo in &self.setup.actions {
             // Whether the combo reads Trained Perfection and Muscle Memory.
             let mut reads = [true; 2];
-            for (i, (&buffs, &from)) in sources.iter().zip(&views).enumerate() {
+            for (i, &SourceBuffs { buffs, view }) in sources.iter().enumerate() {
                 if i > 0
                     && like_first(buffs)
                     && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
@@ -665,7 +673,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 {
                     continue;
                 }
-                let after = self.play(node, buffs, from, combo, &mut add);
+                let after = self.play(node, buffs, view, combo, &mut add);
                 if let (0, Some(after)) = (i, after)
                     && sources.len() > 1
                 {
@@ -890,10 +898,10 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
 
 impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
     /// The least budget of a craft that can go on: 5 durability, and 5 that the last action overdraws.
-    fn least_live(&self, node: Effects, sources: &[Effects]) -> i32 {
-        let budgets = sources.iter().copied().chain([node]);
-        let least = budgets.map(|buffs| self.constant(buffs).budget).min();
-        least.expect("not empty") + 2 * self.weights.durability[0]
+    fn least_live(&self, node: Effects, sources: &[SourceBuffs]) -> i32 {
+        let budgets = sources.iter().map(|source| source.view.budget);
+        let least = budgets.fold(self.constant(node).budget, i32::min);
+        least + 2 * self.weights.durability[0]
     }
 }
 
@@ -1191,7 +1199,8 @@ mod tests {
                     &memory,
                     &AtomicFlag::new(),
                     |explorer, node, sources| {
-                        assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
+                        let buffs: Vec<_> = sources.iter().map(|source| source.buffs).collect();
+                        assert_eq!(buffs, [Terms::source(node.buffs, explorer.initial)]);
                         explorer.moves(node, sources, 1)
                     },
                 )
