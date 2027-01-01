@@ -513,7 +513,8 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let nodes = &packing.rows.nodes;
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
-        let counts = nodes.par_iter().map(|&node| packing.move_count_of(node));
+        let counts = nodes.par_iter().with_min_len(NODES_PER_TASK);
+        let counts = counts.map(|&node| packing.move_count_of(node));
         let groups = rows.iter().map(|&row| {
             let NodeId(node) = nodes[row as usize];
             let group = self.reach_groups[node as usize];
@@ -907,7 +908,8 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     // The nodes that do not have their class yet, and the hashes of their keys.
     let mut open = memory.buffer(others.clone().count())?;
     others.for_each(|node| open.push((node, 0)));
-    open.par_iter_mut().for_each(|(node, hash)| {
+    let hashed = open.par_iter_mut().with_min_len(NODES_PER_TASK);
+    hashed.for_each(|(node, hash)| {
         let mut hasher = FxHasher::default();
         key(*node).for_each(|part| part.hash(&mut hasher));
         *hash = hasher.finish();
@@ -924,7 +926,8 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
             *hash = hash.wrapping_add(1);
         }
         let mut differs = memory.buffer(open.len())?;
-        differs.par_extend(open.par_iter().map(|&(node, _)| {
+        let compared = open.par_iter().with_min_len(NODES_PER_TASK);
+        differs.par_extend(compared.map(|&(node, _)| {
             let first = of_nodes[node] as usize;
             first != node && !key(node).eq(key(first))
         }));

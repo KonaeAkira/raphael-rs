@@ -4,6 +4,7 @@
 //! can be too high but never too low.
 use crate::{
     AtomicFlag, BLOCK as W, BuildError, Refusal,
+    graph::NODES_PER_TASK,
     layout::Strip,
     memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes, vec_bytes},
 };
@@ -164,7 +165,8 @@ impl Merged {
         };
         let mut merged = memory.buffer(count)?;
         merged.resize(count, Vec::new());
-        merged.par_iter_mut().enumerate().try_for_each(merge)?;
+        let rows = merged.par_iter_mut().enumerate();
+        rows.with_min_len(NODES_PER_TASK).try_for_each(merge)?;
         counted.try_resize(merged.iter().map(vec_bytes).sum())?;
         let reads = merged.iter().enumerate();
         let reads =

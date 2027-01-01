@@ -702,7 +702,8 @@ impl<N: Node, E> Graph<N, E> {
         let mut ends = memory.buffer::<[usize; 2]>(firsts.len() + 1)?;
         ends.push([0; 2]);
         let none = || Moves(Vec::new());
-        ends.par_extend(firsts.par_iter().map_init(none, |found, &node| {
+        let counted = firsts.par_iter().with_min_len(NODES_PER_TASK);
+        ends.par_extend(counted.map_init(none, |found, &node| {
             find_moves(node, found);
             let count = found.0.len();
             let outcomes = found.0.drain(..);
