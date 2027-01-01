@@ -4,9 +4,9 @@ use crate::{
     AtomicFlag, BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     buffers::long_reads,
     fill::{MoveList, Moves, TASK_CELLS},
-    graph::{EdgeId, KnownNode, Map, NODES_PER_TASK, NodeId, Outcomes, Parts},
+    graph::{EdgeId, KnownNode, NODES_PER_TASK, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation},
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
@@ -409,14 +409,12 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
 
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Result<Self, OutOfMemory> {
         let count = self.graph.parts.nodes.len();
-        let _counted = (self.memory()).reserve(map_bytes::<(G, Option<u16>), NodeId>(count))?;
-        let mut first = Map::default();
-        first.try_reserve(count)?;
+        let mut first = self.memory().map(count)?;
         let nodes = (0..count as u32).map(NodeId);
         let nodes = nodes.zip(&self.graph.parts.nodes);
         let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
             let shift = layers.map(|layers| layers.shift);
-            *first.entry((group(node), shift)).or_insert(id)
+            first.get_or_insert((group(node), shift), id)
         });
         Ok(Self {
             reach_groups: self.memory().collect(groups)?,
@@ -914,14 +912,12 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
         key(*node).for_each(|part| part.hash(&mut hasher));
         *hash = hasher.finish();
     });
-    let _counted = memory.reserve(map_bytes::<u64, usize>(open.len()))?;
-    let mut found: Map<u64, usize> = Map::default();
-    found.try_reserve(open.len())?;
+    let mut found = memory.map(open.len())?;
     // The first node of the class of each node. The last loop replaces it with the class.
     let mut of_nodes = memory.collect(0..nodes as u32)?;
     while !open.is_empty() {
         for (node, hash) in open.iter_mut() {
-            of_nodes[*node] = *found.entry(*hash).or_insert(*node) as u32;
+            of_nodes[*node] = found.get_or_insert(*hash, *node) as u32;
             // Different keys can have the same hash. Those nodes look for their class at the next one.
             *hash = hash.wrapping_add(1);
         }

@@ -30,13 +30,13 @@ use crate::{
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition,
-    memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, map_bytes},
+    memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory},
     one_if as done_if,
 };
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, Effects, SimulationState};
-use rustc_hash::{FxBuildHasher, FxHashMap};
+use rustc_hash::FxBuildHasher;
 use settings::{CapExcluded, HorizonSettings, WasteNotRule};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
@@ -189,7 +189,7 @@ impl PendingLabel for Label {
 
     /// `remove_shorter_timers` needs the most. It has four lists: three of `u32` and one of `bool`.
     /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each. `Pending` has memory
-    /// for at least 16 labels, so the rounding of `map_bytes` does not matter.
+    /// for at least 16 labels, so the rounding in `CountedMap` does not matter.
     const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
 
     fn prune(
@@ -429,9 +429,7 @@ fn remove_shorter_timers(
     debug_assert_eq!(len, fingerprints.len());
     // The last label with each fingerprint, and for each label the one before it. Covered labels
     // are left out.
-    let _counted = memory.reserve(map_bytes::<u32, u32>(len))?;
-    let mut last = FxHashMap::default();
-    last.try_reserve(len)?;
+    let mut last = memory.map(len)?;
     let mut previous = memory.buffer(len)?;
     let mut covered = memory.buffer(len)?;
     previous.resize(len, NONE);
@@ -439,8 +437,7 @@ fn remove_shorter_timers(
     let (previous, covered, indices) = (&mut *previous, &mut *covered, &**kept);
     let label = |i: u32| labels.get(indices[i as usize] as usize);
     for (&fingerprint, i) in fingerprints.iter().zip(0..) {
-        let last = last.entry(fingerprint).or_insert(NONE);
-        let (mut newer, mut other) = (i, std::mem::replace(last, i));
+        let (mut newer, mut other) = (i, last.insert(fingerprint, i).unwrap_or(NONE));
         previous[i as usize] = other;
         while other != NONE {
             let (x, y) = (label(i), label(other));

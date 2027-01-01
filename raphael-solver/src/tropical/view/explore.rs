@@ -13,11 +13,10 @@ use crate::{
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, GraphBuilder, Outcomes, Place, Plan, Position,
     Recurrence, Refusal, Scratch, Table as Filled,
-    memory::{MemoryBudget, OutOfMemory, Reservation, map_bytes, vec_bytes},
+    memory::{CountedMap, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use std::num::NonZeroUsize;
 use tropical_algebra::number::Number;
 use wide::{CmpGt, CmpLt, i32x8};
@@ -303,20 +302,23 @@ struct Sources {
 
 /// The sources of all views that an exploration has found.
 struct KnownSources {
-    of_views: FxHashMap<Effects, Vec<SourceBuffs>>,
-    memory: MemoryBudget,
-    of_map: Reservation,
+    of_views: CountedMap<Effects, Vec<SourceBuffs>>,
+    /// The memory of the lists in `of_views`.
     of_lists: Reservation,
 }
 
 impl KnownSources {
     fn new(memory: &MemoryBudget) -> Self {
         Self {
-            of_views: FxHashMap::default(),
-            memory: memory.clone(),
-            of_map: Reservation::empty(memory),
+            of_views: CountedMap::new(memory),
             of_lists: Reservation::empty(memory),
         }
+    }
+
+    /// The sources of `node`, which `find_sources` must have added.
+    fn of(&self, node: State) -> &[SourceBuffs] {
+        let sources = self.of_views.get(&node.buffs);
+        sources.expect("the sources of every new node are known")
     }
 }
 
@@ -537,19 +539,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         known: &mut KnownSources,
     ) -> Result<Prepared, OutOfMemory> {
         let mut new: Vec<_> = nodes.iter().map(|node| node.buffs).collect();
-        new.retain(|buffs| !known.of_views.contains_key(buffs));
+        new.retain(|buffs| known.of_views.get(buffs).is_none());
         new.sort_unstable_by_key(|buffs| buffs.into_bits());
         new.dedup();
         if new.is_empty() {
             return Ok(Prepared::Enough);
         }
-        let views = known.of_views.len() + new.len();
-        if views > known.of_views.capacity() {
-            // The map moves its entries to a new allocation and then frees the old one.
-            let larger = (known.memory).reserve(map_bytes::<Effects, Vec<SourceBuffs>>(views))?;
-            known.of_views.try_reserve(new.len())?;
-            known.of_map = larger;
-        }
+        known.of_views.try_reserve(new.len())?;
         let sources: Vec<_> = new.par_iter().map(|&buffs| self.sources(buffs)).collect();
         let lists: usize = sources.iter().map(|of_view| vec_bytes(&of_view.list)).sum();
         (known.of_lists).try_resize(known.of_lists.bytes() + lists)?;
@@ -587,7 +583,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     Prepared::Enough => {}
                     Prepared::NeedsMoreValues => continue 'again,
                 }
-                batch.expand(|node| expand(self, node, &sources.of_views[&node.buffs]))?;
+                batch.expand(|node| expand(self, node, sources.of(node)))?;
             }
             // `finish` needs memory to copy the graph.
             drop(sources);

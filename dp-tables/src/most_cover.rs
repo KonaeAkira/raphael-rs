@@ -6,10 +6,9 @@ use crate::{
     AtomicFlag, BLOCK as W, BuildError, Refusal,
     graph::NODES_PER_TASK,
     layout::Strip,
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes, vec_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
 };
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
 use std::hash::Hash;
 use tropical_algebra::{
     Monomial,
@@ -130,16 +129,14 @@ impl Merged {
         most_moves: usize,
         moves_of: impl Fn(RowId) -> I + Sync,
     ) -> Result<Self, OutOfMemory> {
-        let map = memory.reserve(map_bytes::<G, usize>(rows.len()))?;
-        let mut index = FxHashMap::default();
-        index.try_reserve(rows.len())?;
+        let mut index = memory.map(rows.len())?;
         let mut ids = memory.zeroed::<usize>(rows.len())?;
         for (RowId(row), group) in rows.clone() {
-            let next = index.len();
-            ids[row] = *index.entry(group).or_insert(next);
+            let next = index.count();
+            ids[row] = index.get_or_insert(group, next);
         }
-        let count = index.len();
-        drop((index, map));
+        let count = index.count();
+        drop(index);
         let members = Lists::new(memory, count, rows.map(|(RowId(row), _)| (ids[row], row)))?;
         // A list of moves that grows has room for the first 4 moves, and later for up to 3 times its
         // moves while they are copied.

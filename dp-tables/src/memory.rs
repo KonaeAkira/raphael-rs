@@ -3,6 +3,7 @@ use bytemuck::{Zeroable, allocation::try_zeroed_vec};
 use rayon::prelude::*;
 use std::{
     collections::TryReserveError,
+    hash::Hash,
     ops::{Deref, DerefMut, RangeBounds},
     sync::{
         Arc,
@@ -11,8 +12,10 @@ use std::{
 };
 
 mod chunk_list;
+mod counted_map;
 
 pub use chunk_list::ChunkList;
+pub use counted_map::CountedMap;
 
 /// There is no memory, or the search needs more than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,16 +30,6 @@ impl From<TryReserveError> for OutOfMemory {
 /// The memory that `items` has allocated for its items, without what the items allocate.
 pub fn vec_bytes<T>(items: &Vec<T>) -> usize {
     items.capacity() * size_of::<T>()
-}
-
-/// At least the memory of a hash map that has room for `entries`, without what the entries allocate.
-pub fn map_bytes<K, V>(entries: usize) -> usize {
-    // The number of places is a power of two, and an eighth of them stays free. The map has one more
-    // byte for each place, and 16 after the last one.
-    let places = entries.div_ceil(7).saturating_mul(8);
-    (places.checked_next_power_of_two().unwrap_or(usize::MAX))
-        .saturating_mul(size_of::<(K, V)>() + 1)
-        .saturating_add(32)
 }
 
 /// The memory that is left for a search. All clones share it. What does not fit is refused.
@@ -139,6 +132,13 @@ impl MemoryBudget {
         let mut items = Vec::new();
         items.try_reserve_exact(capacity)?;
         Ok(Buffer { items, reservation })
+    }
+
+    /// An empty map with room for this many keys.
+    pub fn map<K: Eq + Hash, V>(&self, capacity: usize) -> Result<CountedMap<K, V>, OutOfMemory> {
+        let mut map = CountedMap::new(self);
+        map.try_reserve(capacity)?;
+        Ok(map)
     }
 
     /// A buffer with `len` zeros. The operating system can write them when a thread first uses the
@@ -358,14 +358,6 @@ mod tests {
             let free = || parts.pop().map(drop).ok_or(OutOfMemory);
             assert_eq!(memory.make_room(bytes, free), result, "{bytes}");
             assert_eq!(parts.len(), left, "{bytes}");
-        }
-    }
-
-    #[test]
-    fn a_map_that_is_too_large_is_refused() {
-        let memory = MemoryBudget::new(usize::MAX - 1);
-        for entries in [usize::MAX / 2, usize::MAX] {
-            assert!(memory.reserve(map_bytes::<u64, u32>(entries)).is_err());
         }
     }
 

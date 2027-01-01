@@ -1,11 +1,10 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{
     AtomicFlag, BuildError, Refusal,
-    memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, Reservation, map_bytes},
+    memory::{Buffer, ChunkList, CountedMap, MemoryBudget, OutOfMemory},
     stages::{Classes, split, split_by_children},
 };
 use rayon::{iter::repeat_n, prelude::*};
-use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
     mem,
@@ -15,8 +14,6 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
 };
-
-pub(crate) type Map<K, V> = FxHashMap<K, V>;
 
 /// Anything that can be a key.
 pub trait Node: Copy + Eq + Hash + Send + Sync {}
@@ -54,11 +51,9 @@ pub(crate) fn unique_number() -> u32 {
 /// Where the nodes of a graph are. The graph and all of its tables share one map, which stays until
 /// the last of them is dropped.
 pub struct NodeMap<N> {
-    ids: Map<N, NodeId>,
+    ids: CountedMap<N, NodeId>,
     /// A different number for every graph.
     graph: u32,
-    /// The memory of `ids`.
-    counted: Reservation,
 }
 
 impl<N: Node> NodeMap<N> {
@@ -66,16 +61,15 @@ impl<N: Node> NodeMap<N> {
     fn collect(
         memory: &MemoryBudget,
         nodes: impl ExactSizeIterator<Item = (N, NodeId)>,
-    ) -> Result<Arc<Self>, OutOfMemory> {
-        let counted = memory.reserve(map_bytes::<N, NodeId>(nodes.len()))?;
-        let mut ids = Map::default();
-        ids.try_reserve(nodes.len())?;
-        ids.extend(nodes);
-        Ok(Arc::new(Self {
+    ) -> Result<Self, OutOfMemory> {
+        let mut ids = memory.map(nodes.len())?;
+        for (node, id) in nodes {
+            ids.insert(node, id);
+        }
+        Ok(Self {
             ids,
             graph: unique_number(),
-            counted,
-        }))
+        })
     }
 
     /// `None` if the graph does not have the node. This hashes the node.
@@ -87,7 +81,7 @@ impl<N: Node> NodeMap<N> {
 
     /// At least the memory of the map, without what the nodes allocate.
     pub fn bytes(&self) -> usize {
-        self.counted.bytes()
+        self.ids.bytes()
     }
 
     /// The number of `node` in the graph.
@@ -458,16 +452,11 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             return Err(Refusal::TooManyNodes.into());
         }
         let first = (root, NodeId(0));
-        let node_map = NodeMap {
-            ids: Map::from_iter([first]),
-            graph: unique_number(),
-            counted: memory.reserve(map_bytes::<N, NodeId>(1))?,
-        };
         Ok(Self {
             memory: memory.clone(),
             stop,
             nodes: memory.collect([root].into_iter())?,
-            node_map,
+            node_map: NodeMap::collect(memory, [first].into_iter())?,
             edges: ChunkList::new(memory),
             moves: ChunkList::new(memory),
             ends: memory.collect([0].into_iter())?,
@@ -517,22 +506,10 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             return Err(Refusal::TooManyNodes);
         }
         let id = NodeId(next_id(self.nodes.len())?);
-        if self.node_map.ids.len() == self.node_map.ids.capacity() {
-            self.grow_node_map()?;
-        }
+        self.node_map.ids.try_reserve(1)?;
         self.nodes.push_or_grow(node)?;
         self.node_map.ids.insert(node, id);
         Ok(id)
-    }
-
-    #[cold]
-    fn grow_node_map(&mut self) -> Result<(), OutOfMemory> {
-        let NodeMap { ids, counted, .. } = &mut self.node_map;
-        // The map moves its entries to a new allocation and then frees the old one.
-        let larger = (self.memory).reserve(map_bytes::<N, NodeId>(ids.capacity() + 1))?;
-        ids.try_reserve(ids.capacity() + 1 - ids.len())?;
-        *counted = larger;
-        Ok(())
     }
 
     fn push_row(
@@ -759,7 +736,7 @@ impl<N: Node, E> Graph<N, E> {
         let ids = ids.map(|(&node, &NodeId(id))| (node, NodeId(classes[id as usize])));
         let parts = Parts {
             nodes: memory.collect(firsts.iter().map(|&node| nodes[node]))?,
-            node_map: NodeMap::collect(memory, ids)?,
+            node_map: Arc::new(NodeMap::collect(memory, ids)?),
             edges,
             moves: merged,
             memory: memory.clone(),
