@@ -459,9 +459,7 @@ impl<L: PendingLabel + Send> Pending<L> {
     pub fn prune(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
         let memory = MemoryBudget::new(self.index.bytes());
         for layer in &mut self.layers {
-            let pruned = layer.prune_in_place(rule, &memory);
-            debug_assert!(pruned.is_ok(), "`INDEX_BYTES` is too low");
-            pruned?;
+            layer.prune_in_place(rule, &memory)?;
         }
         debug_assert_eq!(memory.left(), self.index.bytes());
         self.shrink_index();
@@ -479,6 +477,14 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
             layer.groups[group].push_or_grow(label);
         }
         Self { depth, layer }
+    }
+}
+
+#[cfg(test)]
+impl<L> Pending<L> {
+    /// Take away the memory for pruning.
+    pub fn drop_index(&mut self) {
+        self.index = Reservation::empty(&self.memory);
     }
 }
 

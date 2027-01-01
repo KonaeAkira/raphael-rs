@@ -392,6 +392,24 @@ fn a_label_still_covers_after_each_action() {
     assert!(replaced > 0 && finished > 0 && expedience > 0);
 }
 
+#[test]
+fn prune_returns_an_error_if_it_gets_no_memory() {
+    let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
+    let label = Label {
+        state: SimulationState::new(&sim),
+        slow_steps: 0,
+        action: None,
+        parent: 0,
+    };
+    let mut pending = Pending::new(&MemoryBudget::unlimited());
+    for _ in 0..2 {
+        assert!(pending.push(label).is_ok());
+    }
+    pending.drop_index();
+    let pruned = pending.prune(WasteNotRule::MoreIsBetter);
+    assert_eq!(pruned, Err(OutOfMemory));
+}
+
 /// Another order of the same actions can leave more turns.
 #[test]
 fn prune_removes_a_label_with_shorter_timers() {
