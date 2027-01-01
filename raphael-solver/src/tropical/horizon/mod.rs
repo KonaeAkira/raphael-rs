@@ -728,7 +728,8 @@ impl<'a> HorizonSolver<'a> {
         }
         let bytes = self.query.quality_bound_bytes()?;
         let bound = &mut self.bound;
-        (self.query.memory()).make_room(bytes, || bound.free_least_useful())?;
+        let free = || bound.free_least_useful().ok_or(OutOfMemory);
+        self.query.memory().make_room(bytes, free)?;
         let quality = self.query.quality_with_cp_and_durability(stats)?;
         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
     }

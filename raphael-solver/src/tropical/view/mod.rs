@@ -209,8 +209,8 @@ const DURABILITY: i32 = 100;
 /// The most losses that a table can tell apart.
 const MOST_LOSSES: usize = 5;
 
-/// The losses that a table tells apart. The first one is 0. The last one is `u16::MAX`, so every loss is
-/// one of them or between two of them. Without adversarial mode there is no other loss than 0.
+/// The losses that a table tells apart. The first one is 0. In adversarial mode the last one is
+/// `u16::MAX`, so every loss is one of them or between two of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Losses {
     /// In ascending order. The places from `count` on are `u16::MAX`.

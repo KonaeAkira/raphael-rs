@@ -1626,3 +1626,25 @@ fn growing_keeps_finished_layers() {
         growing.extend_to(6, &AtomicFlag::new())
     });
 }
+
+/// A solver tries a smaller table after `TooLarge`, and the same one again after `OutOfMemory`.
+#[test]
+fn scratch_says_whether_its_own_limit_was_too_small() {
+    let stop = AtomicFlag::new();
+    let scratch = Scratch {
+        bytes: 10,
+        stop: &stop,
+    };
+    let run = |left, needed: Option<usize>| {
+        scratch.run(&MemoryBudget::new(left), |memory| match needed {
+            Some(bytes) => memory.reserve(bytes).map(drop).map_err(BuildError::from),
+            None => Err(Refusal::OutOfMemory.into()),
+        })
+    };
+    assert_eq!(run(20, Some(10)), Ok(()));
+    assert_eq!(run(20, Some(11)), Err(Refusal::TooLarge.into()));
+    assert_eq!(run(5, Some(11)), Err(Refusal::TooLarge.into()));
+    assert_eq!(run(5, Some(10)), Err(Refusal::OutOfMemory.into()));
+    // The allocator refused the memory.
+    assert_eq!(run(20, None), Err(Refusal::OutOfMemory.into()));
+}

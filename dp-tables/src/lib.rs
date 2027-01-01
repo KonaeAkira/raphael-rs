@@ -49,7 +49,8 @@ pub struct Interrupted;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NoWalk(());
 
-/// Why there is no table. Every stage returns this type, so a solver needs one `match`.
+/// Why there is no table. The error of every stage converts to this type, so a solver needs one
+/// `match`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildError {
     Interrupted,

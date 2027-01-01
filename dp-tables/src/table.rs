@@ -740,7 +740,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
     }
 }
 
-/// The bounds of the positions with one node and one budget, see `Table::bounds`.
+/// The bounds of the positions with one node and one budget, see `Table::row`.
 #[derive(Clone, Copy)]
 pub struct Bounds<'a, C: Encoding> {
     pub(crate) cells: C,

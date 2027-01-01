@@ -733,11 +733,14 @@ impl<N, E> Shape<N, E> {
 The graph keeps the `MemoryBudget` that it was explored with, and every
 later stage takes its memory from there. Lists and cells are counted
 exactly, and hash maps with an upper estimate. A stage that does not fit
-returns `Refusal::OutOfMemory`. `Scratch::bytes` is a lower limit for one
-table, so that a solver can try a smaller one.
+returns `Refusal::OutOfMemory`. `Scratch::bytes` is a smaller limit for the
+temporary work of one layout, which then returns `Refusal::TooLarge`, so
+that a solver can try a smaller table.
 
-Two things are not counted: a few numbers for each amount of budget while
-a plan is made, and two bytes for each row while `reserve` runs.
+Some things are not counted: the results of a batch until their moves are
+in the graph, what nodes and edges allocate, a few numbers for each amount
+of budget while a plan is made, and two bytes for each row while `reserve`
+runs.
 
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution

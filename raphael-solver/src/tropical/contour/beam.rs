@@ -141,14 +141,17 @@ impl<'a> Beam<'a> {
         let shares_batches = filled.count() > 1
             && prefixes.len() <= BLOCK
             && self.query.memory().left() >= record_bytes + copy_bytes;
-        let joined = shares_batches
-            .then(|| prefixes.join(self.query.memory()).ok())
-            .flatten();
+        let joined = if shares_batches {
+            prefixes.join(self.query.memory()).ok()
+        } else {
+            None
+        };
         let groups = match &joined {
             Some(labels) => std::slice::from_ref(labels),
             None => prefixes.groups(),
         };
-        self.make_room(record_bytes)?;
+        let memory = self.query.memory();
+        memory.make_room(record_bytes, || self.free_memory())?;
         let mut batches = Vec::new();
         for group in groups.iter().filter(|group| !group.is_empty()) {
             // The closure makes formal verification easier than a method path does.
@@ -197,13 +200,6 @@ impl<'a> Beam<'a> {
             return Ok(());
         }
         self.pending.prune_once(self.quality_bound.ceiling())
-    }
-
-    fn make_room(&mut self, bytes: usize) -> Result<(), OutOfMemory> {
-        while self.query.memory().left() < bytes {
-            self.free_memory()?;
-        }
-        Ok(())
     }
 
     fn next_length(

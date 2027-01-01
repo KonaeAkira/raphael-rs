@@ -114,8 +114,7 @@ pub(super) struct Query<'a> {
     progress: ProgressReporter<'a>,
     reward: RewardRule,
     quality: QualityRule,
-    /// The plan of the bound, from `quality_bound_cost` or `quality_bound_column_width` until the
-    /// bound is built.
+    /// The plan of the bound, from the first call that reads it until the bound is built.
     planned: Cell<Option<PlannedBound>>,
     quality_bound: OnceCell<PooledQualityBound>,
 }

@@ -100,7 +100,8 @@ impl<'a> FixedLength<'a> {
             if self.query.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            self.make_room(Trace::record_bytes(part.len()))?;
+            let memory = self.query.memory();
+            memory.make_room(Trace::record_bytes(part.len()), || self.free_memory())?;
             let checks = Checks {
                 settings: self.settings,
                 bound: self.layers.current(),
@@ -110,7 +111,8 @@ impl<'a> FixedLength<'a> {
             let children = self.frontier.children(&part, &checks)?;
             self.accept(children, stats)?;
             if self.needs_contour(stats)? {
-                self.make_room(self.query.quality_bound_bytes()?)?;
+                let bytes = self.query.quality_bound_bytes()?;
+                memory.make_room(bytes, || self.free_memory())?;
                 let quality = self.query.quality_with_cp_and_durability(stats)?;
                 if !quality.root_may_reach_cap() {
                     return Ok(Verdict::Excluded);
@@ -163,13 +165,6 @@ impl<'a> FixedLength<'a> {
             return Ok(());
         }
         (self.frontier.pending).prune_once(self.settings.waste_not_rule())
-    }
-
-    fn make_room(&mut self, bytes: usize) -> Result<(), OutOfMemory> {
-        while self.query.memory().left() < bytes {
-            self.free_memory()?;
-        }
-        Ok(())
     }
 
     fn needs_contour(&self, stats: &Statistics) -> Result<bool, SolverException> {

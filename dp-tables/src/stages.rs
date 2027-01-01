@@ -130,20 +130,24 @@ impl Time<()> {
 
 /// The limits for work that is thrown away again. This does not limit the table.
 pub struct Scratch<'a> {
+    /// Work that needs more returns `Refusal::TooLarge`. It returns `Refusal::OutOfMemory` if the
+    /// `MemoryBudget` has less, or if an allocation fails.
     pub bytes: usize,
     pub stop: &'a AtomicFlag,
 }
 
 impl Scratch<'_> {
-    /// Do `work` with at most `bytes` of `memory`. The refusal says which of the two was too small.
+    /// Do `work` with at most `bytes` of `memory`.
     pub(crate) fn run<T>(
         &self,
         memory: &MemoryBudget,
         work: impl FnOnce(&MemoryBudget) -> Result<T, BuildError>,
     ) -> Result<T, BuildError> {
-        let is_limit = self.bytes <= memory.left();
-        work(&memory.part(self.bytes)).map_err(|error| match error {
-            BuildError::Refused(Refusal::OutOfMemory) if is_limit => Refusal::TooLarge.into(),
+        let part = memory.part(self.bytes);
+        work(&part).map_err(|error| match error {
+            BuildError::Refused(Refusal::OutOfMemory) if part.has_refused() => {
+                Refusal::TooLarge.into()
+            }
             error => error,
         })
     }
@@ -478,12 +482,13 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let nodes = &packing.rows.nodes;
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
+        let outcomes_of = |node| {
+            let moves = packing.graph.parts.moves.of(node).iter();
+            moves.map(|outcomes| outcomes.as_slice().len()).sum()
+        };
         // The moves before and after they are merged, and the lists of the rows that read each one.
         // `Merged` appends to its lists, so they can have twice the memory that they need.
-        let outcomes = nodes
-            .iter()
-            .map(|&node| 2 * packing.graph.parts.moves.of(node).len());
-        let outcomes: usize = outcomes.sum();
+        let outcomes = nodes.iter().map(|&node| outcomes_of(node)).sum::<usize>();
         let counted = memory.reserve(
             outcomes * size_of::<most_cover::Move>()
                 + rows.len() * size_of::<Vec<most_cover::Move>>(),
@@ -493,8 +498,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let moves = |&row: &u32| {
             let node = nodes[row as usize];
             let layers = packing.rows.row_layers(node);
-            let all = packing.graph.parts.moves.of(node);
-            let mut packed = Vec::with_capacity(2 * all.len());
+            let mut packed = Vec::with_capacity(outcomes_of(node));
             for outcomes in possible_moves(&packing.graph, &packing.limits, node, layers) {
                 packed.extend(outcomes.as_slice().iter().map(|&outcome| {
                     let packed = packing.pack(layers, outcome, |_| ());

@@ -413,6 +413,20 @@ fn prune_removes_a_label_with_shorter_timers() {
     assert_eq!(kept([label(10, 3, 1), label(10, 2, 1)]), 1);
     assert_eq!(kept([label(10, 3, 1), label(10, 3, 2)]), 2);
     assert_eq!(kept([label(10, 3, 1), label(11, 2, 1)]), 2);
+
+    // `remove_shorter_timers` needs the most memory for each label when its hash table has just
+    // doubled. No other label covers one of these, because those with more CP have less quality.
+    for count in [29, 57, 113, 225, 449] {
+        let mut labels: Vec<_> = (0..count).map(|cp| label(cp, 3, 1)).collect();
+        for label in &mut labels {
+            label.state.quality = count - label.state.cp;
+        }
+        let mut shorter = labels[0];
+        shorter.state.effects.set_great_strides(2);
+        labels[1] = shorter;
+        let kept = pruned(labels, WasteNotRule::MoreIsBetter);
+        assert_eq!(kept.len(), usize::from(count) - 1);
+    }
 }
 
 #[test]

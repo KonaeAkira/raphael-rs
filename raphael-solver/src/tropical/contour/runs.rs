@@ -27,8 +27,7 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     &labels[near.partition_point(|a| a.key() < key)..]
 }
 
-/// Sorted labels, of which those before `start` were returned already. The keys that are asked for
-/// must increase.
+/// A cursor over sorted labels. The keys in the calls of `below` and `run` must increase.
 struct Rest<'a> {
     labels: &'a [Label],
     start: usize,
@@ -42,7 +41,7 @@ impl<'a> Rest<'a> {
         }
     }
 
-    /// Return the indices of the labels before `end`.
+    /// Return the indices from `start` to `end`, and move `start` to `end`.
     fn until(&mut self, end: usize) -> Range<u32> {
         let start = std::mem::replace(&mut self.start, end);
         start as u32..end as u32

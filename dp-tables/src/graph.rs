@@ -260,7 +260,7 @@ pub struct GraphBuilder<'s, N, E> {
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
     limit: usize,
-    /// Whether a batch has begun to expand and not ended, or returned an error.
+    /// Set while a batch expands. It stays set if the batch returns an error.
     poisoned: bool,
 }
 

@@ -14,7 +14,7 @@ pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
 /// The number of groups that `for_each_group` works on at the same time. Pruning a group creates an
-/// index of its labels, so this limits the extra memory. The groups can have different sizes, above
+/// index of its labels, so more threads need more memory. The groups can have different sizes, above
 /// all in Horizon.
 fn groups_at_once() -> usize {
     rayon::current_num_threads().min(GROUPS)
@@ -482,12 +482,14 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
     }
 }
 
-/// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth.
+/// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth. It gets only the
+/// memory that `INDEX_BYTES` promises. `Pending` has memory for at least 16 labels.
 #[cfg(test)]
 pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
     let memory = MemoryBudget::unlimited();
     let mut list = LabelList::new(&memory);
     labels.iter().for_each(|&label| list.push_or_grow(label));
+    let memory = MemoryBudget::new(labels.len().max(16) * L::INDEX_BYTES);
     let kept = L::prune(SameDepth(&list), rule, &memory).unwrap();
     kept.iter().map(|&i| labels[i as usize]).collect()
 }

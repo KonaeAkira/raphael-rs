@@ -6,7 +6,7 @@ use std::{
     ops::{Deref, DerefMut, RangeBounds},
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
     },
 };
 
@@ -36,69 +36,84 @@ pub fn map_bytes<K, V>(entries: usize) -> usize {
 }
 
 /// The memory that is left for a search. All clones share it. What does not fit is refused.
-///
-/// Whatever allocates memory keeps a clone, so only the code that creates it needs an argument.
 #[derive(Clone, Debug)]
-pub struct MemoryBudget {
-    left: Arc<AtomicUsize>,
+pub struct MemoryBudget(Arc<Limit>);
+
+#[derive(Debug)]
+struct Limit {
+    left: AtomicUsize,
+    /// Whether this limit has refused memory. A refusal of `whole` or of the allocator does not count.
+    refused: AtomicBool,
     /// The budget that this one is a part of.
-    whole: Option<Arc<Self>>,
+    whole: Option<MemoryBudget>,
 }
 
 impl MemoryBudget {
     pub fn new(bytes: usize) -> Self {
-        Self {
-            left: Arc::new(AtomicUsize::new(bytes)),
-            whole: None,
-        }
+        Self::with_whole(bytes, None)
     }
 
     /// At most `bytes` of this budget, for one kind of work. Both budgets count what it takes.
     #[must_use]
-    pub fn part(&self, bytes: usize) -> Self {
-        Self {
-            whole: Some(Arc::new(self.clone())),
-            ..Self::new(bytes)
-        }
+    pub(crate) fn part(&self, bytes: usize) -> Self {
+        Self::with_whole(bytes, Some(self.clone()))
     }
 
-    /// Everything that the computer has.
+    fn with_whole(bytes: usize, whole: Option<Self>) -> Self {
+        Self(Arc::new(Limit {
+            left: AtomicUsize::new(bytes),
+            refused: AtomicBool::new(false),
+            whole,
+        }))
+    }
+
+    /// A budget that refuses nothing. An allocation can still fail.
     pub fn unlimited() -> Self {
         Self::new(usize::MAX)
     }
 
     pub fn left(&self) -> usize {
-        self.left.load(Relaxed)
+        self.0.left.load(Relaxed)
+    }
+
+    pub(crate) fn has_refused(&self) -> bool {
+        self.0.refused.load(Relaxed)
     }
 
     fn take(&self, bytes: usize) -> Result<(), OutOfMemory> {
-        (self.left)
-            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(bytes))
-            .map_err(|_| OutOfMemory)?;
-        if let Some(whole) = &self.whole {
+        let Limit {
+            left,
+            refused,
+            whole,
+        } = &*self.0;
+        left.fetch_update(Relaxed, Relaxed, |left| left.checked_sub(bytes))
+            .map_err(|_| {
+                refused.store(true, Relaxed);
+                OutOfMemory
+            })?;
+        if let Some(whole) = whole {
             whole.take(bytes).inspect_err(|_| {
-                self.left.fetch_add(bytes, Relaxed);
+                left.fetch_add(bytes, Relaxed);
             })?;
         }
         Ok(())
     }
 
     fn give_back(&self, bytes: usize) {
-        self.left.fetch_add(bytes, Relaxed);
-        if let Some(whole) = &self.whole {
+        self.0.left.fetch_add(bytes, Relaxed);
+        if let Some(whole) = &self.0.whole {
             whole.give_back(bytes);
         }
     }
 
-    /// Call `free` until `bytes` are left. It returns `None` if the search needs everything that it
-    /// still has.
+    /// Call `free` until `bytes` are left. `free` returns an error if it cannot free anything.
     pub fn make_room(
         &self,
         bytes: usize,
-        mut free: impl FnMut() -> Option<()>,
+        mut free: impl FnMut() -> Result<(), OutOfMemory>,
     ) -> Result<(), OutOfMemory> {
         while self.left() < bytes {
-            free().ok_or(OutOfMemory)?;
+            free()?;
         }
         Ok(())
     }
@@ -141,7 +156,7 @@ impl MemoryBudget {
     }
 }
 
-/// Bytes that nothing else can have until this is dropped.
+/// Bytes that were taken from a `MemoryBudget`. Dropping this gives them back.
 #[derive(Debug)]
 #[must_use]
 pub struct Reservation {
@@ -150,7 +165,7 @@ pub struct Reservation {
 }
 
 impl Reservation {
-    /// Nothing yet. It can grow with `try_resize`.
+    /// A reservation of 0 bytes, which `try_resize` can grow.
     pub fn empty(memory: &MemoryBudget) -> Self {
         Self {
             memory: memory.clone(),
@@ -180,8 +195,8 @@ impl Drop for Reservation {
     }
 }
 
-/// Items in memory from a `MemoryBudget`. Only `push_or_grow` changes its capacity, and the other
-/// methods panic if there is no room.
+/// Items in memory from a `MemoryBudget`. Only `push_or_grow` and `shrink_to_fit` change its capacity.
+/// The other methods that add items panic if there is no room.
 #[derive(Debug)]
 pub struct Buffer<T> {
     // The items are freed before the reservation.
@@ -331,7 +346,7 @@ mod tests {
             let memory = MemoryBudget::new(90);
             // The least useful part is the last one.
             let mut parts: Vec<_> = [3, 2, 1].map(|bytes| memory.reserve(bytes)).into();
-            let free = || parts.pop().map(drop);
+            let free = || parts.pop().map(drop).ok_or(OutOfMemory);
             assert_eq!(memory.make_room(bytes, free), result, "{bytes}");
             assert_eq!(parts.len(), left, "{bytes}");
         }
