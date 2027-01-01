@@ -226,8 +226,8 @@ pub(super) enum CapCheck {
     Interrupted,
 }
 
-/// `value` runs many times, and on a small graph starting threads each time takes longer than the
-/// work.
+/// A task of `value` prices the moves of at least this many classes. `value` runs many times, and on a
+/// small graph starting threads each time takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
 pub(super) struct Classes<'a> {
@@ -327,8 +327,11 @@ impl<'a> Classes<'a> {
                 // No loop may gain more than it costs.
                 Value::Unbounded(walks) => {
                     for walk in walks {
-                        // The cuts before it can already rule out this loop. Every cut makes the
-                        // next ones slower.
+                        if stop.is_set() {
+                            return Ok(CapCheck::Interrupted);
+                        }
+                        // An earlier cut can already rule out this loop, and every cut makes the
+                        // later ones slower.
                         if cuts.solution().is_positive(walk) {
                             cuts.forbid(walk)?;
                         }
@@ -386,7 +389,7 @@ impl<'a> Classes<'a> {
 enum Value {
     /// The value times the denominator of the prices, and the monomial of a walk that attains it.
     Finite(i64, Holdings),
-    /// The monomials of loops with a positive value.
+    /// The monomials of one or more loops with a positive value.
     Unbounded(Vec<Holdings>),
 }
 

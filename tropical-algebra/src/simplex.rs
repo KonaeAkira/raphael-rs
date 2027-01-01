@@ -35,6 +35,7 @@ impl<const N: usize> Solution<N> {
         self.value(term) < self.level.into()
     }
 
+    /// Whether `Simplex::forbid` would change these prices, because the value of `term` is positive.
     pub fn is_positive(&self, term: Monomial<N>) -> bool {
         self.value(term) > 0
     }
