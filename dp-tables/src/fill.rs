@@ -41,41 +41,68 @@ pub(crate) struct MoveList<W> {
 }
 
 impl<W> MoveList<W> {
-    pub fn new(
+    /// An empty list with room for this many rows and moves.
+    pub fn with_room(
         memory: &MemoryBudget,
-        rows: impl Iterator<Item: IntoIterator<Item = Move<W>>>,
+        rows: usize,
+        singles: usize,
+        pairs: usize,
     ) -> Result<Self, OutOfMemory> {
-        let mut all = Self {
-            singles: memory.buffer(0)?,
-            single_edges: memory.buffer(0)?,
-            pairs: memory.buffer(0)?,
-            pair_edges: memory.buffer(0)?,
-            ends: memory.collect([[0; 2]].into_iter())?,
+        let mut ends = memory.buffer(rows + 1)?;
+        ends.push([0; 2]);
+        Ok(Self {
+            singles: memory.buffer(singles)?,
+            single_edges: memory.buffer(singles)?,
+            pairs: memory.buffer(pairs)?,
+            pair_edges: memory.buffer(pairs)?,
+            ends,
             most_cost: 0,
-        };
-        for moves in rows {
-            for outcomes in moves {
-                match outcomes {
-                    Outcomes::Single((packed, edge)) => {
-                        all.singles.push_or_grow(packed)?;
-                        all.single_edges.push_or_grow(edge)?;
-                    }
-                    Outcomes::Worst([(a, edge_a), (b, edge_b)]) => {
-                        all.pairs.push_or_grow([a, b])?;
-                        all.pair_edges.push_or_grow([edge_a, edge_b])?;
-                    }
+        })
+    }
+
+    /// Add the moves of the next row. The list must have room for them.
+    pub fn push_row(&mut self, moves: impl IntoIterator<Item = Move<W>>) {
+        for outcomes in moves {
+            for (packed, _) in outcomes.as_slice() {
+                self.most_cost = self.most_cost.max(packed.cost.into());
+            }
+            match outcomes {
+                Outcomes::Single((packed, edge)) => {
+                    self.singles.push(packed);
+                    self.single_edges.push(edge);
+                }
+                Outcomes::Worst([(a, edge_a), (b, edge_b)]) => {
+                    self.pairs.push([a, b]);
+                    self.pair_edges.push([edge_a, edge_b]);
                 }
             }
-            let ends = [all.singles.len(), all.pairs.len()];
-            all.ends.push_or_grow(ends)?;
         }
-        let packed = all.singles.iter().chain(all.pairs.iter().flatten());
-        all.most_cost = packed.map(|m| m.cost.into()).max().unwrap_or(0);
-        all.singles.shrink_to_fit();
-        all.single_edges.shrink_to_fit();
-        all.pairs.shrink_to_fit();
-        all.pair_edges.shrink_to_fit();
-        all.ends.shrink_to_fit();
+        self.ends.push([self.singles.len(), self.pairs.len()]);
+    }
+
+    /// The rows of all `parts`, one part after the other.
+    pub fn concat(memory: &MemoryBudget, parts: &[Self]) -> Result<Self, OutOfMemory>
+    where
+        W: Copy,
+    {
+        let count = |len: fn(&Self) -> usize| parts.iter().map(len).sum();
+        let mut all = Self::with_room(
+            memory,
+            count(|part| part.ends.len() - 1),
+            count(|part| part.singles.len()),
+            count(|part| part.pairs.len()),
+        )?;
+        for part in parts {
+            let [singles, pairs] = [all.singles.len(), all.pairs.len()];
+            let ends = part.ends[1..].iter();
+            all.ends
+                .extend(ends.map(|end| [end[0] + singles, end[1] + pairs]));
+            all.singles.extend(part.singles.iter().copied());
+            all.single_edges.extend(part.single_edges.iter().copied());
+            all.pairs.extend(part.pairs.iter().copied());
+            all.pair_edges.extend(part.pair_edges.iter().copied());
+            all.most_cost = all.most_cost.max(part.most_cost);
+        }
         Ok(all)
     }
 

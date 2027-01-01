@@ -748,18 +748,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         let moves = match &self.shared_moves {
             Some(list) => Moves::shared(memory, list, weight)?,
             None => {
-                let nodes = &packing.rows.nodes;
-                let counts = nodes
-                    .iter()
-                    .map(|&node| packing.graph.parts.moves.of(node).len());
-                let bytes = counts.sum::<usize>() * size_of::<Move<C::Weight>>();
-                let _counted = memory.reserve(bytes)?;
-                let mut all = memory.buffer(nodes.len())?;
-                all.par_extend(nodes.par_iter().map(|&node| {
-                    let moves = moves_of(node);
-                    without_beaten(&moves, self.complete, cells)
-                }));
-                Moves::Own(MoveList::new(memory, all.drain(..))?)
+                let moves = |node| without_beaten(&moves_of(node), self.complete, cells);
+                Moves::Own(packing.list_moves(moves)?)
             }
         };
         Ok(Plan {
@@ -791,6 +781,9 @@ fn possible_moves<'a, N, E>(
     })
 }
 
+/// The number of rows whose moves one task of `Packing::list_moves` lists.
+const LISTED_ROWS: usize = 256;
+
 /// The inputs for packing moves, available before we know which cells the table needs.
 struct Packing<N, E> {
     graph: Graph<N, E>,
@@ -803,13 +796,33 @@ struct Packing<N, E> {
 
 impl<N: Node, E: Send + Sync> Packing<N, E> {
     fn move_list(&self) -> Result<Arc<MoveList<()>>, OutOfMemory> {
-        let moves = self.rows.nodes.iter().map(|&node| {
+        let moves = |node| {
             let from = self.rows.row_layers(node);
             let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
             let moves = possible_moves(&self.graph, &self.limits, node, from);
             moves.map(move |outcomes| outcomes.map(pack))
+        };
+        Ok(Arc::new(self.list_moves(moves)?))
+    }
+
+    /// The list of the moves that `moves_of` keeps of each node with a row.
+    fn list_moves<W: Copy + Send + Sync, I: IntoIterator<Item = Move<W>>>(
+        &self,
+        moves_of: impl Fn(NodeId) -> I + Sync,
+    ) -> Result<MoveList<W>, OutOfMemory> {
+        let Parts { moves, memory, .. } = &*self.graph.parts;
+        let parts = self.rows.nodes.par_chunks(LISTED_ROWS).map(|nodes| {
+            let all = nodes.iter().flat_map(|&node| moves.of(node));
+            let is_pair = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Worst(_));
+            let pairs = all.clone().filter(is_pair).count();
+            let mut part = MoveList::with_room(memory, nodes.len(), all.count() - pairs, pairs)?;
+            for &node in nodes {
+                part.push_row(moves_of(node));
+            }
+            Ok(part)
         });
-        Ok(Arc::new(MoveList::new(&self.graph.parts.memory, moves)?))
+        let parts: Vec<_> = parts.collect::<Result<_, OutOfMemory>>()?;
+        MoveList::concat(memory, &parts)
     }
 
     /// The number of moves that a fill reads in one row for each amount of budget. A move with two
