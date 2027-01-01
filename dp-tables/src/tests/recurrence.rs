@@ -221,6 +221,35 @@ fn a_rule_cannot_redirect_an_edge_or_test_another_position() {
 }
 
 #[test]
+fn the_first_wrong_node_is_reported() {
+    let nodes = 5000;
+    let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
+    let graph = Graph::explore(0, nodes, &memory, &stop, |node, out| {
+        if node + 1 < nodes {
+            out.to(node + 1, ());
+        }
+    });
+    let graph = graph.unwrap();
+    for first in [0, 1023, 1024, 3000] {
+        let is_wrong = |node| node == first || node == 4000;
+        let rule = all(&graph).budget(3).max_plus(|moves, b, value| {
+            one()
+                + moves.best(|a| {
+                    let child = if is_wrong(a.to - 1) { a.to - 1 } else { a.to };
+                    a.gain * value(child, b - 1)
+                })
+        });
+        let wrong = Refusal::InvalidRule { node: first };
+        assert_eq!(rule.err(), Some(wrong.into()));
+        let order = all(&graph).budget(3).max_plus(|moves, b, value| {
+            one() + moves.best(|a| a.gain * value(a.to, b - i32::from(!is_wrong(a.to - 1))))
+        });
+        let (from, to) = (first, first + 1);
+        assert_eq!(order.err(), Some(Refusal::WrongOrder { from, to }.into()));
+    }
+}
+
+#[test]
 fn exact_completion_rejects_a_nonzero_offset() {
     let graph = Problem(vec![vec![Outcomes::Single(step(0, 1))]]).graph();
     let result = all(&graph)

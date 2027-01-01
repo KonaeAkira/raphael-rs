@@ -91,7 +91,7 @@ fn check_walk(problem: &Problem, walk: &[Edge], from: usize, question: Question,
     });
 }
 
-impl<N: Node, E> Graph<N, E> {
+impl<N: Node, E: Send + Sync> Graph<N, E> {
     /// `costs` with the least keys that work, or with `Time::budget` if none do.
     fn costs_by_least(
         &self,

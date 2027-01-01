@@ -7,6 +7,8 @@ use crate::{
 use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
+    mem,
+    ops::Range,
     sync::{
         Arc,
         atomic::{AtomicU32, Ordering},
@@ -215,6 +217,20 @@ impl NodeMoves {
         self.ends.windows(2).map(|ends| &self.all[ends[0]..ends[1]])
     }
 
+    /// The number of edges that the first `nodes` nodes have.
+    pub fn edges_before(&self, nodes: usize) -> usize {
+        let last = self.all[..self.ends[nodes]].last();
+        let last = last.and_then(|outcomes| outcomes.as_slice().last());
+        last.map_or(0, |&(_, EdgeId(edge))| edge as usize + 1)
+    }
+
+    /// The nodes in groups for parallel work.
+    pub fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone {
+        let nodes = self.len();
+        let starts = (0..nodes).step_by(GROUP);
+        starts.map(move |start| start..nodes.min(start + GROUP))
+    }
+
     fn shrink_to_fit(&mut self) {
         self.all.shrink_to_fit();
         self.ends.shrink_to_fit();
@@ -223,6 +239,22 @@ impl NodeMoves {
     fn bytes(&self) -> usize {
         self.all.bytes() + self.ends.bytes()
     }
+}
+
+/// The most nodes in a group of `NodeMoves::groups`.
+const GROUP: usize = 1 << 10;
+
+/// Split `items` into slices that end at `ends`.
+pub(crate) fn split_at_ends<T>(
+    mut items: &mut [T],
+    ends: impl Iterator<Item = usize>,
+) -> impl Iterator<Item = &mut [T]> {
+    let mut start = 0;
+    ends.map(move |end| {
+        let (slice, rest) = mem::take(&mut items).split_at_mut(end - start);
+        (items, start) = (rest, end);
+        slice
+    })
 }
 
 // Later stages store the counts as u32 too, so the largest ID is u32::MAX - 1.

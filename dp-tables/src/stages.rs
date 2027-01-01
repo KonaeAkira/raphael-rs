@@ -167,13 +167,13 @@ pub(crate) fn read_edges<N: Node, E, T>(
     Ok(all)
 }
 
-impl<N: Node, E> Graph<N, E> {
+impl<N: Node, E: Send + Sync> Graph<N, E> {
     pub(crate) fn schedule(
         &self,
         scope: Scope,
         complete: Complete,
         time: Time<impl Fn(&N) -> u16>,
-        cost: impl Fn(EdgeId) -> Cost,
+        cost: impl Fn(EdgeId) -> Cost + Sync,
     ) -> Result<Schedule<N, E>, BuildError> {
         let mut edges = (0..self.parts.edges.len() as u32).map(EdgeId);
         if complete == Complete::Exactly && edges.any(|edge| cost(edge).spends <= 0) {
@@ -232,18 +232,24 @@ impl<N: Node, E> Graph<N, E> {
     }
 }
 
-impl<N: Node, E> Graph<N, E> {
-    fn check_order(&self, shifts: &[i64], cost: impl Fn(EdgeId) -> Cost) -> Result<(), Refusal> {
-        for (from, moves) in self.parts.moves.iter().enumerate() {
-            for &(NodeId(to), edge) in moves.iter().flat_map(Outcomes::as_slice) {
+impl<N: Node, E: Send + Sync> Graph<N, E> {
+    fn check_order(
+        &self,
+        shifts: &[i64],
+        cost: impl Fn(EdgeId) -> Cost + Sync,
+    ) -> Result<(), Refusal> {
+        let wrong_move = |from: usize| {
+            let moves = self.parts.moves.of(NodeId(from as u32)).iter();
+            let mut outcomes = moves.flat_map(Outcomes::as_slice);
+            outcomes.find_map(|&(NodeId(to), edge)| {
                 let to = to as usize;
                 let spends = i64::from(cost(edge).spends);
-                if shifts[to] - spends >= shifts[from] {
-                    return Err(Refusal::WrongOrder { from, to });
-                }
-            }
-        }
-        Ok(())
+                let is_wrong = shifts[to] - spends >= shifts[from];
+                is_wrong.then_some(Refusal::WrongOrder { from, to })
+            })
+        };
+        let nodes = (0..shifts.len()).into_par_iter().with_min_len(1 << 10);
+        nodes.find_map_first(wrong_move).map_or(Ok(()), Err)
     }
 }
 
@@ -369,10 +375,13 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         &self.graph.parts.memory
     }
 
-    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Result<Self, OutOfMemory> {
+    pub fn node_order<K: Ord + Send>(
+        mut self,
+        key: impl Fn(&N) -> K + Sync,
+    ) -> Result<Self, OutOfMemory> {
         let nodes = &self.graph.parts.nodes;
         let _keys = (self.memory()).reserve(nodes.len() * size_of::<(K, usize)>())?;
-        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
+        (self.order).par_sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
         Ok(self)
     }
 

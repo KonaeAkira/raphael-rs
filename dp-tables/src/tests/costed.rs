@@ -14,7 +14,7 @@ pub struct Costed<N, E> {
     costs: Buffer<Cost>,
 }
 
-impl<N: Node, E> Graph<N, E> {
+impl<N: Node, E: Send + Sync> Graph<N, E> {
     pub fn costs(
         &self,
         scope: Scope,
@@ -33,7 +33,7 @@ impl<N: Node, E> Graph<N, E> {
 }
 
 impl<N: Node, E: Send + Sync> Costed<N, E> {
-    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
+    pub fn node_order<K: Ord + Send>(self, key: impl Fn(&N) -> K + Sync) -> Self {
         Self {
             schedule: self.schedule.node_order(key).unwrap(),
             ..self

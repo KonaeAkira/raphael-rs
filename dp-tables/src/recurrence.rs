@@ -42,10 +42,11 @@
 //! ```
 use crate::{
     BuildError, Complete, Cost, Cover, End, Graph, Node, Refusal, Scope, Scratch, Shape, Time,
-    graph::{EdgeId, NodeId, Outcomes},
+    graph::{EdgeId, NodeId, Outcomes, Parts, split_at_ends},
     memory::{Buffer, OutOfMemory},
     stages::Schedule,
 };
+use rayon::{iter::repeat_n, prelude::*};
 use std::{
     hash::Hash,
     marker::PhantomData,
@@ -360,7 +361,9 @@ type Records = Buffer<(Cost, Cover)>;
 pub struct Alternatives<'a, N, E> {
     graph: &'a Graph<N, E>,
     moves: &'a [Outcomes<(NodeId, EdgeId)>],
-    records: &'a mut Records,
+    /// The records of this node and of others. `first` is the number of the first edge.
+    records: &'a mut [(Cost, Cover)],
+    first: usize,
 }
 
 /// All alternatives in a row. The graph keeps the grouping of paired outcomes.
@@ -386,7 +389,6 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
     pub fn best<F>(self, mut value: impl FnMut(Transition<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
         let mut valid = true;
         for &(NodeId(to), edge) in self.moves.iter().flat_map(Outcomes::as_slice) {
-            debug_assert_eq!(edge.0 as usize, self.records.len());
             let to = self.graph.parts.nodes[to as usize];
             let transition = Transition {
                 to,
@@ -395,7 +397,7 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
             };
             let term = value(transition);
             valid &= term.valid && term.child == to && term.edge == edge;
-            self.records.push((term.cost, term.cover));
+            self.records[edge.0 as usize - self.first] = (term.cost, term.cover);
         }
         Best {
             row: PhantomData,
@@ -411,29 +413,41 @@ pub struct Recurrence<N, E> {
     limits: Arc<Records>,
 }
 
-impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
     fn record<F: Completion>(
         self,
         demand: i32,
-        rule: impl Fn(Alternatives<'_, N, E>) -> Best<'_, F>,
+        rule: impl Fn(Alternatives<'_, N, E>) -> Best<'_, F> + Sync,
     ) -> Result<Recurrence<N, E>, BuildError> {
-        let parts = &self.graph.parts;
-        let mut records = parts.memory.buffer(parts.edges.len())?;
-        for (index, moves) in parts.moves.iter().enumerate() {
-            let best = rule(Alternatives {
-                graph: self.graph,
-                moves,
-                records: &mut records,
-            });
-            if !best.valid {
-                return Err(Refusal::InvalidRule { node: index }.into());
-            }
+        let graph = self.graph;
+        let Parts { edges, moves, .. } = &*graph.parts;
+        let mut records: Records = graph.parts.memory.buffer(edges.len())?;
+        // Every edge gets its own record below.
+        let unset = (Cost::new(0), Cover::new(0, End::Forbidden));
+        records.par_extend(repeat_n(unset, edges.len()));
+        let ends = moves.groups().map(|nodes| moves.edges_before(nodes.end));
+        let groups: Vec<_> = (moves.groups())
+            .zip(split_at_ends(&mut records, ends))
+            .collect();
+        let invalid = groups.into_par_iter().find_map_first(|(nodes, records)| {
+            let first = moves.edges_before(nodes.start);
+            nodes.into_iter().find(|&node| {
+                let moves = moves.of(NodeId(node as u32));
+                let alternatives = Alternatives {
+                    graph,
+                    moves,
+                    records: &mut *records,
+                    first,
+                };
+                !rule(alternatives).valid
+            })
+        });
+        if let Some(node) = invalid {
+            return Err(Refusal::InvalidRule { node }.into());
         }
-        let schedule = self
-            .graph
-            .schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
-                records[i as usize].0
-            })?;
+        let schedule = graph.schedule(self.scope, F::MODE, self.order, |EdgeId(i)| {
+            records[i as usize].0
+        })?;
         Ok(Recurrence {
             schedule,
             demand,
@@ -442,8 +456,8 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
     }
 }
 
-impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
-    /// Record the rule once per node. The last argument constructs a continuation.
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
+    /// Record the rule once per node, in parallel. The last argument constructs a continuation.
     pub fn max_plus<const EXACT: bool>(
         self,
         rule: impl Fn(
@@ -451,14 +465,15 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K, i32> {
             Budget,
             Demand,
             fn(N, Remaining, Demand) -> Continuation<N>,
-        ) -> Best<'_, Stop<EXACT>>,
+        ) -> Best<'_, Stop<EXACT>>
+        + Sync,
     ) -> Result<Recurrence<N, E>, BuildError> {
         let demand = self.demand;
         self.record(demand, |moves| rule(moves, Budget(0), Demand(0), next))
     }
 }
 
-impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
+impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
     /// Record a rule without a demand. Use `one() + moves.best(...)` to allow stopping anywhere.
     pub fn max_plus<F: Completion>(
         self,
@@ -466,7 +481,8 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
             Alternatives<'_, N, E>,
             Budget,
             fn(N, Remaining) -> Continuation<N>,
-        ) -> Best<'_, F>,
+        ) -> Best<'_, F>
+        + Sync,
     ) -> Result<Recurrence<N, E>, BuildError> {
         self.record(0, |moves| {
             rule(moves, Budget(0), |n, left| next(n, left, Demand(0)))
@@ -477,7 +493,10 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
 impl<N: Node, E: Send + Sync> Recurrence<N, E> {
     /// Lever, speed only. With `from_root`, the crate puts nodes that expensive moves read first,
     /// because that makes the buffers smallest. `key` orders the others.
-    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Result<Self, OutOfMemory> {
+    pub fn node_order<K: Ord + Send>(
+        self,
+        key: impl Fn(&N) -> K + Sync,
+    ) -> Result<Self, OutOfMemory> {
         Ok(Self {
             schedule: self.schedule.node_order(key)?,
             ..self
