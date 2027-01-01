@@ -2,9 +2,12 @@
 use std::ops::Range;
 
 use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
-use tropical_algebra::skyline::{Kept, Skyline};
+use tropical_algebra::{
+    Monomial,
+    skyline::{Kept, Skyline},
+};
 
-use super::{Label, Steps, layers::Sorted, quality_bound::Ceiling};
+use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::Ceiling};
 use crate::tropical::{
     label_list::LabelList,
     layer::{EffectsKey, group_by_effects},
@@ -59,45 +62,77 @@ impl<'a> Rest<'a> {
     }
 }
 
+/// The fields of a label that `join` compares, and the index of the label. `join` reads these entries
+/// instead of the labels, which are twice as large.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Packed {
+    /// The progress, CP, durability and quality as one number.
+    key: u64,
+    duration: u16,
+    best_quality: u16,
+    index: u32,
+}
+
+const _: () = assert!(size_of::<Packed>() == 16);
+
+impl Packed {
+    fn new(label: &Label, index: u32) -> Self {
+        let fields = [label.cp, label.durability, label.quality].map(reversed);
+        let [cp, durability, quality] = fields;
+        Self {
+            key: sort_key([label.progress, cp, durability, quality]),
+            duration: label.duration,
+            best_quality: label.quality.saturating_add(label.unreliable_quality),
+            index,
+        }
+    }
+
+    fn progress(self) -> u16 {
+        (self.key >> 48) as u16
+    }
+
+    /// See `Label::term`.
+    fn term(self, steps: Steps) -> Monomial<4> {
+        TermFields {
+            cp: reversed((self.key >> 32) as u16),
+            durability: reversed((self.key >> 16) as u16),
+            quality: reversed(self.key as u16),
+            best_quality: self.best_quality,
+            duration: self.duration,
+        }
+        .term(steps)
+    }
+}
+
 /// The indices of labels, sorted by `Label::key`. In a run of labels with the same key, no later
 /// label covers an earlier one. Of labels with the same term, the first one has the lowest `upper`,
 /// which is valid for all of them.
 struct Runs {
-    /// The progress, CP, durability and quality of a label as one number, and its index.
-    order: Buffer<(u64, u32)>,
+    order: Buffer<Packed>,
     /// The part of `order` for each `EffectsKey`.
     effects: Vec<(EffectsKey, Range<usize>)>,
 }
 
 impl Runs {
     fn new(labels: &LabelList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let entry = |label: &Label, i| {
-            let fields = [label.cp, label.durability, label.quality].map(reversed);
-            let [cp, durability, quality] = fields;
-            (sort_key([label.progress, cp, durability, quality]), i)
-        };
-        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, entry, memory)?;
-        let rest = |i: u32| {
-            let label = labels.get(i as usize);
-            let best = reversed(label.quality.saturating_add(label.unreliable_quality));
-            (
-                sort_key([label.duration, best, label.upper, 0]),
-                label.parent,
-            )
+        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, Packed::new, memory)?;
+        let rest = |x: &Packed| {
+            let label = labels.get(x.index as usize);
+            let best = reversed(x.best_quality);
+            (x.duration, best, label.upper, label.parent)
         };
         for (_, range) in &effects {
             order[range.clone()]
-                .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| rest(a.1).cmp(&rest(b.1))));
+                .sort_unstable_by(|a, b| (a.key.cmp(&b.key)).then_with(|| rest(a).cmp(&rest(b))));
         }
         Ok(Self { order, effects })
     }
 
-    fn iter(&self) -> impl Iterator<Item = (Key, &[(u64, u32)])> {
-        let progress = |fields: u64| (fields >> 48) as u16;
-        self.effects.iter().flat_map(move |(effects, range)| {
+    fn iter(&self) -> impl Iterator<Item = (Key, &[Packed])> {
+        self.effects.iter().flat_map(|(effects, range)| {
             self.order[range.clone()]
-                .chunk_by(move |a, b| progress(a.0) == progress(b.0))
-                .map(move |run| ((*effects, progress(run[0].0)), run))
+                .chunk_by(|a, b| a.progress() == b.progress())
+                .map(|run| ((*effects, run[0].progress()), run))
         })
     }
 }
@@ -130,11 +165,12 @@ pub(super) fn join(
     let runs = Runs::new(new, memory)?;
     let mut left = memory.buffer::<u32>(new.count() + waiting.labels.len())?;
     let mut kept = Kept::new();
+    let mut added = Kept::new();
     for (key, run) in runs.iter() {
         left.extend(waiting.below(key));
         let (old, shorter, same) = (waiting.run(key), shorter.run(key), same.run(key));
         if run.len() == 1 && old.is_empty() && shorter.is_empty() && same.is_empty() {
-            left.push(new_start + run[0].1);
+            left.push(new_start + run[0].index);
             continue;
         }
         kept.clear();
@@ -144,26 +180,25 @@ pub(super) fn join(
         for label in same.iter().chain(old) {
             kept.push(label.term(steps));
         }
-        let term = |i: u32| new.get(i as usize).term(steps);
         let first_old = left.len();
         let old_end = waiting.start as u32;
         left.extend(old_end - old.len() as u32..old_end);
         let first_new = left.len();
-        for &(_, i) in run {
-            let term = term(i);
+        added.clear();
+        for x in run {
+            let term = x.term(steps);
             if !kept.covers(term) {
                 kept.push(term);
-                left.push(new_start + i);
+                left.push(new_start + x.index);
+                if !old.is_empty() {
+                    added.push(term);
+                }
             }
         }
-        if !old.is_empty() && first_new < left.len() {
-            kept.clear();
-            for &i in &left[first_new..] {
-                kept.push(term(i - new_start));
-            }
+        if first_new < left.len() && !old.is_empty() {
             let mut end = first_old;
             for i in first_old..left.len() {
-                if i >= first_new || !kept.covers(old[i - first_old].term(steps)) {
+                if i >= first_new || !added.covers(old[i - first_old].term(steps)) {
                     left[end] = left[i];
                     end += 1;
                 }

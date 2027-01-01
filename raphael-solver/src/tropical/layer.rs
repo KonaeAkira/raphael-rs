@@ -13,9 +13,12 @@ use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory, Reservation};
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
-/// Pruning a group creates an index of its labels, so this limits the extra memory. The groups can
-/// have different sizes, above all in Horizon.
-const GROUPS_AT_ONCE: usize = 4;
+/// The number of groups that `for_each_group` works on at the same time. Pruning a group creates an
+/// index of its labels, so this limits the extra memory. The groups can have different sizes, above
+/// all in Horizon.
+fn groups_at_once() -> usize {
+    rayon::current_num_threads().min(GROUPS)
+}
 
 /// The threads that work on the groups of a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +97,7 @@ pub(super) fn for_each_group<T>(
             // different sizes.
             let groups = Mutex::new(groups);
             let next = || groups.lock().unwrap().next();
-            (0..GROUPS_AT_ONCE)
+            (0..groups_at_once())
                 .into_par_iter()
                 .try_for_each(|_| std::iter::from_fn(next).try_for_each(&f))
         }
@@ -104,7 +107,7 @@ pub(super) fn for_each_group<T>(
 /// The most labels that `for_each_group` can work on at the same time.
 pub(super) fn most_at_once(mut counts: [usize; GROUPS]) -> usize {
     counts.sort_unstable();
-    counts[GROUPS - GROUPS_AT_ONCE..].iter().sum()
+    counts[GROUPS - groups_at_once()..].iter().sum()
 }
 
 /// The most bytes that `for_each_group` needs to find the labels to keep in groups of these sizes and

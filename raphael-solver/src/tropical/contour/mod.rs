@@ -43,6 +43,7 @@ use dp_tables::{
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
+use runs::Packed;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
@@ -140,7 +141,7 @@ impl PendingLabel for Label {
 
     /// `group_by_effects` allocates an entry and a `u32`. Later `join` has the entries and the
     /// indices that it returns.
-    const INDEX_BYTES: usize = size_of::<(u64, u32)>() + size_of::<u32>();
+    const INDEX_BYTES: usize = size_of::<Packed>() + size_of::<u32>();
 
     fn prune(
         labels: SameDepth<'_, Self>,
@@ -221,6 +222,28 @@ impl Skyline<4> for Label {
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
     // are greater then the final quality is greater, unless both final qualities reach the cap.
     fn term(self, steps: Steps) -> Monomial<4> {
+        TermFields {
+            cp: self.cp,
+            durability: self.durability,
+            quality: self.quality,
+            best_quality: self.quality.saturating_add(self.unreliable_quality),
+            duration: self.duration,
+        }
+        .term(steps)
+    }
+}
+
+/// The fields of a label that `Label::term` uses.
+struct TermFields {
+    cp: u16,
+    durability: u16,
+    quality: u16,
+    best_quality: u16,
+    duration: u16,
+}
+
+impl TermFields {
+    fn term(self, steps: Steps) -> Monomial<4> {
         let (time, needed) = match steps {
             Steps::Same(ceiling) => {
                 let time = i32::from(u16::MAX - self.duration);
@@ -235,7 +258,7 @@ impl Skyline<4> for Label {
             [
                 self.durability.into(),
                 value(self.quality),
-                value(self.quality.saturating_add(self.unreliable_quality)),
+                value(self.best_quality),
                 needed,
             ],
         )

@@ -235,14 +235,8 @@ impl Label {
     }
     /// A label is not needed if the term of another label with the same key covers its term.
     fn term(&self) -> Monomial<3> {
-        Monomial::new(
-            self.state.quality.into(),
-            [
-                self.state.cp.into(),
-                best_quality(self.state) as i32,
-                -i32::from(self.slow_steps),
-            ],
-        )
+        let best = best_quality(self.state);
+        term(self.state.quality, best, self.state.cp, self.slow_steps)
     }
     /// Whether every finish of `other` also works from this label and is not slower. More
     /// durability and more turns of these effects never make a later action worse, but Waste Not
@@ -284,6 +278,11 @@ impl Label {
     }
 }
 
+fn term(quality: u16, best_quality: u32, cp: u16, slow_steps: u8) -> Monomial<3> {
+    let powers = [cp.into(), best_quality as i32, -i32::from(slow_steps)];
+    Monomial::new(quality.into(), powers)
+}
+
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
@@ -295,10 +294,8 @@ fn prune(
     let (mut entries, effects) = group_by_effects(labels, |effects| effects, Packed::new, memory)?;
     // The loops are faster with a slice, because the address of a slice stays in a register.
     let order = &mut *entries;
-    let slowest = (labels.chunks().flatten())
-        .map(|x| usize::from(x.slow_steps))
-        .max();
-    let slowest = slowest.unwrap_or(0);
+    let slowest = order.iter().map(|x| x.slow_steps()).max();
+    let slowest = usize::from(slowest.unwrap_or(0));
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
@@ -318,12 +315,11 @@ fn prune(
             }
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
-            let term = |x: Packed| labels.get(x.index() as usize).term();
             // `best` holds only `quality`, which is enough to cover a label without
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
                 && (x.unreliable_quality() == 0
-                    || (order[group..used].iter().rev()).any(|&y| term(y).covers(term(x))))
+                    || (order[group..used].iter().rev()).any(|y| y.term().covers(x.term())))
             {
                 continue;
             }
@@ -365,8 +361,18 @@ impl Packed {
         Self(u128::from(key) << 64 | u128::from(quality) << 32 | u128::from(index))
     }
 
+    /// See `Label::term`.
+    fn term(self) -> Monomial<3> {
+        let best = u32::from(self.quality()) + u32::from(self.unreliable_quality());
+        term(self.quality(), best, self.cp(), self.slow_steps())
+    }
+
     fn progress_and_durability(self) -> u32 {
         (self.0 >> 96) as u32
+    }
+
+    fn cp(self) -> u16 {
+        reversed((self.0 >> 80) as u16)
     }
 
     fn slow_steps(self) -> u8 {

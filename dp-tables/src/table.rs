@@ -357,9 +357,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         let cells = self.layout.group_cells();
         // The operating system zeroes new memory when a thread first writes to it, so the threads
         // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
-        let zeroed = !self.needs_buffers() && cfg!(not(target_family = "wasm"));
         let group = |cells: usize| {
-            if zeroed {
+            if cfg!(not(target_family = "wasm")) {
                 self.memory.zeroed(cells)
             } else {
                 self.memory.buffer(cells)
@@ -658,15 +657,18 @@ impl<N: Node, C: Encoding> Table<N, C> {
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
                 if group == self.groups.len() {
                     let mut cells = next_group();
-                    // `new_groups` can return zeros.
-                    cells.clear();
-                    let size = self.layout.group_cells().nth(group);
-                    let size = size.expect("every layer has a group");
-                    // Use all threads, because this is the first write to the memory.
-                    cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
+                    // `new_groups` returns either all cells or none.
+                    if cells.is_empty() {
+                        let size = self.layout.group_cells().nth(group);
+                        let size = size.expect("every layer has a group");
+                        // Use all threads, because this is the first write to the memory.
+                        cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
+                    }
                     self.groups.push(cells);
+                    self.store_first(t, &layer, plan);
+                } else {
+                    self.raise(t, &layer, plan);
                 }
-                self.raise(t, &layer, plan);
                 buffers.push(layer, t, &self.layout);
             } else {
                 let mut layer = next_group();
@@ -682,6 +684,32 @@ impl<N: Node, C: Encoding> Table<N, C> {
             buffers.clear();
         }
         Ok(())
+    }
+
+    /// Set all cells of the group of layer `t`, which is the first layer of the group. `layer` has all
+    /// rows in the order in which they are filled.
+    fn store_first(&mut self, t: usize, layer: &[C::Cell], plan: &Plan<N, C>) {
+        let Layer {
+            needed,
+            rows,
+            group,
+            stored,
+        } = self.layout.layers[t];
+        let width = needed.width();
+        let start = needed.lo() - stored.lo();
+        let stored_rows = &self.rows.stored[..rows];
+        (self.groups[group].par_chunks_exact_mut(stored.width()))
+            .enumerate()
+            .with_min_len(plan.rows_per_task(stored.width()))
+            .for_each(|(i, cells)| {
+                let Some(&row) = stored_rows.get(i) else {
+                    cells.fill(plan.nothing());
+                    return;
+                };
+                cells[..start].fill(plan.nothing());
+                cells[start..][..width].copy_from_slice(&layer[row as usize * width..][..width]);
+                cells[start + width..].fill(plan.nothing());
+            });
     }
 
     /// Raise the cells of layer `t` to the values in `layer`, which has all rows in the order in which
