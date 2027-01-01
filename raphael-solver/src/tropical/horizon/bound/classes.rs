@@ -7,10 +7,13 @@
 //! monomial after it divided by the monomial before it. A class has the moves of all its states,
 //! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
 //! nonnegative value, so the value at any prices is an upper bound.
-use super::{PERFECTION_UNITS, PriceGraph, Way, budget};
+use super::{PriceGraph, Way, budget};
 use crate::{
     AtomicFlag,
-    tropical::{repair::Repair, view::State},
+    tropical::{
+        polyfill::{PERFECTION_UNITS, Repair},
+        view::State,
+    },
 };
 use dp_tables::Outcomes;
 use raphael_sim::*;

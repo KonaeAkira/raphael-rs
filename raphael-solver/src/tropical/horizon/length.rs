@@ -5,7 +5,7 @@ use super::{
     ProgressInSteps, PrunedLayer, Query, Score, SimulationState, SolverException, Statistics,
     Trace, Verdict,
     bound::{self, RemainingLayers},
-    duration, into_parts, quality_bound_is_due, search_work,
+    into_parts, polyfill, quality_bound_is_due, search_work,
 };
 use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
 use dp_tables::memory::Reservation;
@@ -191,7 +191,7 @@ impl<'a> FixedLength<'a> {
             score: Score {
                 quality: last.state.quality,
                 steps: u16::from(self.steps.get()),
-                duration: duration(self.steps.get(), last.slow_steps),
+                duration: polyfill::duration(self.steps.get(), last.slow_steps),
             },
         }))
     }

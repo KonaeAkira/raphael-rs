@@ -1,7 +1,7 @@
 //! The function of Horizon's tables, and the parts of it that a lookup needs without a view.
 use super::{Craft, View};
 use crate::utils::maximum_muscle_memory_utilization;
-use raphael_sim::{Effects, Settings};
+use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings};
 use tropical_algebra::number::Number;
 
 /// The deficit that is the demand. The other one is the reward.
@@ -49,7 +49,7 @@ impl Terms {
             .with_stellar_steady_hand_charges(0);
         // More turns of Great Strides are never worse.
         if buffs.great_strides() > 0 {
-            buffs.set_great_strides(3);
+            buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
         }
         let (needs, reward) = self.needs_and_reward(progress_left, craft.quality_left);
         View {

@@ -1010,3 +1010,12 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
     }
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
 }
+
+#[test]
+fn durability_units_round_up() {
+    for durability in 0..=i32::from(u16::MAX) {
+        let expected = (durability as u32).div_ceil(5) as i32;
+        let units = durability_units(durability);
+        assert!(units == expected || (durability >= 43_688 && units == expected + 1));
+    }
+}

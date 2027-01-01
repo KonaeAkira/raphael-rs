@@ -15,7 +15,7 @@ use super::{
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
-    reversed,
+    polyfill, reversed,
     shared_action::SharedAction,
     sort_key,
     state_block::{StateBlock, States},
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     AtomicFlag, SolverException,
-    actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo},
+    actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};

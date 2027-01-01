@@ -9,6 +9,7 @@ use super::{
     MEMORY, Statistics, TableCost,
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
     horizon::RewardRule,
+    polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
     view::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
@@ -66,9 +67,6 @@ impl CraftSettings {
 const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
 // The error message and the documentation give this number.
 const _: () = assert!(MAX_BASE_QUALITY == 14_316);
-/// The most CP and durability that one step can use.
-const MAX_STEP_CP: u16 = 250;
-const MAX_STEP_DURABILITY: u16 = 20;
 
 impl Deref for CheckedSettings {
     type Target = SolverSettings;
@@ -91,10 +89,10 @@ impl Deref for CraftSettings {
 ///
 /// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
 /// opaque, so that it can translate `Query`.
-pub(super) struct ProgressReporter<'a>(&'a dyn Fn(usize));
+pub(super) struct ProgressReporter<'a>(&'a ProgressCallback<'a>);
 
 impl<'a> ProgressReporter<'a> {
-    pub(super) fn new(callback: &'a dyn Fn(usize)) -> Self {
+    pub(super) fn new(callback: &'a ProgressCallback<'a>) -> Self {
         Self(callback)
     }
 
@@ -299,36 +297,6 @@ impl<'a> Query<'a> {
         }
         Ok(candidate.actions)
     }
-}
-
-#[test]
-fn no_action_uses_more_than_the_most_of_each_step() {
-    use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
-    let mut settings = crate::tropical::tests::settings(&[]);
-    let sim = &mut settings.simulator_settings;
-    sim.allowed_actions = raphael_sim::ActionMask::all();
-    sim.max_cp = 1000;
-    sim.max_durability = 1000;
-    let start = SimulationState::new(sim);
-    let mut later = start;
-    later.effects = later
-        .effects
-        .with_combo(raphael_sim::Combo::None)
-        .with_inner_quiet(10)
-        .with_heart_and_soul_active(true);
-    let mut used = 0;
-    for action in FULL_SEARCH_ACTIONS {
-        for before in [start, later] {
-            if let Ok(after) = use_action_combo(&settings, before, action) {
-                let steps = u16::from(action.steps());
-                assert!(before.cp - after.cp <= steps * MAX_STEP_CP, "{action:?}");
-                let durability = before.durability - after.durability;
-                assert!(durability <= steps * MAX_STEP_DURABILITY, "{action:?}");
-                used += 1;
-            }
-        }
-    }
-    assert!(used > FULL_SEARCH_ACTIONS.len());
 }
 
 #[test]

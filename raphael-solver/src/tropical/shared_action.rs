@@ -1,7 +1,7 @@
-use super::{CheckedSettings, bound_table::BoundTable};
+use super::{CheckedSettings, bound_table::BoundTable, polyfill};
 use std::num::NonZeroU8;
 
-use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, duration, use_action_combo};
+use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use raphael_sim::{Action, ActionError, Effects, SimulationState};
 use tropical_algebra::number::Number;
 
@@ -111,7 +111,7 @@ impl<P> SharedAction<P> {
     }
 
     pub fn duration(&self) -> u16 {
-        duration(self.steps.get(), self.slow_steps)
+        polyfill::duration(self.steps.get(), self.slow_steps)
     }
 
     pub fn slow_steps(&self) -> u8 {
@@ -245,7 +245,7 @@ impl<P> StateChange<P> {
         let restored_by_manipulation = if effects.manipulation() == 0 {
             0
         } else {
-            5 * u16::from(action.steps())
+            polyfill::MANIPULATION_DURABILITY * u16::from(action.steps())
         };
         let durability_cost = restored_by_manipulation.saturating_add_signed(-durability);
         Ok(Some(Self {

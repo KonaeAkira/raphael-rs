@@ -6,11 +6,11 @@ use super::{
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-    tropical::repair::Repair,
+    tropical::polyfill::{self, Repair},
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
-use raphael_sim::{Settings, TricksOfTheTrade};
+use raphael_sim::{ActionImpl, GreatStrides, Settings};
 use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
@@ -32,7 +32,7 @@ const BUDGET_STEP: i32 = CP_STEP * UNITS_PER_CP;
 // 20 CP that Tricks of the Trade restores. Both were chosen by measurement.
 const HEART_AND_SOUL: i32 = 34;
 const QUICK_INNOVATION: i32 = 8;
-const TRICKS_CP: i32 = TricksOfTheTrade::CP_RESTORE as i32;
+const TRICKS_CP: i32 = polyfill::TRICKS_OF_THE_TRADE_CP as i32;
 const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
 
 /// What 5 points of durability cost if the cheapest repair restores them.
@@ -48,10 +48,9 @@ pub struct Durability {
 
 impl Durability {
     pub fn new(settings: &Settings) -> Self {
-        let repairs = Repair::options(settings).into_iter().flatten();
-        let repairs: Vec<_> = repairs.filter(|repair| repair.units > 0).collect();
+        let repairs = Repair::options(settings);
         let mut cheapest = Repair { cp: 100, units: 1 };
-        for &repair in &repairs {
+        for repair in repairs.into_iter().flatten() {
             if repair.cp * cheapest.units < cheapest.cp * repair.units {
                 cheapest = repair;
             }
@@ -59,7 +58,7 @@ impl Durability {
         let Repair { cp, units } = cheapest;
         let price = (UNITS_PER_CP * cp + units / 2) / units;
         let (mut extra, mut per) = (0, 1);
-        for Repair { cp, units } in repairs {
+        for Repair { cp, units } in repairs.into_iter().flatten() {
             let gain = units * price - UNITS_PER_CP * cp;
             if gain * per > cp * extra {
                 (extra, per) = (gain, cp);
@@ -79,7 +78,7 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
 
     // These buffs are worth a fixed amount, so crafts with and without them can share cells.
     if buffs.trained_perfection_available() || buffs.trained_perfection_active() {
-        durability += 4;
+        durability += polyfill::PERFECTION_UNITS;
     }
     if buffs.muscle_memory() > 0 {
         progress_left -= muscle_memory;
@@ -104,7 +103,7 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
         .with_quick_innovation_available(false);
     // More turns of Great Strides are never worse.
     if buffs.great_strides() > 0 {
-        buffs.set_great_strides(3);
+        buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
     }
 
     let half_cp = UNITS_PER_CP * craft.cp + repair.price * durability + credit;

@@ -18,7 +18,7 @@ use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
-    repair::{MANIPULATION_UNITS, Repair, durability_units},
+    polyfill::{PERFECTION_UNITS, Repair},
     state_block::States,
     view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
 };
@@ -46,8 +46,6 @@ const UNIT: i32 = 64;
 const LARGEST_CREDIT: i32 = -NO_WALK / 4;
 /// The final action can overdraw this many units of durability.
 const OVERDRAWN_UNITS: i32 = 1;
-/// The most units that Trained Perfection saves.
-const PERFECTION_UNITS: i32 = 4;
 const MAXIMUM_PRICES: usize = 12;
 /// A large search can keep this many tables, even if they take more than `TABLE_BYTES`. One
 /// table is not enough, because the first one has only zero prices and excludes few states.
@@ -205,6 +203,12 @@ fn perfection_index(effects: Effects) -> usize {
 struct Resources<N> {
     cp: N,
     units: N,
+}
+
+/// `durability.div_ceil(5)`. This can be 1 too high from 43688, which only loosens a bound.
+#[inline]
+fn durability_units<N: Number>(durability: N) -> N {
+    ((durability + 4) * 26215) >> 17
 }
 
 impl From<SimulationState> for Resources<i32> {
@@ -451,8 +455,8 @@ impl PriceDomain {
             cp: sim.max_cp.into(),
             units: durability_units(sim.max_durability.into()),
         };
-        let effects = Effects::new().with_manipulation(MANIPULATION_UNITS as u8);
-        let largest = full.term() * held(effects, MAX_HORIZON) * D.powi(PERFECTION_UNITS);
+        let most_held = held(Manipulation::EFFECT_SET_MASK, MAX_HORIZON);
+        let largest = full.term() * most_held * D.powi(PERFECTION_UNITS);
         let [cp, units, ..] = largest.powers;
         Ok(Self {
             constraints,

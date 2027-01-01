@@ -6,6 +6,7 @@ use super::{
 use crate::{
     tropical::{
         bound_table::{Finished, FrozenBound},
+        polyfill,
         state_block::States,
     },
     utils::maximum_muscle_memory_utilization,
@@ -15,7 +16,10 @@ use dp_tables::{
     Recurrence, Refusal, Scratch, Table as Filled,
     memory::{Buffer, Counted, CountedMap, MemoryBudget, OutOfMemory},
 };
-use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
+use raphael_sim::{
+    Action, ActionImpl, Combo, Effects, GreatStrides, Innovation, MuscleMemory, Settings,
+    SimulationState, SpecialQualityState, StellarSteadyHand, Veneration, WasteNot2,
+};
 use rayon::prelude::*;
 use std::num::NonZeroUsize;
 use tropical_algebra::number::Number;
@@ -42,8 +46,6 @@ enum Enough {
 
 /// A table with more nodes is not built.
 const NODE_LIMIT: usize = 1 << 20;
-/// The most durability that a step costs, in units of 5 points.
-const MOST_COST: i32 = 4;
 /// Indices in `BUFFS`.
 const MUSCLE_MEMORY: usize = 5;
 const PERFECTION: usize = 6;
@@ -67,26 +69,41 @@ const BUFFS: [Buff; 15] = {
         }
     }
     [
-        turns(10, |b, n| b.with_inner_quiet(n)),
+        turns(polyfill::MOST_INNER_QUIET, Effects::with_inner_quiet),
         Buff {
             enough: Enough::MostTurnsIfHidden,
-            ..turns(8, |b, n| b.with_waste_not(n))
+            ..turns(
+                WasteNot2::EFFECT_SET_MASK.waste_not(),
+                Effects::with_waste_not,
+            )
         },
         Buff {
             enough: Enough::MostTurnsIfHidden,
-            ..turns(4, |b, n| b.with_innovation(n))
+            ..turns(
+                Innovation::EFFECT_SET_MASK.innovation(),
+                Effects::with_innovation,
+            )
         },
         Buff {
             enough: Enough::MostTurnsIfHidden,
-            ..turns(4, |b, n| b.with_veneration(n))
+            ..turns(
+                Veneration::EFFECT_SET_MASK.veneration(),
+                Effects::with_veneration,
+            )
         },
         Buff {
             enough: Enough::MostTurns,
-            ..turns(3, |b, n| b.with_great_strides(n))
+            ..turns(
+                GreatStrides::EFFECT_SET_MASK.great_strides(),
+                Effects::with_great_strides,
+            )
         },
         Buff {
             enough: Enough::MostTurns,
-            ..turns(5, |b, n| b.with_muscle_memory(n))
+            ..turns(
+                MuscleMemory::EFFECT_SET_MASK.muscle_memory(),
+                Effects::with_muscle_memory,
+            )
         },
         Buff {
             most: 2,
@@ -116,9 +133,12 @@ const BUFFS: [Buff; 15] = {
         Buff {
             enough: Enough::Last,
             can_be: |n, initial| n <= initial.stellar_steady_hand_charges(),
-            ..turns(u8::MAX, |b, n| b.with_stellar_steady_hand_charges(n))
+            ..turns(u8::MAX, Effects::with_stellar_steady_hand_charges)
         },
-        turns(3, |b, n| b.with_stellar_steady_hand(n)),
+        turns(
+            StellarSteadyHand::EFFECT_SET_MASK.stellar_steady_hand(),
+            Effects::with_stellar_steady_hand,
+        ),
         turns(1, |b, n| b.with_expedience(n == 1)),
         turns(3, |b, n| {
             b.with_special_quality_state(SpecialQualityState::from_bits(n))
@@ -234,12 +254,6 @@ fn remove_beaten(moves: &mut Vec<Move>) {
         kept = next + 1;
     }
     moves.truncate(kept);
-}
-
-/// The most units of 5 points that a repair can restore. The units of a craft are rounded up, so this
-/// is from 1 point to the maximum.
-fn most_restored(settings: &Settings) -> u16 {
-    settings.max_durability.div_ceil(5) - 1
 }
 
 pub(super) struct Explorer<'g, V> {
@@ -361,7 +375,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let [_, available, active] = buffs[PERFECTION].credits[..] else {
                 unreachable!("`BUFFS` has three values for Trained Perfection");
             };
-            let gain = weights.durability.map(|weight| weight * MOST_COST);
+            let gain = weights
+                .durability
+                .map(|weight| weight * polyfill::PERFECTION_UNITS);
             gives(available, active) && gives(active, gain)
         };
         Self {
@@ -370,10 +386,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             weights,
             view,
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
-            // see `most_restored`.
+            // see `polyfill::most_restored_units`.
             roomy: Settings {
-                max_cp: (CP + 20) as u16,
-                max_durability: (DURABILITY as u16).saturating_add(5 * most_restored(settings)),
+                max_cp: CP as u16 + polyfill::TRICKS_OF_THE_TRADE_CP,
+                max_durability: (DURABILITY as u16).saturating_add(
+                    polyfill::DURABILITY_UNIT * polyfill::most_restored_units(settings),
+                ),
                 max_progress: u16::MAX,
                 ..*settings
             },
@@ -708,7 +726,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         let progress = i32::from(after.progress);
         // `roomy` can have less room than the real craft, because its durability must fit in `u16`.
         let restored = if after.durability == self.roomy.max_durability {
-            most_restored(&self.setup.settings).into()
+            polyfill::most_restored_units(&self.setup.settings).into()
         } else {
             (i32::from(after.durability) - DURABILITY) / 5
         };

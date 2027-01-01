@@ -8,7 +8,7 @@
 mod table;
 
 use super::{CraftSettings, bound::Verdict};
-use crate::tropical::repair::Repair;
+use crate::tropical::polyfill::Repair;
 use raphael_sim::{HeartAndSoul, QuickInnovation, Settings, TrainedEye};
 use table::LIMITS;
 
@@ -48,7 +48,7 @@ impl Line {
 /// The least price of a unit of durability among the repairs of the crafter.
 fn repair_price(sim: &Settings) -> Option<u16> {
     let repairs = Repair::options(sim).into_iter().flatten();
-    let price = repairs.filter_map(|repair| (4 * repair.cp).checked_div(repair.units));
+    let price = repairs.map(|repair| 4 * repair.cp / repair.units);
     price.min()?.try_into().ok()
 }
 

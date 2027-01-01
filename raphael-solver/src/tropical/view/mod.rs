@@ -11,7 +11,8 @@ pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, s
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::{BoxedView, Frozen, PooledEdge, QualityRule, Setup};
 use raphael_sim::{
-    Action, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
+    Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
+    StellarSteadyHand,
 };
 use tropical_algebra::number::Number;
 
@@ -199,7 +200,8 @@ impl State {
             + u16::from(buffs.combo() != Combo::None)
             + guard
             + u16::from(self.loss > 0)
-            + 4 * u16::from(buffs.stellar_steady_hand_charges())
+            + (1 + u16::from(StellarSteadyHand::EFFECT_SET_MASK.stellar_steady_hand()))
+                * u16::from(buffs.stellar_steady_hand_charges())
     }
 }
 

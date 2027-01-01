@@ -4,12 +4,12 @@
 //! macro finishes the craft with its CP. `ProgressInSteps` limits the steps instead and has prices for
 //! CP.
 use super::*;
-use crate::tropical::TABLE_BYTES;
+use crate::tropical::{TABLE_BYTES, polyfill};
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
     memory::MemoryBudget, one,
 };
-use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
+use raphael_sim::{Effects, Settings, SpecialQualityState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Node {
@@ -115,7 +115,7 @@ impl DurabilityGraph {
         let mut settings = **craft;
         settings.simulator_settings.max_progress = u16::MAX;
         // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
-        settings.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
+        settings.simulator_settings.max_cp = CP + polyfill::TRICKS_OF_THE_TRADE_CP;
         let graph = Graph::explore(root, NODE_LIMIT, memory, stop, |node, out| {
             if node == Node::END {
                 return;
@@ -127,7 +127,7 @@ impl DurabilityGraph {
                 quality: 0,
                 unreliable_quality: 0,
                 effects: (node.effects)
-                    .with_inner_quiet(10)
+                    .with_inner_quiet(polyfill::MOST_INNER_QUIET)
                     .with_quick_innovation_available(true),
             };
             for via in FULL_SEARCH_ACTIONS {
