@@ -50,6 +50,7 @@ use rayon::{iter::repeat_n, prelude::*};
 use std::{
     hash::Hash,
     marker::PhantomData,
+    mem,
     ops::{Add, BitAnd, Mul, Sub},
     sync::Arc,
 };
@@ -361,9 +362,8 @@ type Records = Buffer<(Cost, Cover)>;
 pub struct Alternatives<'a, N, E> {
     graph: &'a Graph<N, E>,
     moves: &'a [Outcomes<(NodeId, EdgeId)>],
-    /// The records of this node and of others. `first` is the number of the first edge.
+    /// The records of the outcomes of `moves`.
     records: &'a mut [(Cost, Cover)],
-    first: usize,
 }
 
 /// All alternatives in a row. The graph keeps the grouping of paired outcomes.
@@ -388,7 +388,8 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
     /// The closure describes each outcome exactly once in graph order.
     pub fn best<F>(self, mut value: impl FnMut(Transition<'_, N, E>) -> Term<N, F>) -> Best<'a, F> {
         let mut valid = true;
-        for &(NodeId(to), edge) in self.moves.iter().flat_map(Outcomes::as_slice) {
+        let outcomes = self.moves.iter().flat_map(Outcomes::as_slice);
+        for (&(NodeId(to), edge), record) in outcomes.zip(self.records) {
             let to = self.graph.parts.nodes[to as usize];
             let transition = Transition {
                 to,
@@ -397,7 +398,7 @@ impl<'a, N: Node, E> Alternatives<'a, N, E> {
             };
             let term = value(transition);
             valid &= term.valid && term.child == to && term.edge == edge;
-            self.records[edge.0 as usize - self.first] = (term.cost, term.cover);
+            *record = (term.cost, term.cover);
         }
         Best {
             row: PhantomData,
@@ -429,15 +430,16 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
         let groups: Vec<_> = (moves.groups())
             .zip(split_at_ends(&mut records, ends))
             .collect();
-        let invalid = groups.into_par_iter().find_map_first(|(nodes, records)| {
-            let first = moves.edges_before(nodes.start);
+        let invalid = groups.into_par_iter().find_map_first(|(nodes, mut rest)| {
             nodes.into_iter().find(|&node| {
                 let moves = moves.of(NodeId(node as u32));
+                let count = moves.iter().map(|outcomes| outcomes.as_slice().len()).sum();
+                let (records, after) = mem::take(&mut rest).split_at_mut(count);
+                rest = after;
                 let alternatives = Alternatives {
                     graph,
                     moves,
-                    records: &mut *records,
-                    first,
+                    records,
                 };
                 !rule(alternatives).valid
             })

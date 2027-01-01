@@ -1,8 +1,8 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{
     AtomicFlag, BuildError, Refusal,
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
-    stages::{split, split_by_children},
+    memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, Reservation, map_bytes},
+    stages::{Classes, split, split_by_children},
 };
 use rayon::{iter::repeat_n, prelude::*};
 use rustc_hash::FxHashMap;
@@ -41,6 +41,17 @@ impl<T> Outcomes<T> {
             Self::Single(outcome) => Outcomes::Single(f(outcome)),
             Self::Worst(pair) => Outcomes::Worst(pair.map(f)),
         }
+    }
+
+    /// The first error, or the results of `f`.
+    pub(crate) fn try_map<U, E>(
+        self,
+        mut f: impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Outcomes<U>, E> {
+        Ok(match self {
+            Self::Single(outcome) => Outcomes::Single(f(outcome)?),
+            Self::Worst([a, b]) => Outcomes::Worst([f(a)?, f(b)?]),
+        })
     }
 }
 
@@ -175,6 +186,7 @@ pub(crate) struct Parts<N, E> {
 
 /// The moves of each node, one node after the other.
 pub(crate) struct NodeMoves {
+    /// The edges have the numbers from 0 in this order.
     all: Buffer<Outcomes<(NodeId, EdgeId)>>,
     /// Where the moves of each node end in `all`. The first entry is for the moves before the root.
     ends: Buffer<usize>,
@@ -205,8 +217,8 @@ impl NodeMoves {
     /// The nodes in groups for parallel work.
     pub fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
         let nodes = self.len();
-        let starts = (0..nodes).step_by(GROUP);
-        starts.map(move |start| start..nodes.min(start + GROUP))
+        let starts = (0..nodes).step_by(NODES_PER_TASK);
+        starts.map(move |start| start..nodes.min(start + NODES_PER_TASK))
     }
 
     fn bytes(&self) -> usize {
@@ -214,8 +226,9 @@ impl NodeMoves {
     }
 }
 
-/// The most nodes in a group of `NodeMoves::groups`.
-const GROUP: usize = 1 << 10;
+/// A task for the moves of nodes or rows works on this many of them. Starting a task for every node
+/// would take longer than most of the work, and a small graph still has enough tasks for all threads.
+pub(crate) const NODES_PER_TASK: usize = 1 << 8;
 
 /// Split `items` into slices that end at `ends`.
 pub(crate) fn split_at_ends<T>(
@@ -240,59 +253,6 @@ fn next_id(len: usize) -> Result<u32, Refusal> {
 
 /// The most nodes in a `Batch`.
 const BATCH: usize = 1 << 12;
-
-/// The most items in a part of `InParts`.
-const PART: usize = 1 << 14;
-
-/// A list that grows without moving its items. A `Buffer` copies all items each time, and it then needs
-/// memory for both copies.
-struct InParts<T> {
-    full: Vec<Buffer<T>>,
-    /// The number of items in `full`.
-    before: usize,
-    last: Buffer<T>,
-}
-
-impl<T> InParts<T> {
-    fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        Ok(Self {
-            full: Vec::new(),
-            before: 0,
-            last: memory.buffer(0)?,
-        })
-    }
-
-    fn len(&self) -> usize {
-        self.before + self.last.len()
-    }
-
-    #[inline]
-    fn push(&mut self, memory: &MemoryBudget, item: T) -> Result<(), OutOfMemory> {
-        if self.last.is_full() {
-            self.start_part(memory)?;
-        }
-        self.last.push(item);
-        Ok(())
-    }
-
-    #[cold]
-    fn start_part(&mut self, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
-        let len = self.len();
-        let next = memory.buffer(len.clamp(4, PART))?;
-        self.full.push(std::mem::replace(&mut self.last, next));
-        self.before = len;
-        Ok(())
-    }
-
-    /// Copy the items to one buffer. This frees each part after its items are copied.
-    fn join(self, memory: &MemoryBudget) -> Result<Buffer<T>, OutOfMemory> {
-        let mut all = memory.buffer(self.len())?;
-        for mut part in self.full.into_iter().chain([self.last]) {
-            all.extend(part.drain(..));
-        }
-        Ok(all)
-    }
-}
 
 /// `Batch::expand` collects the moves of this many nodes in the same lists, so that the lists need few
 /// allocations.
@@ -338,19 +298,15 @@ impl<N: Node, E> Found<N, E> {
         // Consecutive outcomes often lead to the same node. Skip the second lookup.
         let mut last = None;
         for outcomes in row {
-            let mut target = |found: &mut Self, (to, edge)| {
+            let targets = outcomes.try_map(|(to, edge)| {
                 let target = match last {
                     Some((node, target)) if node == to => target,
-                    _ => found.find(node_map, to)?,
+                    _ => self.find(node_map, to)?,
                 };
                 last = Some((to, target));
-                found.edges.push_or_grow(edge)?;
+                self.edges.push_or_grow(edge)?;
                 Ok::<_, Refusal>(target)
-            };
-            let targets = match outcomes {
-                Outcomes::Single(a) => Outcomes::Single(target(self, a)?),
-                Outcomes::Worst([a, b]) => Outcomes::Worst([target(self, a)?, target(self, b)?]),
-            };
+            })?;
             self.moves.push_or_grow(targets)?;
         }
         self.ends.push(self.moves.len());
@@ -386,8 +342,8 @@ pub struct GraphBuilder<'s, N, E> {
     /// In the order in which they were found. Those without an end in `ends` are not expanded yet.
     nodes: Buffer<N>,
     node_map: NodeMap<N>,
-    edges: InParts<E>,
-    moves: InParts<Outcomes<(NodeId, EdgeId)>>,
+    edges: ChunkList<E>,
+    moves: ChunkList<Outcomes<(NodeId, EdgeId)>>,
     /// See `NodeMoves::ends`.
     ends: Buffer<usize>,
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
@@ -413,8 +369,8 @@ impl<'s, N: Node, E> Batch<'_, 's, N, E> {
         &nodes[..nodes.len().min(BATCH)]
     }
 
-    /// Add the moves that `expand` returns for each node. This calls `expand` in parallel. The moves of a
-    /// node must all be different.
+    /// Add the moves that `expand` returns for each node. This calls `expand` and reads its moves in
+    /// parallel. The moves of a node must all be different.
     ///
     /// # Errors
     ///
@@ -518,8 +474,8 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
             stop,
             nodes: memory.collect([root].into_iter())?,
             node_map,
-            edges: InParts::new(memory)?,
-            moves: InParts::new(memory)?,
+            edges: ChunkList::new(memory),
+            moves: ChunkList::new(memory),
             ends: memory.collect([0].into_iter())?,
             last: first,
             limit,
@@ -550,8 +506,8 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         if self.last.0 != to {
             self.last = (to, self.find_or_add_node(to)?);
         }
-        let id = EdgeId(next_id(self.edges.len())?);
-        self.edges.push(&self.memory, edge)?;
+        let id = EdgeId(next_id(self.edges.count())?);
+        self.edges.push_or_grow(edge)?;
         Ok((self.last.1, id))
     }
 
@@ -590,13 +546,10 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         row: impl IntoIterator<Item = Outcomes<(N, E)>>,
     ) -> Result<(), BuildError> {
         for outcomes in row {
-            let numbered = match outcomes {
-                Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
-                Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
-            };
-            self.moves.push(&self.memory, numbered)?;
+            let numbered = outcomes.try_map(|outcome| self.add_edge(outcome))?;
+            self.moves.push_or_grow(numbered)?;
         }
-        Ok(self.ends.push_or_grow(self.moves.len())?)
+        Ok(self.ends.push_or_grow(self.moves.count())?)
     }
 
     fn push_found(&mut self, mut found: Found<N, E>) -> Result<(), BuildError> {
@@ -604,14 +557,15 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         for &node in &found.new_nodes {
             new_ids.push(self.find_or_add_node(node)?);
         }
-        let first_edge = self.edges.len();
-        // Check the number of the last edge.
-        next_id(first_edge + found.edges.len().saturating_sub(1))?;
+        let first_edge = self.edges.count();
+        if let Some(last) = found.edges.len().checked_sub(1) {
+            next_id(first_edge + last)?;
+        }
         for edge in found.edges.drain(..) {
-            self.edges.push(&self.memory, edge)?;
+            self.edges.push_or_grow(edge)?;
         }
         let mut edges = (first_edge as u32..).map(EdgeId);
-        let first_move = self.moves.len();
+        let first_move = self.moves.count();
         for &outcomes in &found.moves {
             let numbered = outcomes.map(|target| {
                 let to = match target {
@@ -620,7 +574,7 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
                 };
                 (to, edges.next().expect("every edge has a number"))
             });
-            self.moves.push(&self.memory, numbered)?;
+            self.moves.push_or_grow(numbered)?;
         }
         for end in &found.ends {
             self.ends.push_or_grow(first_move + end)?;
@@ -643,9 +597,9 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         let parts = Parts {
             nodes: self.nodes,
             node_map: Arc::new(self.node_map),
-            edges: self.edges.join(&self.memory)?,
+            edges: self.edges.join()?,
             moves: NodeMoves {
-                all: self.moves.join(&self.memory)?,
+                all: self.moves.join()?,
                 ends: self.ends,
             },
             memory: self.memory,
@@ -736,14 +690,10 @@ impl<N: Node, E> Graph<N, E> {
             outcomes.map(|&(to, _)| to)
         };
         let classes = split(memory, nodes.len(), |_| false, edges)?;
-        let (classes, count) = split_by_children(memory, classes, children)?;
-        // The number of a class is the number of classes before its first node.
-        let mut firsts = memory.buffer::<usize>(count as usize)?;
-        for (node, &class) in classes.iter().enumerate() {
-            if class as usize == firsts.len() {
-                firsts.push(node);
-            }
-        }
+        let Classes {
+            of_nodes: classes,
+            firsts,
+        } = split_by_children(memory, classes, children)?;
         // Equal moves become one.
         let find_moves = |node: usize, found: &mut Moves<_, _>| {
             for &outcomes in moves_of(node) {
@@ -763,12 +713,12 @@ impl<N: Node, E> Graph<N, E> {
             let outcomes = found.0.drain(..);
             [count, outcomes.map(|moves| moves.as_slice().len()).sum()]
         }));
-        for i in 1..ends.len() {
-            let [moves, edges] = ends[i - 1];
-            ends[i][0] += moves;
-            ends[i][1] += edges;
+        let [mut move_count, mut edge_count] = [0; 2];
+        for end in ends.iter_mut() {
+            move_count += end[0];
+            edge_count += end[1];
+            *end = [move_count, edge_count];
         }
-        let [move_count, edge_count] = ends[firsts.len()];
         let mut edges = memory.buffer(edge_count)?;
         if let Some(edge) = self.parts.edges.first() {
             edges.par_extend(repeat_n(edge.clone(), edge_count));
@@ -881,7 +831,7 @@ impl<N: Node, E> Graph<N, E> {
 
 #[cfg(test)]
 mod tests {
-    use super::{EdgeId, GraphBuilder, MemoryBudget, NodeId, Refusal};
+    use super::{ChunkList, EdgeId, GraphBuilder, MemoryBudget, NodeId, Refusal};
 
     #[test]
     fn the_edge_count_must_fit_after_insertion() {
@@ -889,7 +839,8 @@ mod tests {
         let stop = crate::AtomicFlag::new();
         let mut graph = GraphBuilder::new((), 1, &memory, &stop).unwrap();
         // Unit edges let us exercise the actual limit without allocating storage for them.
-        graph.edges.before = u32::MAX as usize - 1;
+        let edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
+        graph.edges = ChunkList::with_chunk(&memory, edges);
         let edge = ((), ());
         assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
         assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));

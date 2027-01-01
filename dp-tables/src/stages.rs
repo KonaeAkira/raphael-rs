@@ -4,7 +4,7 @@ use crate::{
     AtomicFlag, BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     buffers::long_reads,
     fill::{MoveList, Moves, TASK_CELLS},
-    graph::{EdgeId, KnownNode, Map, NodeId, Outcomes, Parts},
+    graph::{EdgeId, KnownNode, Map, NODES_PER_TASK, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
     memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
     most_cover::{self, Merged, Reach},
@@ -247,7 +247,9 @@ impl<N: Node, E: Send + Sync> Graph<N, E> {
                 is_wrong.then_some(Refusal::WrongOrder { from, to })
             })
         };
-        let nodes = (0..shifts.len()).into_par_iter().with_min_len(1 << 10);
+        let nodes = (0..shifts.len())
+            .into_par_iter()
+            .with_min_len(NODES_PER_TASK);
         nodes.find_map_first(wrong_move).map_or(Ok(()), Err)
     }
 }
@@ -272,7 +274,8 @@ fn layers_to_read<N, E>(
     let first = budgets.next();
     let has_equal_budgets = budgets.all(|budget| Some(budget) == first);
     let mut edges = (0..graph.parts.edges.len() as u32).map(EdgeId);
-    let mut waiting = Waiting::new(memory, last.iter().copied().max())?;
+    let last_layer = *last.iter().max().expect("a graph has a root");
+    let mut waiting = Waiting::new(memory, last_layer)?;
     // If all nodes start with the same budget and no move gives budget back, then no walk has more
     // budget than at its start.
     if last.len() < shifts.len() || !has_equal_budgets || edges.any(|edge| cost(edge).spends < 0) {
@@ -334,10 +337,9 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn new(memory: &MemoryBudget, last_layer: Option<i64>) -> Result<Self, OutOfMemory> {
-        let layers = last_layer.map_or(0, |last| last as usize + 1);
+    fn new(memory: &MemoryBudget, last_layer: i64) -> Result<Self, OutOfMemory> {
         Ok(Self {
-            newest: memory.collect(repeat_n(None, layers))?,
+            newest: memory.collect(repeat_n(None, last_layer as usize + 1))?,
             entries: memory.buffer(0)?,
         })
     }
@@ -799,9 +801,6 @@ fn possible_moves<'a, N, E>(
     })
 }
 
-/// The number of rows whose moves one task of `Packing::list_moves` lists.
-const LISTED_ROWS: usize = 256;
-
 /// The inputs for packing moves, available before we know which cells the table needs.
 struct Packing<N, E> {
     graph: Graph<N, E>,
@@ -823,17 +822,18 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
         Ok(Arc::new(self.list_moves(moves)?))
     }
 
-    /// The list of the moves that `moves_of` keeps of each node with a row.
+    /// The list of the moves of each node with a row. `moves_of` can leave out moves that the node has in
+    /// the graph, but it must not add others.
     fn list_moves<W: Copy + Send + Sync, I: IntoIterator<Item = Move<W>>>(
         &self,
         moves_of: impl Fn(NodeId) -> I + Sync,
     ) -> Result<MoveList<W>, OutOfMemory> {
         let Parts { moves, memory, .. } = &*self.graph.parts;
-        let parts = self.rows.nodes.par_chunks(LISTED_ROWS).map(|nodes| {
+        let parts = self.rows.nodes.par_chunks(NODES_PER_TASK).map(|nodes| {
             let all = nodes.iter().flat_map(|&node| moves.of(node));
             let is_pair = |outcomes: &&Outcomes<_>| matches!(outcomes, Outcomes::Worst(_));
             let pairs = all.clone().filter(is_pair).count();
-            let mut part = MoveList::with_room(memory, nodes.len(), all.count() - pairs, pairs)?;
+            let mut part = MoveList::with_room(memory, nodes.len(), [all.count() - pairs, pairs])?;
             for &node in nodes {
                 part.push_row(moves_of(node));
             }
@@ -892,87 +892,88 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     }
 }
 
-/// The class of each node and the number of classes. The number of a class is the number of classes
-/// before its first node. The nodes of a class have equal keys. Each node with `is_alone` gets its own
-/// class, and its key is not read.
+/// Classes of nodes.
+pub(crate) struct Classes {
+    /// The class of each node.
+    pub of_nodes: Buffer<u32>,
+    /// The first node of each class. These are in ascending order.
+    pub firsts: Buffer<usize>,
+}
+
+/// The nodes of a class have equal keys. Each node with `is_alone` gets its own class, and its key is
+/// not read.
 pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     memory: &MemoryBudget,
     nodes: usize,
-    is_alone: impl Fn(usize) -> bool + Sync,
+    is_alone: impl Fn(usize) -> bool,
     key: impl Fn(usize) -> I + Sync,
-) -> Result<(Buffer<u32>, u32), OutOfMemory> {
-    let mut hashes = memory.buffer(nodes)?;
-    hashes.par_extend((0..nodes).into_par_iter().map(|node| {
-        let mut hasher = FxHasher::default();
-        if !is_alone(node) {
-            key(node).for_each(|part| part.hash(&mut hasher));
-        }
-        hasher.finish()
-    }));
+) -> Result<Classes, OutOfMemory> {
     let others = (0..nodes).filter(|&node| !is_alone(node));
-    // The nodes that do not have their class yet.
+    // The nodes that do not have their class yet, and the hashes of their keys.
     let mut open = memory.buffer(others.clone().count())?;
-    others.for_each(|node| open.push(node));
+    others.for_each(|node| open.push((node, 0)));
+    open.par_iter_mut().for_each(|(node, hash)| {
+        let mut hasher = FxHasher::default();
+        key(*node).for_each(|part| part.hash(&mut hasher));
+        *hash = hasher.finish();
+    });
     let _counted = memory.reserve(map_bytes::<u64, usize>(open.len()))?;
     let mut found: Map<u64, usize> = Map::default();
     found.try_reserve(open.len())?;
-    // The first node of the class of each node.
-    let mut firsts = memory.collect(0..nodes)?;
+    // The first node of the class of each node. Below, its class.
+    let mut of_nodes = memory.collect(0..nodes as u32)?;
     while !open.is_empty() {
-        for &node in &open {
-            firsts[node] = *found.entry(hashes[node]).or_insert(node);
+        for (node, hash) in open.iter_mut() {
+            of_nodes[*node] = *found.entry(*hash).or_insert(*node) as u32;
+            // Different keys can have the same hash. Those nodes look for their class at the next one.
+            *hash = hash.wrapping_add(1);
         }
         let mut differs = memory.buffer(open.len())?;
-        differs.par_extend(open.par_iter().map(|&node| {
-            let first = firsts[node];
+        differs.par_extend(open.par_iter().map(|&(node, _)| {
+            let first = of_nodes[node] as usize;
             first != node && !key(node).eq(key(first))
         }));
-        // Different keys can have the same hash.
         let mut differs = differs.iter();
-        open.retain(|&node| {
-            let differs = differs.next() == Some(&true);
-            if differs {
-                hashes[node] = hashes[node].wrapping_add(1);
-            }
-            differs
-        });
+        open.retain(|_| differs.next() == Some(&true));
     }
-    let mut count = 0;
-    let mut classes = memory.buffer(nodes)?;
-    for (node, &first) in firsts.iter().enumerate() {
-        if first == node {
-            classes.push(count);
-            count += 1;
+    let count = (0..).zip(&of_nodes).filter(|(node, first)| node == *first);
+    let mut firsts = memory.buffer(count.count())?;
+    for node in 0..nodes {
+        let first = of_nodes[node] as usize;
+        of_nodes[node] = if first == node {
+            firsts.push(node);
+            firsts.len() as u32 - 1
         } else {
-            classes.push(classes[first]);
-        }
+            of_nodes[first]
+        };
     }
-    Ok((classes, count))
+    Ok(Classes { of_nodes, firsts })
 }
 
 /// Split the classes of `split` until the moves of the nodes of a class lead to nodes of the same
 /// classes. `children` has the nodes that the moves of a node lead to.
 pub(crate) fn split_by_children<I: Iterator<Item = NodeId>>(
     memory: &MemoryBudget,
-    (mut classes, mut count): (Buffer<u32>, u32),
+    mut classes: Classes,
     children: impl Fn(usize) -> I + Sync,
-) -> Result<(Buffer<u32>, u32), OutOfMemory> {
+) -> Result<Classes, OutOfMemory> {
     loop {
-        let mut sizes = memory.zeroed::<u32>(count as usize)?;
-        for &class in &classes {
+        let Classes { of_nodes, firsts } = &classes;
+        let mut sizes = memory.zeroed::<u32>(firsts.len())?;
+        for &class in of_nodes {
             sizes[class as usize] += 1;
         }
         // A class with one node cannot be split.
-        let is_alone = |node: usize| sizes[classes[node] as usize] == 1;
+        let is_alone = |node: usize| sizes[of_nodes[node] as usize] == 1;
         let key = |node| {
-            let children = children(node).map(|NodeId(to)| classes[to as usize]);
-            once(classes[node]).chain(children)
+            let children = children(node).map(|NodeId(to)| of_nodes[to as usize]);
+            once(of_nodes[node]).chain(children)
         };
-        let (next, next_count) = split(memory, classes.len(), is_alone, key)?;
-        let is_stable = next_count == count;
-        (classes, count) = (next, next_count);
+        let next = split(memory, of_nodes.len(), is_alone, key)?;
+        let is_stable = next.firsts.len() == firsts.len();
+        classes = next;
         if is_stable {
-            return Ok((classes, count));
+            return Ok(classes);
         }
     }
 }

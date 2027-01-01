@@ -251,7 +251,7 @@ fn an_interrupted_batch_expands_nothing() {
 fn a_node_above_the_limit_needs_no_memory() {
     let stop = AtomicFlag::new();
     // The map of the nodes is full with 7 of them, and the budget is too small for a larger one.
-    let mut graph = GraphBuilder::new(0, 7, &MemoryBudget::new(400), &stop).unwrap();
+    let mut graph = GraphBuilder::new(0, 7, &MemoryBudget::new(600), &stop).unwrap();
     let batch = graph.next_batch().unwrap();
     let result = batch.expand_with(|_| (1..8).map(|to| Single((to, ()))), Ok);
     assert_eq!(result, Err(BuildError::Refused(Refusal::TooManyNodes)));
@@ -319,4 +319,52 @@ fn interruption_on_the_last_row_is_reported() {
     };
     let parallel = explore_batches(1, &stop, |_| (), append);
     assert_eq!(parallel.err(), Some(BuildError::Interrupted));
+}
+
+/// The root has 100 children, so several tasks of `Batch::expand` share the next level.
+fn expand_second_level(
+    limit: usize,
+    memory: &MemoryBudget,
+    stop: &AtomicFlag,
+    row: impl Fn(u32) -> std::ops::Range<u32> + Sync,
+) -> Result<(), BuildError> {
+    let mut graph = GraphBuilder::new(0, limit, memory, stop).unwrap();
+    let root = graph.next_batch().unwrap();
+    root.expand(|_| (1..101).map(|to| Single((to, ()))))
+        .unwrap();
+    let batch = graph.next_batch().unwrap();
+    assert_eq!(batch.nodes().len(), 100);
+    let result = batch.expand(|node| row(node).map(|to| Single((to, ()))));
+    if result.is_err() {
+        assert!(catch_unwind(AssertUnwindSafe(|| graph.next_batch().is_some())).is_err());
+    }
+    result
+}
+
+#[test]
+fn a_late_task_can_exceed_the_node_limit() {
+    let (memory, stop) = (MemoryBudget::new(1 << 20), AtomicFlag::new());
+    // Only node 90 has children that the graph does not know.
+    let row = |node| if node == 90 { 100..103 } else { 1..3 };
+    let expand = |limit| expand_second_level(limit, &memory, &stop, row);
+    assert_eq!(expand(103), Ok(()));
+    let too_many = BuildError::Refused(Refusal::TooManyNodes);
+    assert_eq!(expand(102), Err(too_many));
+    assert_eq!(memory.left(), 1 << 20);
+}
+
+#[test]
+fn interruption_inside_expand_takes_priority_over_the_node_limit() {
+    let (memory, stop) = (MemoryBudget::new(1 << 20), AtomicFlag::new());
+    for limit in [101, 1000] {
+        stop.clear();
+        let result = expand_second_level(limit, &memory, &stop, |node| {
+            if node == 50 {
+                stop.set();
+            }
+            node..node + 10
+        });
+        assert_eq!(result, Err(BuildError::Interrupted));
+        assert_eq!(memory.left(), 1 << 20);
+    }
 }

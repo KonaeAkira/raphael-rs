@@ -180,18 +180,13 @@ impl Case {
     }
 
     /// The most bytes that a step may leave uncounted.
-    fn slack(self, step: &str) -> usize {
+    fn slack(self) -> usize {
         // Each thread, and the one that waits for them, can have lists with the moves of one node.
         // `earns` needs the most, about 64 bytes for each move.
         let threads = std::thread::available_parallelism().map_or(1, usize::from) + 1;
-        let mut rows = 64 * threads;
-        if step == "explore" && self.batches {
-            // `Batch::expand` does not count the rows of a batch.
-            rows += self.nodes as usize * size_of::<Outcomes<(u32, Move)>>();
-        }
         // A layer takes 72 bytes in every copy of a plan. `steps` has several copies at once. `fill`
         // needs the most, about 270 bytes for each layer.
-        SLACK + rows * self.moves as usize + 300 * usize::from(self.budget)
+        SLACK + 64 * threads * self.moves as usize + 300 * usize::from(self.budget)
     }
 
     /// The moves of a node, which are all different. The first one makes every node reachable.
@@ -367,7 +362,7 @@ fn every_allocation_that_grows_is_counted() {
                 *most = uncounted.max(*most);
                 let entry = worst.entry(name).or_insert((uncounted, case, limit));
                 let over =
-                    |uncounted: usize, case: Case| uncounted as isize - case.slack(name) as isize;
+                    |uncounted: usize, case: Case| uncounted as isize - case.slack() as isize;
                 if over(uncounted, case) > over(entry.0, entry.1) {
                     *entry = (uncounted, case, limit);
                 }
@@ -380,9 +375,9 @@ fn every_allocation_that_grows_is_counted() {
             "{name:26} did not count up to {:8.1} KiB. Closest to its limit: {:8.1} of {:8.1} KiB",
             most[name] as f64 / 1024.,
             uncounted as f64 / 1024.,
-            case.slack(name) as f64 / 1024.
+            case.slack() as f64 / 1024.
         );
-        if uncounted <= case.slack(name) {
+        if uncounted <= case.slack() {
             continue;
         }
         failed = true;

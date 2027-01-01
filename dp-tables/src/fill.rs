@@ -45,8 +45,7 @@ impl<W> MoveList<W> {
     pub fn with_room(
         memory: &MemoryBudget,
         rows: usize,
-        singles: usize,
-        pairs: usize,
+        [singles, pairs]: [usize; 2],
     ) -> Result<Self, OutOfMemory> {
         let mut ends = memory.buffer(rows + 1)?;
         ends.push([0; 2]);
@@ -89,8 +88,10 @@ impl<W> MoveList<W> {
         let mut all = Self::with_room(
             memory,
             count(|part| part.ends.len() - 1),
-            count(|part| part.singles.len()),
-            count(|part| part.pairs.len()),
+            [
+                count(|part| part.singles.len()),
+                count(|part| part.pairs.len()),
+            ],
         )?;
         for part in parts {
             let [singles, pairs] = [all.singles.len(), all.pairs.len()];

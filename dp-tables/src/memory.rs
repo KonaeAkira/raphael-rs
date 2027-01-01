@@ -10,6 +10,10 @@ use std::{
     },
 };
 
+mod chunk_list;
+
+pub use chunk_list::ChunkList;
+
 /// There is no memory, or the search needs more than its budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfMemory;

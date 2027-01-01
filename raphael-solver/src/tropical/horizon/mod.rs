@@ -14,7 +14,6 @@ use super::{
     best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
-    label_list::LabelList,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
@@ -31,7 +30,7 @@ use crate::{
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition,
-    memory::{Buffer, MemoryBudget, OutOfMemory, map_bytes},
+    memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, map_bytes},
     one_if as done_if,
 };
 use durability::{DurabilityGraph, ProgressInSteps};
@@ -296,7 +295,7 @@ fn term(quality: u16, best_quality: u32, cp: u16, slow_steps: u8) -> Monomial<3>
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
 fn prune(
-    labels: &LabelList<Label>,
+    labels: &ChunkList<Label>,
     rule: WasteNotRule,
     memory: &MemoryBudget,
 ) -> Result<Buffer<u32>, OutOfMemory> {
@@ -419,7 +418,7 @@ impl Packed {
 /// The labels of `kept` must be different, and sorted by effects and then by durability. Labels with more
 /// turns have greater effects, so only a later label can cover an earlier one.
 fn remove_shorter_timers(
-    labels: &LabelList<Label>,
+    labels: &ChunkList<Label>,
     kept: &mut Buffer<u32>,
     fingerprints: &[u32],
     rule: WasteNotRule,

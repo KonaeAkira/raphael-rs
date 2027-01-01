@@ -6,9 +6,8 @@ use raphael_sim::{Effects, SimulationState};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use super::label_list::LabelList;
 use crate::actions::ActionCombo;
-use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory, Reservation};
+use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory, Reservation};
 
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
@@ -76,10 +75,10 @@ pub(super) trait PendingLabel: Copy {
 
 /// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
 /// labels without their depth.
-pub(super) struct SameDepth<'a, L>(&'a LabelList<L>);
+pub(super) struct SameDepth<'a, L>(&'a ChunkList<L>);
 
 impl<'a, L> SameDepth<'a, L> {
-    pub fn labels(self) -> &'a LabelList<L> {
+    pub fn labels(self) -> &'a ChunkList<L> {
         self.0
     }
 }
@@ -145,7 +144,7 @@ pub(super) type ByEffects<E, K> = (Buffer<E>, Vec<(K, Range<usize>)>);
 /// The number of different effects is much lower than the number of labels, so a hash table groups
 /// the labels faster than a sort does. `memory` does not count what grows only with the effects.
 pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
-    labels: &LabelList<L>,
+    labels: &ChunkList<L>,
     key: impl Fn(Effects) -> K,
     entry: impl Fn(&L, u32) -> E,
     memory: &MemoryBudget,
@@ -192,13 +191,13 @@ pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord
 /// Labels with the same effects are in the same group. If each group is sorted by
 /// `EffectsKey`, the groups joined in order are sorted too.
 pub(super) struct Layer<L> {
-    groups: [LabelList<L>; GROUPS],
+    groups: [ChunkList<L>; GROUPS],
 }
 
 impl<L> Layer<L> {
     fn new(memory: &MemoryBudget) -> Self {
         Self {
-            groups: std::array::from_fn(|_| LabelList::new(memory)),
+            groups: std::array::from_fn(|_| ChunkList::new(memory)),
         }
     }
 }
@@ -235,12 +234,12 @@ impl<L: PendingLabel + Send> Layer<L> {
     }
 
     fn group_counts(&self) -> [usize; GROUPS] {
-        self.groups.each_ref().map(LabelList::count)
+        self.groups.each_ref().map(ChunkList::count)
     }
 
     pub fn retain(&mut self, keep: impl Fn(&L) -> bool + Sync) {
         let threads = Threads::for_labels(self.count());
-        let retain = |group: &mut LabelList<L>| group.retain(&keep);
+        let retain = |group: &mut ChunkList<L>| group.retain(&keep);
         match threads {
             Threads::One => self.groups.iter_mut().for_each(retain),
             Threads::All => self.groups.par_iter_mut().for_each(retain),
@@ -249,7 +248,7 @@ impl<L: PendingLabel + Send> Layer<L> {
 
     /// The number of labels for which each group has memory.
     fn capacities(&self) -> [usize; GROUPS] {
-        self.groups.each_ref().map(LabelList::capacity)
+        self.groups.each_ref().map(ChunkList::capacity)
     }
 
     /// Split each group into parts of at most `part` labels.
@@ -290,7 +289,7 @@ impl<L: PendingLabel + Send> Layer<L> {
         &mut self,
         with: [T; GROUPS],
         threads: Threads,
-        map: impl Fn(&mut LabelList<L>, T) -> Result<R, OutOfMemory> + Sync,
+        map: impl Fn(&mut ChunkList<L>, T) -> Result<R, OutOfMemory> + Sync,
     ) -> Result<[R; GROUPS], OutOfMemory> {
         let mut results: [R; GROUPS] = Default::default();
         let groups = self.groups.iter_mut().zip(with).zip(&mut results);
@@ -474,7 +473,7 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
         let mut layer = Layer::new(&MemoryBudget::unlimited());
         for label in labels {
             let [_, group] = Pending::place(&label);
-            layer.groups[group].push_or_grow(label);
+            layer.groups[group].push_or_grow(label).unwrap();
         }
         Self { depth, layer }
     }
@@ -493,8 +492,8 @@ impl<L> Pending<L> {
 #[cfg(test)]
 pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
     let memory = MemoryBudget::unlimited();
-    let mut list = LabelList::new(&memory);
-    labels.iter().for_each(|&label| list.push_or_grow(label));
+    let mut list = ChunkList::new(&memory);
+    (labels.iter()).for_each(|&label| list.push_or_grow(label).unwrap());
     let memory = MemoryBudget::new(labels.len().max(16) * L::INDEX_BYTES);
     let kept = L::prune(SameDepth(&list), rule, &memory).unwrap();
     kept.iter().map(|&i| labels[i as usize]).collect()

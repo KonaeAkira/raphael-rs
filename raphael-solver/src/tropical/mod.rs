@@ -3,7 +3,6 @@
 mod bound_table;
 mod contour;
 mod horizon;
-mod label_list;
 mod layer;
 mod query;
 mod repair;

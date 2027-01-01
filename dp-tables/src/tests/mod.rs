@@ -4,11 +4,12 @@ mod recurrence;
 
 use crate::{
     AtomicFlag, Bound, Bounds, BuildError, Capped, Complete, Cost, Cover, Encoding, End,
-    FourPoints, Graph, MayHaveWalk, MoveStorage, NoWalk, Node, Outcomes, Plan, Points, Position,
-    Refusal, Scope, Scratch, Shape, Table, Time,
+    FourPoints, Graph, GraphBuilder, MayHaveWalk, MoveStorage, NoWalk, Node, Outcomes, Plan,
+    Points, Position, Refusal, Scope, Scratch, Shape, Table, Time, all,
     buffers::Buffers,
     graph::{EdgeId, NodeId},
     memory::MemoryBudget,
+    one,
     stages::{self, read_edges},
 };
 use brute_force::{Edge, Problem, Question};
@@ -872,11 +873,17 @@ fn keys_with_equal_hashes_get_different_classes() {
     let keys = [3, 1, 3, 2, 1, 2, 3, 3];
     let split = |is_alone: fn(usize) -> bool| {
         let key = |node| std::iter::once(Key(keys[node]));
-        let (classes, count) = stages::split(&memory, keys.len(), is_alone, key).unwrap();
-        (classes.to_vec(), count)
+        let classes = stages::split(&memory, keys.len(), is_alone, key).unwrap();
+        (classes.of_nodes.to_vec(), classes.firsts.to_vec())
     };
-    assert_eq!(split(|_| false), (vec![0, 1, 0, 2, 1, 2, 0, 0], 3));
-    assert_eq!(split(|node| node == 2), (vec![0, 1, 2, 3, 1, 3, 0, 0], 4));
+    assert_eq!(
+        split(|_| false),
+        (vec![0, 1, 0, 2, 1, 2, 0, 0], vec![0, 1, 3])
+    );
+    assert_eq!(
+        split(|node| node == 2),
+        (vec![0, 1, 2, 3, 1, 3, 0, 0], vec![0, 1, 2, 3])
+    );
 }
 
 /// Nodes 1 and 2 are equal, so the two moves of the root become one.
@@ -1691,4 +1698,66 @@ fn scratch_says_whether_its_own_limit_was_too_small() {
     assert_eq!(run(5, Some(10)), Err(Refusal::OutOfMemory.into()));
     // The allocator refused the memory.
     assert_eq!(run(20, None), Err(Refusal::OutOfMemory.into()));
+}
+
+/// The moves of node `id` in a graph with `nodes` nodes, so many that several threads get some. No two
+/// nodes have equal edges, and no two moves of a node lead to the same nodes.
+fn row_of_many(id: u32, nodes: u32) -> Vec<Outcomes<(u32, [u32; 2])>> {
+    let to = |k| ((id + 1 + k) % nodes, [id, k]);
+    let pairs = (1..1 + id % 3).map(|k| Outcomes::Worst([to(2 * k), to(2 * k + 1)]));
+    std::iter::once(Outcomes::Single(to(0)))
+        .chain(pairs)
+        .collect()
+}
+
+#[test]
+fn merge_equal_keeps_the_moves_of_many_nodes() {
+    const NODES: u32 = 3000;
+    let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
+    // Nodes `2 * id` and `2 * id + 1` are equal, but their moves lead to different ones.
+    let graph = Graph::explore(0_u32, 10_000, &memory, &stop, |node, out| {
+        for outcomes in row_of_many(node / 2, NODES) {
+            let copy = |(to, edge): (u32, [u32; 2])| (2 * to + (node + edge[1]) % 2, edge);
+            match outcomes.map(copy) {
+                Outcomes::Single((to, edge)) => out.to(to, edge),
+                Outcomes::Worst(pair) => out.worst_of(pair),
+            }
+        }
+    });
+    let graph = graph.unwrap();
+    assert_eq!(graph.node_count(), 2 * NODES as usize);
+    let merged = graph.merge_equal().unwrap();
+    let mut ids = HashSet::new();
+    for (&node, moves) in merged.nodes() {
+        let moves = moves.map(|outcomes| outcomes.map(|(&to, &edge)| (to / 2, edge)));
+        assert_eq!(moves.collect::<Vec<_>>(), row_of_many(node / 2, NODES));
+        ids.insert(node / 2);
+    }
+    assert_eq!((merged.node_count(), ids.len()), (3000, 3000));
+}
+
+#[test]
+fn a_plan_has_the_moves_of_many_nodes() {
+    const NODES: u32 = 3000;
+    let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
+    let mut graph = GraphBuilder::new(0, 10_000, &memory, &stop).unwrap();
+    while let Some(batch) = graph.next_batch() {
+        batch.expand(|node| row_of_many(node, NODES)).unwrap();
+    }
+    let graph = graph.finish().unwrap();
+    let rule = all(&graph)
+        .budget(BUDGET)
+        .max_plus(|moves, b, value| one() + moves.best(|a| a.gain * value(a.to, b - 1)));
+    for storage in STORAGES {
+        let shape = rule.as_ref().unwrap().layout(&scratch(&stop)).unwrap();
+        let shape = shape.move_storage(storage).unwrap();
+        let plan = shape.earns(Points, |_| 1).unwrap();
+        assert_eq!(plan.rows.nodes.len(), NODES as usize);
+        for (row, &node) in plan.rows.nodes.iter().enumerate() {
+            let edges = plan.moves.with_edges(row).map(|m| m.map(|(_, edge)| edge));
+            let expected = graph.parts.moves.of(node).iter();
+            let expected = expected.map(|m| m.map(|(_, edge)| edge));
+            assert!(edges.eq(expected), "{row}");
+        }
+    }
 }

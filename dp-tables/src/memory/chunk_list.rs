@@ -1,15 +1,15 @@
-use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
+use super::{Buffer, MemoryBudget, OutOfMemory};
 
-/// A list that grows without moving its labels. A growing `Vec` holds its old and its new
+/// A list that grows without moving its items. A growing `Vec` holds its old and its new
 /// buffer while it copies, and then up to half of the new one is unused.
 ///
-/// Only the last chunk can have room for more labels, and no chunk is empty.
-pub struct LabelList<L> {
-    chunks: Vec<Buffer<L>>,
+/// Only the last chunk can have room for more items, and no chunk is empty.
+pub struct ChunkList<T> {
+    chunks: Vec<Buffer<T>>,
     memory: MemoryBudget,
 }
 
-impl<L> LabelList<L> {
+impl<T> ChunkList<T> {
     pub fn new(memory: &MemoryBudget) -> Self {
         Self {
             chunks: Vec::new(),
@@ -22,7 +22,7 @@ impl<L> LabelList<L> {
     /// The number of chunks before the second one of the largest size.
     const GROWING_CHUNKS: usize = (Self::LARGEST_CHUNK / Self::FIRST_CHUNK).ilog2() as usize + 2;
 
-    /// The index of the first label of a chunk. Each chunk is as large as all chunks before it, up
+    /// The index of the first item of a chunk. Each chunk is as large as all chunks before it, up
     /// to `LARGEST_CHUNK`.
     fn start(chunk: usize) -> usize {
         match chunk {
@@ -40,7 +40,7 @@ impl<L> LabelList<L> {
         Self::start(self.chunks.len())
     }
 
-    /// The number of labels for which there is memory after `add_chunk`.
+    /// The number of items for which there is memory after `add_chunk`.
     pub fn next_capacity(&self) -> usize {
         Self::start(self.chunks.len() + 1)
     }
@@ -55,7 +55,18 @@ impl<L> LabelList<L> {
         &self.memory
     }
 
-    /// Return the labels and leave an empty list.
+    /// A list with one chunk of any size, which must not be empty. Only `count` and the methods that
+    /// add an item can be used.
+    #[cfg(test)]
+    pub(crate) fn with_chunk(memory: &MemoryBudget, chunk: Buffer<T>) -> Self {
+        Self {
+            chunks: vec![chunk],
+            ..Self::new(memory)
+        }
+    }
+
+    /// Return the items and leave an empty list.
+    #[must_use]
     pub fn take(&mut self) -> Self {
         let empty = Self::new(&self.memory);
         std::mem::replace(self, empty)
@@ -68,12 +79,12 @@ impl<L> LabelList<L> {
         }
     }
 
-    pub fn chunks(&self) -> impl Iterator<Item = &[L]> {
+    pub fn chunks(&self) -> impl Iterator<Item = &[T]> {
         self.chunks.iter().map(|chunk| &**chunk)
     }
 
     #[inline]
-    pub fn get(&self, index: usize) -> &L {
+    pub fn get(&self, index: usize) -> &T {
         if index < Self::LARGEST_CHUNK {
             let chunk = (index / Self::FIRST_CHUNK).checked_ilog2();
             let chunk = chunk.map_or(0, |log| log as usize + 1);
@@ -86,12 +97,13 @@ impl<L> LabelList<L> {
 
     /// Panics if the list is full.
     #[inline]
-    pub fn push(&mut self, label: L) {
+    pub fn push(&mut self, item: T) {
         let last = self.chunks.last_mut();
-        (last.expect("a list that is not full has a chunk")).push(label);
+        (last.expect("a list that is not full has a chunk")).push(item);
     }
 
-    /// Get memory for more labels. The list must be full.
+    /// Get memory for more items. The list must be full.
+    #[cold]
     pub fn add_chunk(&mut self) -> Result<(), OutOfMemory> {
         self.chunks.try_reserve(1)?;
         let chunk = self.memory.buffer(Self::size(self.chunks.len()))?;
@@ -99,17 +111,27 @@ impl<L> LabelList<L> {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn push_or_grow(&mut self, label: L) {
+    #[inline]
+    pub fn push_or_grow(&mut self, item: T) -> Result<(), OutOfMemory> {
         if self.is_full() {
-            self.add_chunk().unwrap();
+            self.add_chunk()?;
         }
-        self.push(label);
+        self.push(item);
+        Ok(())
     }
 
-    /// Remove labels without allocating memory. The others keep their order and move to the first
+    /// Copy the items to one buffer. This frees each chunk after its items are copied.
+    pub fn join(self) -> Result<Buffer<T>, OutOfMemory> {
+        let mut all = self.memory.buffer(self.count())?;
+        for mut chunk in self.chunks {
+            all.extend(chunk.drain(..));
+        }
+        Ok(all)
+    }
+
+    /// Remove items without allocating memory. The others keep their order and move to the first
     /// chunks, and the empty chunks are freed.
-    pub fn retain(&mut self, mut keep: impl FnMut(&L) -> bool) {
+    pub fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
         let mut to = 0;
         for from in 0..self.chunks.len() {
             self.chunks[from].retain(&mut keep);
@@ -133,17 +155,17 @@ impl<L> LabelList<L> {
 #[test]
 fn a_list_keeps_its_order_and_wastes_little() {
     // The list fills several chunks of the largest size.
-    let total = 3 * LabelList::<u32>::LARGEST_CHUNK as u32 + 5;
+    let total = 3 * ChunkList::<u32>::LARGEST_CHUNK as u32 + 5;
     const MOST: usize = 1 << 20;
     let filled = || {
         let memory = MemoryBudget::new(MOST);
-        let mut list = LabelList::new(&memory);
+        let mut list = ChunkList::new(&memory);
         for label in 0..total {
-            list.push_or_grow(label);
+            list.push_or_grow(label).unwrap();
         }
         (list, memory)
     };
-    let check = |list: &LabelList<u32>, memory: &MemoryBudget, expected: &[u32]| {
+    let check = |list: &ChunkList<u32>, memory: &MemoryBudget, expected: &[u32]| {
         assert_eq!(list.count(), expected.len());
         assert!(list.chunks().flatten().eq(expected));
         assert!((0..expected.len()).all(|i| list.get(i) == &expected[i]));
@@ -166,7 +188,7 @@ fn a_list_keeps_its_order_and_wastes_little() {
         let mut expected: Vec<u32> = (0..total).filter(|&label| keep(label)).collect();
         check(&list, &memory, &expected);
         for label in 0..100 {
-            list.push_or_grow(label);
+            list.push_or_grow(label).unwrap();
             expected.push(label);
         }
         check(&list, &memory, &expected);

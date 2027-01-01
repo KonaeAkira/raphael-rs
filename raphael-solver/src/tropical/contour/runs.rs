@@ -1,7 +1,7 @@
 //! Compare the new labels of one group with each other and with older labels.
 use std::ops::Range;
 
-use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
+use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory};
 use tropical_algebra::{
     Monomial,
     skyline::{Kept, Skyline},
@@ -9,7 +9,6 @@ use tropical_algebra::{
 
 use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::Ceiling};
 use crate::tropical::{
-    label_list::LabelList,
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
 };
@@ -113,7 +112,7 @@ struct Runs {
 }
 
 impl Runs {
-    fn new(labels: &LabelList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+    fn new(labels: &ChunkList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
         let (mut order, effects) = group_by_effects(labels, EffectsKey::new, Packed::new, memory)?;
         let rest = |x: &Packed| {
             let label = labels.get(x.index as usize);
@@ -151,7 +150,7 @@ pub(super) struct Older<'a> {
 /// that a label of `new` covers. Return the indices of the others of these two lists, sorted by
 /// `Label::key`. The indices of `new` start after those of `older.waiting`.
 pub(super) fn join(
-    new: &LabelList<Label>,
+    new: &ChunkList<Label>,
     older: Older<'_>,
     ceiling: Ceiling,
     memory: &MemoryBudget,
@@ -289,8 +288,8 @@ fn join_removes_exactly_the_covered_labels() {
             same: Sorted::new(&same),
             shorter: Sorted::new(&shorter),
         };
-        let mut list = LabelList::new(&memory);
-        new.iter().for_each(|&label| list.push_or_grow(label));
+        let mut list = ChunkList::new(&memory);
+        (new.iter()).for_each(|&label| list.push_or_grow(label).unwrap());
         let both = [waiting.as_slice(), &new].concat();
         let actual = join(&list, older, ceiling, &memory).unwrap();
         let actual: Vec<Label> = actual.iter().map(|&i| both[i as usize]).collect();
