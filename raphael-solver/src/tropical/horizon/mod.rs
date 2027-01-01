@@ -6,6 +6,7 @@
 mod bound;
 mod durability;
 mod length;
+mod quality_limit;
 mod settings;
 
 use super::{
@@ -142,6 +143,14 @@ pub(super) fn shortest_at_full_quality(
     stats: &mut Statistics,
 ) -> Result<HorizonResult, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Horizon");
+    // If the craft must reach full quality, Horizon still runs, because it can prove that there is no
+    // solution.
+    let settings = query.settings();
+    if settings.allow_non_max_quality_solutions
+        && quality_limit::check_cap(&settings) == Verdict::Excluded
+    {
+        return Ok(HorizonResult::Handoff);
+    }
     let Some(mut solver) = HorizonSolver::with_exact_step_bounds(query, stats)? else {
         return Ok(HorizonResult::Handoff);
     };
