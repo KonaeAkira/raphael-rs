@@ -572,12 +572,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
     /// node.
-    pub(super) fn explore<E: Send>(
+    pub(super) fn explore<E: Send, R: IntoIterator<Item = Outcomes<(State, E)>>>(
         &mut self,
         node_limit: usize,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, State, &[SourceBuffs]) -> Vec<Outcomes<(State, E)>> + Sync,
+        expand: impl Fn(&Self, State, &[SourceBuffs]) -> R + Sync,
     ) -> Result<Graph<State, E>, BuildError> {
         'again: loop {
             let mut sources = KnownSources::new(memory);
@@ -623,7 +623,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         node: State,
         sources: &[SourceBuffs],
         budget_step: i32,
-    ) -> Vec<Outcomes<(State, PooledEdge)>> {
+    ) -> impl Iterator<Item = Outcomes<(State, PooledEdge)>> + use<'g, V> {
         let live = self.least_live(node.buffs, sources);
         let stays = Move::key(node.buffs, [node.loss; 2]);
         let mut moves = Vec::with_capacity(self.setup.actions.len());
@@ -639,7 +639,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         });
         moves.sort_unstable_by_key(|m| (m.key, m.edges[0].cost));
         remove_beaten(&mut moves);
-        moves.into_iter().map(Move::outcomes).collect()
+        moves.into_iter().map(Move::outcomes)
     }
 
     /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
