@@ -181,21 +181,6 @@ pub(crate) struct NodeMoves {
 }
 
 impl NodeMoves {
-    /// The lists have memory for this many nodes and moves. They grow if there are more.
-    fn new(memory: &MemoryBudget, nodes: usize, moves: usize) -> Result<Self, OutOfMemory> {
-        let mut ends = memory.buffer(nodes + 1)?;
-        ends.push(0);
-        Ok(Self {
-            all: memory.buffer(moves)?,
-            ends,
-        })
-    }
-
-    /// The moves of the next node are all in `all`.
-    fn finish_node(&mut self) -> Result<(), OutOfMemory> {
-        self.ends.push_or_grow(self.all.len())
-    }
-
     /// The number of nodes.
     pub fn len(&self) -> usize {
         self.ends.len() - 1
@@ -222,11 +207,6 @@ impl NodeMoves {
         let nodes = self.len();
         let starts = (0..nodes).step_by(GROUP);
         starts.map(move |start| start..nodes.min(start + GROUP))
-    }
-
-    fn shrink_to_fit(&mut self) {
-        self.all.shrink_to_fit();
-        self.ends.shrink_to_fit();
     }
 
     fn bytes(&self) -> usize {
