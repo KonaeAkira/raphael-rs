@@ -42,17 +42,6 @@ impl<T> Outcomes<T> {
             Self::Worst(pair) => Outcomes::Worst(pair.map(f)),
         }
     }
-
-    /// The first error, or the results of `f`.
-    pub(crate) fn try_map<U, E>(
-        self,
-        mut f: impl FnMut(T) -> Result<U, E>,
-    ) -> Result<Outcomes<U>, E> {
-        Ok(match self {
-            Self::Single(outcome) => Outcomes::Single(f(outcome)?),
-            Self::Worst([a, b]) => Outcomes::Worst([f(a)?, f(b)?]),
-        })
-    }
 }
 
 /// A different number for each call. Debug builds use it to check that an index is from the right
@@ -298,15 +287,19 @@ impl<N: Node, E> Found<N, E> {
         // Consecutive outcomes often lead to the same node. Skip the second lookup.
         let mut last = None;
         for outcomes in row {
-            let targets = outcomes.try_map(|(to, edge)| {
+            let mut target = |found: &mut Self, (to, edge)| {
                 let target = match last {
                     Some((node, target)) if node == to => target,
-                    _ => self.find(node_map, to)?,
+                    _ => found.find(node_map, to)?,
                 };
                 last = Some((to, target));
-                self.edges.push_or_grow(edge)?;
+                found.edges.push_or_grow(edge)?;
                 Ok::<_, Refusal>(target)
-            })?;
+            };
+            let targets = match outcomes {
+                Outcomes::Single(a) => Outcomes::Single(target(self, a)?),
+                Outcomes::Worst([a, b]) => Outcomes::Worst([target(self, a)?, target(self, b)?]),
+            };
             self.moves.push_or_grow(targets)?;
         }
         self.ends.push(self.moves.len());
@@ -546,7 +539,11 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         row: impl IntoIterator<Item = Outcomes<(N, E)>>,
     ) -> Result<(), BuildError> {
         for outcomes in row {
-            let numbered = outcomes.try_map(|outcome| self.add_edge(outcome))?;
+            // A method that takes `add_edge` as a closure makes small crafts 2 to 3% slower in Chrome.
+            let numbered = match outcomes {
+                Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
+                Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
+            };
             self.moves.push_or_grow(numbered)?;
         }
         Ok(self.ends.push_or_grow(self.moves.count())?)
@@ -561,21 +558,19 @@ impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
         if let Some(last) = found.edges.len().checked_sub(1) {
             next_id(first_edge + last)?;
         }
-        for edge in found.edges.drain(..) {
-            self.edges.push_or_grow(edge)?;
-        }
+        self.edges.extend(found.edges.drain(..))?;
         let mut edges = (first_edge as u32..).map(EdgeId);
         let first_move = self.moves.count();
-        for &outcomes in &found.moves {
-            let numbered = outcomes.map(|target| {
+        let numbered = found.moves.iter().map(|&outcomes| {
+            outcomes.map(|target| {
                 let to = match target {
                     Target::Known(id) => id,
                     Target::New(index) => new_ids[index as usize],
                 };
                 (to, edges.next().expect("every edge has a number"))
-            });
-            self.moves.push_or_grow(numbered)?;
-        }
+            })
+        });
+        self.moves.extend(numbered)?;
         for end in &found.ends {
             self.ends.push_or_grow(first_move + end)?;
         }

@@ -6,6 +6,8 @@ use super::{Buffer, MemoryBudget, OutOfMemory};
 /// Only the last chunk can have room for more items, and no chunk is empty.
 pub struct ChunkList<T> {
     chunks: Vec<Buffer<T>>,
+    /// The number of items in all chunks but the last.
+    before: usize,
     memory: MemoryBudget,
 }
 
@@ -13,6 +15,7 @@ impl<T> ChunkList<T> {
     pub fn new(memory: &MemoryBudget) -> Self {
         Self {
             chunks: Vec::new(),
+            before: 0,
             memory: memory.clone(),
         }
     }
@@ -73,10 +76,7 @@ impl<T> ChunkList<T> {
     }
 
     pub fn count(&self) -> usize {
-        match self.chunks.last() {
-            Some(last) => Self::start(self.chunks.len() - 1) + last.len(),
-            None => 0,
-        }
+        self.before + self.chunks.last().map_or(0, |last| last.len())
     }
 
     pub fn chunks(&self) -> impl Iterator<Item = &[T]> {
@@ -107,6 +107,7 @@ impl<T> ChunkList<T> {
     pub fn add_chunk(&mut self) -> Result<(), OutOfMemory> {
         self.chunks.try_reserve(1)?;
         let chunk = self.memory.buffer(Self::size(self.chunks.len()))?;
+        self.before = self.count();
         self.chunks.push(chunk);
         Ok(())
     }
@@ -117,6 +118,21 @@ impl<T> ChunkList<T> {
             self.add_chunk()?;
         }
         self.push(item);
+        Ok(())
+    }
+
+    /// If there is not enough memory, the list keeps the items before the first one without room.
+    pub fn extend(
+        &mut self,
+        mut items: impl ExactSizeIterator<Item = T>,
+    ) -> Result<(), OutOfMemory> {
+        while items.len() > 0 {
+            if self.is_full() {
+                self.add_chunk()?;
+            }
+            let last = (self.chunks.last_mut()).expect("a list that is not full has a chunk");
+            last.extend(items.by_ref().take(last.room()));
+        }
         Ok(())
     }
 
@@ -149,6 +165,7 @@ impl<T> ChunkList<T> {
         }
         self.chunks.truncate(to + 1);
         self.chunks.pop_if(|chunk| chunk.is_empty());
+        self.before = Self::start(self.chunks.len().saturating_sub(1));
     }
 }
 
@@ -191,6 +208,9 @@ fn a_list_keeps_its_order_and_wastes_little() {
             list.push_or_grow(label).unwrap();
             expected.push(label);
         }
+        check(&list, &memory, &expected);
+        list.extend(0..total).unwrap();
+        expected.extend(0..total);
         check(&list, &memory, &expected);
     }
 }

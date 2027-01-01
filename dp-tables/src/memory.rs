@@ -227,8 +227,13 @@ impl<T> Buffer<T> {
         self.items.len() == self.items.capacity()
     }
 
+    /// The number of items that the buffer can still take.
+    fn room(&self) -> usize {
+        self.items.capacity() - self.items.len()
+    }
+
     fn assert_room(&self, more: usize) {
-        let room = self.items.capacity() - self.items.len();
+        let room = self.room();
         assert!(more <= room, "the buffer has room for {room} more items");
     }
 
