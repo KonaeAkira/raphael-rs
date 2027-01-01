@@ -14,6 +14,7 @@ use crate::{
 };
 use dp_tables::Outcomes;
 use raphael_sim::*;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tropical_algebra::{
     Monomial,
@@ -120,29 +121,36 @@ impl<'a> Partition<'a> {
         }
     }
 
-    /// The moves of all nodes, each with its class.
+    /// The moves of all nodes of each class.
     ///
     /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
     /// therefore gives an upper bound. Only Poor leads to the nodes with a possible loss, so
     /// their moves are left out. This needs `LOSSES` with only two losses: with more, both outcomes can
     /// have a possible loss.
-    fn moves(&self) -> impl Iterator<Item = (usize, Move)> {
-        let nodes = self.graph.graph.nodes_as(&self.members);
-        let nodes = nodes.filter(|(node, _)| node.loss == 0);
-        nodes.flat_map(move |(&Member { class, turns, .. }, moves)| {
-            let before = turns.powi(-1);
-            moves.flat_map(move |outcomes| {
-                let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
-                    outcomes;
-                debug_assert_eq!(child.loss, 0);
-                let turns = before * child.turns;
-                edge.ways(&self.graph.ways).iter().map(move |way| {
-                    let term = holdings(way, edge.toward_target) * turns;
-                    let child = child.class;
-                    (class, Move { child, term })
+    fn moves(&self) -> Vec<impl Iterator<Item = Move> + Send> {
+        let mut nodes: Vec<_> = self.keys.iter().map(|_| Vec::new()).collect();
+        for (node, moves) in self.graph.graph.nodes_as(&self.members) {
+            if node.loss == 0 {
+                nodes[node.class].push((node, moves));
+            }
+        }
+        let ways = &self.graph.ways;
+        let moves = nodes.into_iter().map(move |nodes| {
+            nodes.into_iter().flat_map(move |(node, moves)| {
+                let before = node.turns.powi(-1);
+                moves.flat_map(move |outcomes| {
+                    let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
+                        outcomes;
+                    debug_assert_eq!(child.loss, 0);
+                    let turns = before * child.turns;
+                    edge.ways(ways).iter().map(move |way| Move {
+                        child: child.class,
+                        term: holdings(way, edge.toward_target) * turns,
+                    })
                 })
             })
-        })
+        });
+        moves.collect()
     }
 }
 
@@ -218,6 +226,10 @@ pub(super) enum CapCheck {
     Interrupted,
 }
 
+/// `value` runs many times, and on a small graph starting threads each time takes longer than the
+/// work.
+const CLASSES_PER_TASK: usize = 256;
+
 pub(super) struct Classes<'a> {
     graph: &'a PriceGraph,
     moves: Vec<Vec<Move>>,
@@ -234,30 +246,31 @@ impl<'a> Classes<'a> {
         let covers =
             |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.covers(b.term);
         // Keep only the moves that no other move covers.
-        let mut moves: Vec<Vec<Move>> = vec![Vec::new(); keys.len()];
-        // The nodes of a class have similar moves in the same order, so continue each search after
-        // the move that the previous one found.
-        let mut next = vec![0; keys.len()];
-        // `for_each` runs the nested iterators as nested loops. A `for` loop is slower here.
-        partition.moves().for_each(|(class, m)| {
-            // Staying in the class or a step that only drops buffs covers this move.
-            if covers(&free(class), &m) {
-                return;
-            }
-            let kept = &mut moves[class];
-            let (before, after) = kept.split_at(next[class]);
-            let mut candidates = after
-                .iter()
-                .zip(next[class]..)
-                .chain(before.iter().zip(0..));
-            if let Some((_, i)) = candidates.find(|(a, _)| covers(a, &m)) {
-                next[class] = i + 1;
-            } else {
-                kept.retain(|b| !covers(&m, b));
-                kept.push(m);
-                next[class] = kept.len();
-            }
-        });
+        let keep = |(class, moves)| {
+            let mut kept = Vec::new();
+            // The nodes of a class have similar moves in the same order, so continue each search
+            // after the move that the previous one found.
+            let mut next = 0;
+            // `for_each` runs the nested iterators as nested loops. A `for` loop is slower here.
+            Iterator::for_each(moves, |m| {
+                // Staying in the class or a step that only drops buffs covers this move.
+                if covers(&free(class), &m) {
+                    return;
+                }
+                let (before, after) = kept.split_at(next);
+                let mut candidates = after.iter().zip(next..).chain(before.iter().zip(0..));
+                if let Some((_, i)) = candidates.find(|(a, _)| covers(a, &m)) {
+                    next = i + 1;
+                } else {
+                    kept.retain(|b| !covers(&m, b));
+                    kept.push(m);
+                    next = kept.len();
+                }
+            });
+            kept
+        };
+        let moves = partition.moves().into_par_iter().enumerate();
+        let mut moves: Vec<Vec<Move>> = moves.map(keep).collect();
         // Add a free move to each class with fewer active buffs. A move that uses the last turn
         // of a buff is then covered by the same move with a turn left and a free move after it.
         // The free moves can raise the value of a class but not lower it, and they make a class
@@ -312,7 +325,15 @@ impl<'a> Classes<'a> {
                     cuts.bound(join(start, walk)?)?;
                 }
                 // No loop may gain more than it costs.
-                Value::Unbounded(walk) => cuts.forbid(walk)?,
+                Value::Unbounded(walks) => {
+                    for walk in walks {
+                        // The cuts before it can already rule out this loop. Every cut makes the
+                        // next ones slower.
+                        if cuts.solution().is_positive(walk) {
+                            cuts.forbid(walk)?;
+                        }
+                    }
+                }
             }
         }
         Ok(CapCheck::Interrupted)
@@ -322,7 +343,8 @@ impl<'a> Classes<'a> {
     fn value(&self, prices: &ClassPrices) -> Result<Value, Unsolved> {
         let weights = self
             .moves
-            .iter()
+            .par_iter()
+            .with_min_len(CLASSES_PER_TASK)
             .map(|moves| {
                 let weigh = |m: &Move| Ok((m.child, prices.value(m.term)?));
                 moves.iter().map(weigh).collect()
@@ -332,20 +354,23 @@ impl<'a> Classes<'a> {
         let mut values = vec![0; classes];
         let mut best = vec![None; classes];
         loop {
-            let mut changed = None;
+            let mut changed = false;
             for (class, weights) in weights.iter().enumerate().rev() {
                 for (&m, &(child, weight)) in self.moves[class].iter().zip(weights) {
                     let next = add(values[child], weight)?;
                     if next > values[class] {
                         values[class] = next;
                         best[class] = Some(m);
-                        changed = Some(class);
+                        changed = true;
                     }
                 }
             }
-            let Some(class) = changed else { break };
-            if let Some(walk) = find_loop(&best, class)? {
-                return Ok(Value::Unbounded(walk));
+            if !changed {
+                break;
+            }
+            let loops = find_loops(&best)?;
+            if !loops.is_empty() {
+                return Ok(Value::Unbounded(loops));
             }
         }
         let (mut class, mut walk) = (0, Holdings::ONE);
@@ -361,31 +386,37 @@ impl<'a> Classes<'a> {
 enum Value {
     /// The value times the denominator of the prices, and the monomial of a walk that attains it.
     Finite(i64, Holdings),
-    /// The monomial of a loop with a positive value.
-    Unbounded(Holdings),
+    /// The monomials of loops with a positive value.
+    Unbounded(Vec<Holdings>),
 }
 
-/// Follow the best moves from `class` until a class repeats. Return `None` if they end first.
-fn find_loop(best: &[Option<Move>], mut class: usize) -> Result<Option<Holdings>, Unsolved> {
-    let mut seen = vec![false; best.len()];
-    while !std::mem::replace(&mut seen[class], true) {
-        let Some(m) = best[class] else {
-            return Ok(None);
-        };
-        class = m.child;
-    }
-    let first = class;
-    let mut walk = Holdings::ONE;
-    loop {
-        let Some(m) = best[class] else {
-            return Ok(None);
-        };
-        walk = join(walk, m.term)?;
-        class = m.child;
-        if class == first {
-            return Ok(Some(walk));
+/// The monomial of each loop that the best moves form.
+fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
+    let mut loops = Vec::new();
+    // For each class, the start of the walk that reached it first.
+    let mut reached_from = vec![None; best.len()];
+    for start in 0..best.len() {
+        let mut end = start;
+        while reached_from[end].is_none() {
+            reached_from[end] = Some(start);
+            end = best[end].map_or(end, |m| m.child);
+        }
+        // An earlier walk has found the loop if it reached this class.
+        if reached_from[end] != Some(start) {
+            continue;
+        }
+        let mut walk = Holdings::ONE;
+        let mut class = end;
+        while let Some(m) = best[class] {
+            walk = join(walk, m.term)?;
+            class = m.child;
+            if class == end {
+                loops.push(walk);
+                break;
+            }
         }
     }
+    Ok(loops)
 }
 
 /// What a craft holds before its first action.

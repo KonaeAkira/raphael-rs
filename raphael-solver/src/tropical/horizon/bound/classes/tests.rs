@@ -170,10 +170,9 @@ fn fewer_moves_do_not_lower_the_value() {
     for _ in 0..40 {
         let g = graph(random_settings(&mut rng), Axis::Progress);
         let kept = Classes::new(&g);
-        let mut moves = vec![Vec::new(); kept.moves.len()];
-        for (class, m) in Partition::new(&g).moves() {
-            moves[class].push(m);
-        }
+        let partition = Partition::new(&g);
+        let moves = partition.moves().into_iter().map(Iterator::collect);
+        let moves = moves.collect();
         let all = Classes { graph: &g, moves };
         let count = |classes: &Classes| classes.moves.iter().map(Vec::len).sum::<usize>();
         fewer += usize::from(count(&kept) < count(&all));
@@ -189,8 +188,11 @@ fn fewer_moves_do_not_lower_the_value() {
                     assert_eq!(value, prices.value(walk).unwrap());
                     Some(value)
                 }
-                Value::Unbounded(walk) => {
-                    assert!(prices.value(walk).unwrap() > 0);
+                Value::Unbounded(walks) => {
+                    assert!(!walks.is_empty());
+                    for walk in walks {
+                        assert!(prices.value(walk).unwrap() > 0);
+                    }
                     None
                 }
             });
@@ -219,7 +221,7 @@ fn a_loop_that_breaks_even_is_bounded() {
         classes.value(&prices.unwrap()).unwrap()
     };
     assert!(matches!(value(10), Value::Finite(0, _)));
-    assert!(matches!(value(9), Value::Unbounded(walk) if walk == gain.term));
+    assert!(matches!(value(9), Value::Unbounded(walks) if walks == [gain.term]));
 }
 
 #[test]

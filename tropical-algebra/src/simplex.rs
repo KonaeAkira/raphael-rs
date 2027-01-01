@@ -24,10 +24,19 @@ pub struct Solution<const N: usize> {
 }
 
 impl<const N: usize> Solution<N> {
+    /// The value of `term` at these prices.
+    fn value(&self, term: Monomial<N>) -> i128 {
+        let prices = self.prices.map(i128::from);
+        term.widen::<i128>().eval(prices, self.denominator.into()).0
+    }
+
     /// Whether the value of `term` is below the level at these prices.
     pub fn is_slack(&self, term: Monomial<N>) -> bool {
-        let prices = self.prices.map(i128::from);
-        term.widen::<i128>().eval(prices, self.denominator.into()).0 < self.level.into()
+        self.value(term) < self.level.into()
+    }
+
+    pub fn is_positive(&self, term: Monomial<N>) -> bool {
+        self.value(term) > 0
     }
 }
 
