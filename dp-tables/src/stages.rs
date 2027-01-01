@@ -513,12 +513,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
         let nodes = &packing.rows.nodes;
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
-        let outcomes_of = |node| -> usize {
-            let moves = packing.graph.parts.moves.of(node).iter();
-            moves.map(|outcomes| outcomes.as_slice().len()).sum()
-        };
-        let outcomes = nodes.iter().map(|&node| outcomes_of(node)).sum();
-        let _merged = memory.reserve(Merged::most_bytes(rows.len(), outcomes))?;
+        let counts = nodes.par_iter().map(|&node| packing.move_count_of(node));
         let groups = rows.iter().map(|&row| {
             let NodeId(node) = nodes[row as usize];
             let group = self.reach_groups[node as usize];
@@ -539,7 +534,7 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
                 }
             })
         };
-        let merged = Merged::new(groups, moves_of);
+        let merged = Merged::new(memory, groups, counts.sum(), moves_of)?;
         let reach = Reach::new(&merged, self.layers.count - 1, memory, stop)?;
         let strips = reach.strips(packing.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))

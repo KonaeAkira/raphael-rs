@@ -58,7 +58,7 @@ impl<N: Node, E> Graph<N, E> {
             let needs = i64::from(cost.needs) + before;
             // No walk has the budget for a move that is left out here.
             (needs <= highest).then(|| {
-                Ok(most_cover::Move {
+                Ok::<_, TryFromIntError>(most_cover::Move {
                     child: most_cover::RowId(to.0 as usize),
                     cover: cover.demand.clamp(0, u16::MAX.into()) as u16,
                     cost: u16::try_from(i64::from(cost.spends) + before - after)?,
@@ -66,25 +66,25 @@ impl<N: Node, E> Graph<N, E> {
                 })
             })
         };
-        // A list of moves can have twice the memory that it needs, or room for the first 4 moves.
-        let lists = (edges.len() + 2 * moves.len()) * 2 * size_of::<most_cover::Move>();
-        let lists = memory.reserve(lists + moves.len() * size_of::<Vec<most_cover::Move>>())?;
-        let _merged = memory.reserve(Merged::most_bytes(moves.len(), edges.len()))?;
-        let moves = (0..).map(NodeId).zip(moves.iter()).map(|(node, moves)| {
-            let outcomes = moves.iter().flat_map(Outcomes::as_slice);
-            outcomes
-                .filter_map(|&outcome| shifted(node, outcome))
-                .collect()
-        });
-        let moves: Result<Vec<Vec<_>>, TryFromIntError> = moves.collect();
-        let moves = moves.map_err(|_| Refusal::TooLarge)?;
+        let moves_of = |most_cover::RowId(node)| {
+            let node = NodeId(node as u32);
+            let outcomes = moves.of(node).iter().flat_map(Outcomes::as_slice);
+            let shifted = &shifted;
+            outcomes.filter_map(move |&outcome| shifted(node, outcome))
+        };
+        let mut all = (0..moves.len()).flat_map(|node| moves_of(most_cover::RowId(node)));
+        if all.any(|m| m.is_err()) {
+            return Err(Refusal::TooLarge.into());
+        }
         // `Merged` answers for the first row.
         let mut order = memory.collect(0..moves.len())?;
         order.swap(0, start);
         let rows = order.iter().map(|&node| (most_cover::RowId(node), node));
-        let merged = Merged::new(rows, |most_cover::RowId(node)| moves[node].iter().copied());
+        let merged = Merged::new(memory, rows, edges.len(), |row| {
+            moves_of(row).map(|m| m.expect("the numbers of every move fit"))
+        })?;
         // The tables of `reaches` are the peak of this function.
-        drop((edges, spent, counted, moves, lists));
+        drop((edges, spent, counted));
         let demand = from.demand.max(0) as usize;
         let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
         let reaches = scratch.run(memory, |memory| {

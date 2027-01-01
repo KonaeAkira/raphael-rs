@@ -5,7 +5,7 @@
 use crate::{
     AtomicFlag, BLOCK as W, BuildError, Refusal,
     layout::Strip,
-    memory::{Buffer, MemoryBudget, map_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes, vec_bytes},
 };
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -66,10 +66,12 @@ impl Walk {
 #[derive(Debug)]
 pub struct Merged {
     /// The moves of each row, in the order of their costs. The first row contains the root.
-    rows: Vec<Vec<Move>>,
+    rows: Buffer<Vec<Move>>,
+    /// The memory of the moves.
+    _counted: Reservation,
     /// Every row once. Each of the first `ordered` rows comes after the rows that it reads in the
     /// same block. The others read each other in a cycle, or read such a row.
-    order: Vec<usize>,
+    order: Buffer<usize>,
     ordered: usize,
 }
 
@@ -81,30 +83,34 @@ fn near(moves: &[Move]) -> &[Move] {
 /// Lists of numbers that are next to each other in memory.
 struct Lists {
     /// Where each list begins in `items`, and where the last one ends.
-    starts: Vec<usize>,
-    items: Vec<usize>,
+    starts: Buffer<usize>,
+    items: Buffer<usize>,
 }
 
 impl Lists {
     /// `items` has the list of each item and the item. The items of a list stay in this order.
-    fn new(count: usize, items: impl Iterator<Item = (usize, usize)> + Clone) -> Self {
-        let mut starts = vec![0; count + 1];
+    fn new(
+        memory: &MemoryBudget,
+        count: usize,
+        items: impl Iterator<Item = (usize, usize)> + Clone,
+    ) -> Result<Self, OutOfMemory> {
+        let mut starts = memory.zeroed(count + 1)?;
         for (list, _) in items.clone() {
             starts[list + 1] += 1;
         }
         for list in 0..count {
             starts[list + 1] += starts[list];
         }
-        let mut next = starts.clone();
-        let mut sorted = vec![0; starts[count]];
+        let mut next = memory.collect(starts.iter().copied())?;
+        let mut sorted = memory.zeroed(starts[count])?;
         for (list, item) in items {
             sorted[next[list]] = item;
             next[list] += 1;
         }
-        Self {
+        Ok(Self {
             starts,
             items: sorted,
-        }
+        })
     }
 
     fn of(&self, list: usize) -> &[usize] {
@@ -113,55 +119,64 @@ impl Lists {
 }
 
 impl Merged {
-    /// At least the memory of `new` and its result for this many rows and moves.
-    pub fn most_bytes(rows: usize, moves: usize) -> usize {
-        // A list of moves that grows has room for the first 4 moves, and later for up to 3 times its
-        // moves while they are copied.
-        let lists = (3 * moves + 4 * rows) * size_of::<Move>() + rows * size_of::<Vec<Move>>();
-        // The rows of each group and the readers of each row, each with `starts` and its copy.
-        let numbers = moves + rows + 4 * (rows + 1);
-        // `ids`, `unread` and `order`.
-        let numbers = numbers + 3 * rows;
-        lists + numbers * size_of::<usize>() + map_bytes::<[usize; 2], usize>(rows)
-    }
-
     /// Merge the rows with the same group. `rows` has the number and the group of every row, and begins
-    /// with the root. The numbers begin at 0, and each occurs once. `moves_of` has the moves of a row.
+    /// with the root. The numbers begin at 0, and each occurs once. `moves_of` has the moves of a row,
+    /// and all rows together have at most `most_moves`.
     pub fn new<G: Eq + Hash, I: Iterator<Item = Move>>(
+        memory: &MemoryBudget,
         rows: impl ExactSizeIterator<Item = (RowId, G)> + Clone,
+        most_moves: usize,
         moves_of: impl Fn(RowId) -> I + Sync,
-    ) -> Self {
+    ) -> Result<Self, OutOfMemory> {
+        let map = memory.reserve(map_bytes::<G, usize>(rows.len()))?;
         let mut index = FxHashMap::default();
-        let mut ids = vec![usize::MAX; rows.len()];
+        index.try_reserve(rows.len())?;
+        let mut ids = memory.zeroed::<usize>(rows.len())?;
         for (RowId(row), group) in rows.clone() {
             let next = index.len();
             ids[row] = *index.entry(group).or_insert(next);
         }
-        let members = Lists::new(index.len(), rows.map(|(RowId(row), _)| (ids[row], row)));
-        let merge = |id: usize| {
-            let moves = members.of(id).iter().flat_map(|&row| moves_of(RowId(row)));
-            let moves = moves.map(|m| Move {
-                child: RowId(ids[m.child.0]),
-                ..m
-            });
-            // Skip a move that covers nothing and stays in the same row.
-            let moves = moves.filter(|m| m.cover != 0 || m.child != RowId(id));
-            let mut moves: Vec<_> = moves.collect();
-            moves.sort_unstable_by_key(|m| m.child);
-            let kept = skyline::remove_covered(&mut moves, ());
-            moves.truncate(kept);
-            moves.sort_unstable_by_key(|m| m.cost);
-            moves
+        let count = index.len();
+        drop((index, map));
+        let members = Lists::new(memory, count, rows.map(|(RowId(row), _)| (ids[row], row)))?;
+        // A list of moves that grows has room for the first 4 moves, and later for up to 3 times its
+        // moves while they are copied.
+        let mut counted = memory.reserve((3 * most_moves + 4 * count) * size_of::<Move>())?;
+        let merge = |(id, merged): (usize, &mut Vec<Move>)| {
+            for &row in members.of(id) {
+                for m in moves_of(RowId(row)) {
+                    let child = ids[m.child.0];
+                    // Skip a move that covers nothing and stays in the same row.
+                    if m.cover != 0 || child != id {
+                        merged.try_reserve(1)?;
+                        merged.push(Move {
+                            child: RowId(child),
+                            ..m
+                        });
+                    }
+                }
+            }
+            merged.sort_unstable_by_key(|m| m.child);
+            let kept = skyline::remove_covered(merged, ());
+            merged.truncate(kept);
+            merged.sort_unstable_by_key(|m| m.cost);
+            Ok::<_, OutOfMemory>(())
         };
-        let merged: Vec<_> = (0..index.len()).into_par_iter().map(merge).collect();
+        let mut merged = memory.buffer(count)?;
+        merged.resize(count, Vec::new());
+        merged.par_iter_mut().enumerate().try_for_each(merge)?;
+        counted.try_resize(merged.iter().map(vec_bytes).sum())?;
         let reads = merged.iter().enumerate();
         let reads =
             reads.flat_map(|(row, moves)| near(moves).iter().map(move |m| (m.child.0, row)));
-        let readers = Lists::new(merged.len(), reads);
-        let mut unread: Vec<_> = merged.iter().map(|moves| near(moves).len()).collect();
-        let rows = 0..merged.len();
-        let mut order = Vec::with_capacity(rows.len());
-        order.extend(rows.clone().filter(|&row| unread[row] == 0));
+        let readers = Lists::new(memory, count, reads)?;
+        let mut unread = memory.collect(merged.iter().map(|moves| near(moves).len()))?;
+        let mut order = memory.buffer(count)?;
+        for row in 0..count {
+            if unread[row] == 0 {
+                order.push(row);
+            }
+        }
         let mut done = 0;
         while let Some(&child) = order.get(done) {
             done += 1;
@@ -173,12 +188,17 @@ impl Merged {
             }
         }
         // Most moves lead to a later row, so going backwards needs fewer rounds.
-        order.extend(rows.rev().filter(|&row| unread[row] != 0));
-        Self {
+        for row in (0..count).rev() {
+            if unread[row] != 0 {
+                order.push(row);
+            }
+        }
+        Ok(Self {
             rows: merged,
+            _counted: counted,
             order,
             ordered: done,
-        }
+        })
     }
 
     /// Whether a walk that begins in the root with budget `h` can cover `target`.
@@ -409,8 +429,12 @@ mod tests {
 
     fn reach<G: Eq + Hash>(rows: &[Vec<Move>], group: impl Fn(usize) -> G, h: usize) -> Reach {
         let numbered = (0..rows.len()).map(|row| (RowId(row), group(row)));
-        let merged = Merged::new(numbered, |RowId(row)| rows[row].iter().copied());
-        Reach::new(&merged, h, &MemoryBudget::unlimited(), &AtomicFlag::new()).unwrap()
+        let memory = MemoryBudget::unlimited();
+        let moves = rows.iter().map(Vec::len).sum();
+        let merged = Merged::new(&memory, numbered, moves, |RowId(row)| {
+            rows[row].iter().copied()
+        });
+        Reach::new(&merged.unwrap(), h, &memory, &AtomicFlag::new()).unwrap()
     }
 
     /// One budget and one row at a time. A move without a cost must lead to a later row.
@@ -464,13 +488,15 @@ mod tests {
             assert_eq!(exact.from_root, from_root);
             assert_eq!(exact.from_any, from_any);
             assert_eq!(exact.of_whole_walk, of_whole_walk);
-            let separate = Merged::new((0..n).map(|row| (RowId(row), row)), |RowId(row)| {
+            let memory = MemoryBudget::unlimited();
+            let numbered = (0..n).map(|row| (RowId(row), row));
+            let separate = Merged::new(&memory, numbered, 4 * n, |RowId(row)| {
                 rows[row].iter().copied()
             });
+            let separate = separate.unwrap();
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
-                let reaches =
-                    separate.reaches(target, h, &MemoryBudget::unlimited(), &AtomicFlag::new());
+                let reaches = separate.reaches(target, h, &memory, &AtomicFlag::new());
                 assert_eq!(reaches, Ok(expected), "{target} of {most}");
             }
 
@@ -496,7 +522,11 @@ mod tests {
 
     #[test]
     fn the_largest_budget_is_too_large() {
-        let merged = Merged::new([(RowId(0), ())].into_iter(), |_| once(a_move(0, 1, 1, 1)));
+        let rows = [(RowId(0), ())].into_iter();
+        let merged = Merged::new(&MemoryBudget::unlimited(), rows, 1, |_| {
+            once(a_move(0, 1, 1, 1))
+        });
+        let merged = merged.unwrap();
         let memory = MemoryBudget::new(64);
         let reaches = |h| merged.reaches(1, h, &memory, &AtomicFlag::new());
         assert_eq!(reaches(1), Ok(true));
