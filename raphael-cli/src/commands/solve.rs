@@ -4,7 +4,7 @@ use raphael_data::{
     CrafterStats, CustomRecipeOverrides, MEALS, POTIONS, RECIPES, get_game_settings,
 };
 use raphael_sim::SimulationState;
-use raphael_solver::{AtomicFlag, MacroSolver, SolverException, SolverSettings, TropicalSolver};
+use raphael_solver::{AtomicFlag, MacroSolver, SolverSettings, TropicalSolver};
 
 #[derive(Copy, Clone, clap::ValueEnum, Debug)]
 pub enum Solver {
@@ -169,7 +169,7 @@ fn map_and_clamp_hq_ingredients(recipe: &raphael_data::Recipe, hq_ingredients: [
     modified_hq_ingredients
 }
 
-pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
+pub fn execute(args: &SolveArgs) {
     if args.recipe_id.is_none() && args.item_id.is_none() && args.custom_recipe.is_empty() {
         error!(
             "One of the arguments '--recipe-id', '--item-id', or '--custom-recipe' must be provided"
@@ -358,22 +358,23 @@ pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
         allow_non_max_quality_solutions: true,
     };
 
-    let actions = match args.solver {
+    let result = match args.solver {
         Solver::Stock => MacroSolver::new(
             solver_settings,
             Box::new(|_| {}),
             Box::new(|_| {}),
             AtomicFlag::new(),
         )
-        .solve()?,
+        .solve(),
         Solver::Tropical => TropicalSolver::new(
             solver_settings,
             Box::new(|_| {}),
             Box::new(|_| {}),
             AtomicFlag::new(),
         )
-        .solve()?,
+        .solve(),
     };
+    let actions = result.expect("Failed to solve");
 
     let final_state = SimulationState::from_macro(&settings, &actions).unwrap();
     let state_quality = final_state.quality;
@@ -438,5 +439,4 @@ pub fn execute(args: &SolveArgs) -> Result<(), SolverException> {
             output_string.trim_end_matches(&args.output_field_separator)
         );
     }
-    Ok(())
 }

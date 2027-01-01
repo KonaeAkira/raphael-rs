@@ -40,7 +40,7 @@ enum SearchCommands {
     Mission(commands::search_mission::SearchArgs),
 }
 
-fn main() -> Result<(), raphael_solver::SolverException> {
+fn main() {
     env_logger::builder()
         .format_timestamp(None)
         .format_target(false)
@@ -56,8 +56,7 @@ fn main() -> Result<(), raphael_solver::SolverException> {
             },
             None => commands::search_recipe::execute(&search_cli.recipe_search_args),
         },
-        Commands::Solve(args) => commands::solve::execute(args)?,
+        Commands::Solve(args) => commands::solve::execute(args),
         Commands::Ingredients(args) => commands::ingredients::execute(args),
     }
-    Ok(())
 }

@@ -16,7 +16,7 @@ use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::MemoryBudget;
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(super) struct CheckedSettings(SolverSettings);
 
 impl CheckedSettings {

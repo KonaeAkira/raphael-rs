@@ -33,6 +33,18 @@ pub struct Statistics {
     pub bound_values: usize,
 }
 
+impl From<std::collections::TryReserveError> for SolverException {
+    fn from(_: std::collections::TryReserveError) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+impl From<dp_tables::memory::OutOfMemory> for SolverException {
+    fn from(_: dp_tables::memory::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
+
 // Quality if the last touch that Poor could hit was Normal. In adversarial mode
 // `state.quality` assumes the worst case. In normal mode both are equal.
 fn best_quality(state: SimulationState) -> u32 {

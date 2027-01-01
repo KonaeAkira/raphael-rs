@@ -114,11 +114,7 @@ impl ActionCombo {
     }
 
     pub fn duration(self) -> u8 {
-        let mut seconds = 0;
-        for action in self.actions() {
-            seconds += action.time_cost();
-        }
-        seconds
+        self.actions().iter().map(|action| action.time_cost()).sum()
     }
 }
 

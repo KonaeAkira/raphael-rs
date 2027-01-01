@@ -26,32 +26,20 @@ pub enum SolverException {
     /// The `SearchQueueCapacityExceeded` error is raised when there are no more valid
     /// indices for the already visited nodes in the search queue.
     ///
-    /// `TropicalSolver` stores the index as a 32-bit integer on all platforms.
-    ///
-    /// In `MacroSolver`, on 32-bit platforms, the index into the queue is stored as a 26-bit integer.
+    /// On 32-bit platforms, the index into the queue is stored as a 26-bit integer.
     /// This means that there can be a maximum of 67,108,864 nodes visited before
     /// the indices are exhausted.
     ///
     /// On 64-bit platforms, the index is a 56-bit integer, so this error is realistically
     /// never raised on 64-bit platforms.
+    ///
+    /// `TropicalSolver` stores the index as a 32-bit integer on all platforms.
     SearchQueueCapacityExceeded,
     /// There is no memory left for the search.
     OutOfMemory,
     /// The selected solver does not support these settings. The message names the setting.
     UnsupportedSettings(String),
     InternalError(String),
-}
-
-impl From<std::collections::TryReserveError> for SolverException {
-    fn from(_: std::collections::TryReserveError) -> Self {
-        Self::OutOfMemory
-    }
-}
-
-impl From<dp_tables::memory::OutOfMemory> for SolverException {
-    fn from(_: dp_tables::memory::OutOfMemory) -> Self {
-        Self::OutOfMemory
-    }
 }
 
 impl std::fmt::Debug for SolverException {
@@ -91,7 +79,7 @@ mod macros {
     pub(crate) use internal_error;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct SolverSettings {
     pub simulator_settings: raphael_sim::Settings,
     pub allow_non_max_quality_solutions: bool,

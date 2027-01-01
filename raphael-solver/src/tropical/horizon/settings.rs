@@ -57,7 +57,7 @@ impl HorizonSettings {
         let lowered = settings.for_steps(MAX_HORIZON);
         Self {
             settings: lowered,
-            budget: if lowered == *settings {
+            budget: if lowered.simulator_settings == settings.simulator_settings {
                 Budget::Full
             } else {
                 Budget::Lowered
