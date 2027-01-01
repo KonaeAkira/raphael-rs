@@ -111,7 +111,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
             Err(error) => return Err(error),
         };
         for amounts in [1, 2, 3].map(|amounts| NonZeroUsize::new(amounts).expect("not 0")) {
-            let plan = plan.clone().share_budgets(amounts);
+            let plan = plan.clone().share_budgets(amounts)?;
             if plan.estimate().peak_bytes > LIMIT {
                 refused.push(Refusal::TooLarge);
                 continue;

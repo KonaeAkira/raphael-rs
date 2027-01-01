@@ -155,6 +155,7 @@ fn a_refund_requires_a_falling_key_and_reuses_the_rule_at_each_resolution() {
                     .earns(cells, |e| e.scores[0])
                     .unwrap()
                     .share_budgets(NonZeroUsize::new(width).unwrap())
+                    .unwrap()
             };
             check_plan(&graph, &plan(&before), &plan(&after), &stop);
             let table = plan(&after).reserve().unwrap().fill(&stop).unwrap();
@@ -347,7 +348,7 @@ fn independent_lookups_match_rows_across_shared_budgets() {
     let cap = 60;
     for_random_shapes(34, 24, |graph, shape| {
         let plan = shape.earns(Capped { cap }, |e| e.scores[0]).unwrap();
-        let table = fill(&plan.share_budgets(NonZeroUsize::new(3).unwrap()));
+        let table = fill(&plan.share_budgets(NonZeroUsize::new(3).unwrap()).unwrap());
         for (&node, _) in graph.nodes() {
             let Some(place) = table.place(graph.find(&node).unwrap()) else {
                 continue;

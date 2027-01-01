@@ -6,7 +6,7 @@ use crate::{
     fill::{MoveList, Moves, TASK_CELLS},
     graph::{EdgeId, KnownNode, NODES_PER_TASK, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation},
+    memory::{Buffer, MemoryBudget, OutOfMemory},
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
@@ -447,19 +447,19 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             demand,
         };
         let layout = match (self.scope, self.complete) {
-            (Scope::Everything(_), _) | (_, Complete::Whenever) => packing
-                .rows
-                .layout(repeat_n(Strip::up_to(demand.into()), self.layers.count)),
+            (Scope::Everything(_), _) | (_, Complete::Whenever) => packing.rows.layout(
+                memory,
+                repeat_n(Strip::up_to(demand.into()), self.layers.count),
+            )?,
             (Scope::FromRoot(_), _) => {
                 let strips =
                     scratch.run(memory, |memory| self.strips(&packing, memory, scratch.stop))?;
-                packing.rows.layout(strips.into_iter())
+                packing.rows.layout(memory, strips.into_iter())?
             }
         };
         Ok(Shape {
             packing,
-            _counted: memory.reserve(layout.bytes())?,
-            layout,
+            layout: Arc::new(layout),
             scope: self.scope,
             complete: self.complete,
             layers: self.layers,
@@ -547,9 +547,7 @@ pub struct Shape<N, E> {
     complete: Complete,
     layers: Layers,
     /// The cells of a table in which no layers share cells.
-    layout: Layout,
-    /// The memory of `layout`.
-    _counted: Reservation,
+    layout: Arc<Layout>,
     /// The node whose row each node reads.
     owners: Buffer<NodeId>,
     /// The moves with `MoveStorage::SharedShape`.
@@ -600,10 +598,11 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
 
     /// The memory of only the cells of a table with `Plan::share_budgets(amounts)`. A solver can use this
     /// to refuse a table before `earns`.
-    pub fn cell_bytes<C: Encoding>(&self, amounts: NonZeroUsize) -> usize {
-        let layout = self.layout.share(amounts);
+    pub fn cell_bytes<C: Encoding>(&self, amounts: NonZeroUsize) -> Result<usize, OutOfMemory> {
+        let memory = &self.packing.graph.parts.memory;
+        let layout = self.layout.share(memory, amounts)?;
         let cells = layout.group_cells().fold(0, usize::saturating_add);
-        cells.saturating_mul(size_of::<C::Cell>())
+        Ok(cells.saturating_mul(size_of::<C::Cell>()))
     }
 
     /// At least the cell updates that fill a table up to `budget`. This includes the moves that `earns`
@@ -687,10 +686,9 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         } = &*packing.graph.parts;
         let order = packing.rows.nodes.iter().copied();
         let rows = Rows::new(memory, node_map, &owners, node_layers, order)?;
-        let layout = rows.layout(self.layout.layers.iter().map(|layer| layer.needed));
+        let strips = self.layout.layers.iter().map(|layer| layer.needed);
         let shape = Self {
-            _counted: memory.reserve(layout.bytes())?,
-            layout,
+            layout: Arc::new(rows.layout(memory, strips)?),
             packing: Packing {
                 graph: packing.graph.clone(),
                 rows: Arc::new(rows),
@@ -772,7 +770,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             moves: Arc::new(moves),
             rows: Arc::clone(&packing.rows),
             layers: self.layers,
-            layout: self.layout.clone(),
+            layout: Arc::clone(&self.layout),
             most_demand: packing.demand.into(),
             window: Arc::default(),
             task_cells: TASK_CELLS,

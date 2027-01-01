@@ -864,13 +864,13 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         };
         let scratch = Scratch { bytes, stop };
         let cells = self.quality.layout_at(needs_step, &scratch)?;
-        if cells.cell_bytes::<Capped>(most_shared) > bytes {
+        if cells.cell_bytes::<Capped>(most_shared)? > bytes {
             return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
-            let cells = plan.clone().share_budgets(shared);
+            let cells = plan.clone().share_budgets(shared)?;
             let estimate = cells.estimate();
             if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);

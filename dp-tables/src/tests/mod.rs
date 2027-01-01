@@ -1098,7 +1098,9 @@ fn shared_budgets_are_the_best_of_their_group() {
         let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
         let table = fill(&plan);
         for amounts in 1..=4 {
-            let shared = (plan.clone()).share_budgets(NonZeroUsize::new(amounts).unwrap());
+            let shared = (plan.clone())
+                .share_budgets(NonZeroUsize::new(amounts).unwrap())
+                .unwrap();
             let shared = fill(&shared);
             for position in all_positions(graph) {
                 let own = table.bound(position);
@@ -1340,7 +1342,9 @@ fn estimate_matches_the_table() {
             assert_eq!(estimate.updates, growing.update_count());
             assert_eq!(estimate.cells, growing.filled_cells());
             for amounts in 1..=3 {
-                let plan = (plan.clone()).share_budgets(NonZeroUsize::new(amounts).unwrap());
+                let plan = (plan.clone())
+                    .share_budgets(NonZeroUsize::new(amounts).unwrap())
+                    .unwrap();
                 let estimate = plan.estimate();
                 let table = fill(&plan);
                 assert_eq!(estimate.own_bytes, table.own_bytes());

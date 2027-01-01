@@ -6,7 +6,7 @@ use crate::{
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
-    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory},
     stages::{Layers, Move, Packed, highest_costs},
 };
 use rayon::prelude::*;
@@ -152,12 +152,16 @@ impl<N: Node> Rows<N> {
     }
 
     /// The cells of a table whose layers need these demands and share no cells.
-    pub fn layout(&self, strips: impl Iterator<Item = Strip>) -> Layout {
+    pub fn layout(
+        &self,
+        memory: &MemoryBudget,
+        strips: impl ExactSizeIterator<Item = Strip>,
+    ) -> Result<Layout, OutOfMemory> {
         let layers = strips.enumerate().map(|(t, strip)| {
             let needs_layer = |&row: &u32| usize::from(self.last[row as usize]) >= t;
             (strip, self.stored.partition_point(needs_layer))
         });
-        Layout::new(layers, NonZeroUsize::MIN)
+        Layout::new(memory, layers, NonZeroUsize::MIN)
     }
 
     /// Whether the rows are stored in the order in which they are filled.
@@ -197,15 +201,15 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) moves: Arc<Moves<C::Weight>>,
     pub(crate) rows: Arc<Rows<N>>,
     pub(crate) layers: Layers,
-    pub(crate) layout: Layout,
+    pub(crate) layout: Arc<Layout>,
     /// The demand of the root.
     pub(crate) most_demand: usize,
     /// See `Plan::window`. It does not depend on `layout`, so the clones of a plan share it.
     pub(crate) window: Arc<OnceLock<Window>>,
     /// See `Plan::task_cells`.
     pub(crate) task_cells: usize,
-    /// The memory of the graph. It does not count `layout`, which has a few numbers for each amount of
-    /// budget, or what `window` uses for a moment, which is 2 bytes for each row.
+    /// The memory of the graph. It does not count what `window` uses for a moment, which is 2 bytes for
+    /// each row.
     pub(crate) memory: MemoryBudget,
 }
 
@@ -218,7 +222,7 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             moves: Arc::clone(&self.moves),
             rows: Arc::clone(&self.rows),
             layers: self.layers,
-            layout: self.layout.clone(),
+            layout: Arc::clone(&self.layout),
             most_demand: self.most_demand,
             window: Arc::clone(&self.window),
             task_cells: self.task_cells,
@@ -230,10 +234,9 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
 impl<N: Node, C: Encoding> Plan<N, C> {
     /// Lever, precision. Groups of `amounts` neighbouring amounts of budget store the best of their
     /// bounds. With 1, no amounts share cells.
-    #[must_use]
-    pub fn share_budgets(self, amounts: NonZeroUsize) -> Self {
-        let layout = self.layout.share(amounts);
-        Self { layout, ..self }
+    pub fn share_budgets(self, amounts: NonZeroUsize) -> Result<Self, OutOfMemory> {
+        let layout = Arc::new(self.layout.share(&self.memory, amounts)?);
+        Ok(Self { layout, ..self })
     }
 
     /// Lever, speed only. The fewest cells that a thread fills.
@@ -251,8 +254,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         let size = size_of::<C::Cell>();
         let cells = self.layout.group_cells().fold(0, usize::saturating_add);
         let headers = self.layout.group_count(self.layers.count) * size_of::<Buffer<C::Cell>>();
-        let own_bytes = (cells.saturating_mul(size)).saturating_add(headers + self.layout.bytes());
-        let shared_bytes = self.rows.bytes();
+        let own_bytes = (cells.saturating_mul(size)).saturating_add(headers);
+        let shared_bytes = self.rows.bytes() + self.layout.bytes();
         let buffers = if self.needs_buffers() {
             let cells = self.window().cells(&self.layout).into_iter().flatten();
             cells.fold(0, usize::saturating_add).saturating_mul(size)
@@ -286,10 +289,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
             buffers.reserve(&self.memory, &self.layout)?;
         }
         let groups = self.new_groups(0..self.layout.group_count(self.layers.count))?;
-        let mut table = self.empty_table()?;
-        table.groups.try_reserve_exact(groups.len())?;
         Ok(Reserved {
-            table,
+            table: self.empty_table()?,
             groups,
             buffers,
             plan: self.clone(),
@@ -311,14 +312,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     }
 
     fn empty_table(&self) -> Result<Table<N, C>, OutOfMemory> {
-        let groups = self.layout.group_count(self.layers.count) * size_of::<Buffer<C::Cell>>();
+        let groups = self.layout.group_count(self.layers.count);
         Ok(Table {
-            _counted: self.memory.reserve(self.layout.bytes() + groups)?,
             cells: self.cells,
             rows: Arc::clone(&self.rows),
-            layout: self.layout.clone(),
+            layout: Arc::clone(&self.layout),
             most_demand: self.most_demand,
-            groups: Vec::new(),
+            groups: self.memory.buffer(groups)?,
             filled: 0,
         })
     }
@@ -461,15 +461,13 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
 pub struct Table<N, C: Encoding> {
     cells: C,
     rows: Arc<Rows<N>>,
-    layout: Layout,
+    layout: Arc<Layout>,
     pub(crate) most_demand: usize,
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
-    groups: Vec<Buffer<C::Cell>>,
+    groups: Buffer<Buffer<C::Cell>>,
     /// The number of layers that are filled.
     filled: usize,
-    /// The memory of `layout` and of the list of the groups.
-    _counted: Reservation,
 }
 
 /// What a table says about the complete walks from a position.
@@ -606,16 +604,14 @@ impl<N: Node, C: Encoding> Table<N, C> {
 
     /// The memory that is freed if this table is dropped.
     pub fn own_bytes(&self) -> usize {
-        self.layout.bytes()
-            + vec_bytes(&self.groups)
-            + self.groups.iter().map(Buffer::bytes).sum::<usize>()
+        self.groups.bytes() + self.groups.iter().map(Buffer::bytes).sum::<usize>()
     }
 
     /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
     /// which the tables of all shapes share. A solver that adds up several tables counts it once, or
     /// not at all if it counts `Shape::bytes`.
     pub fn shared_bytes(&self) -> usize {
-        self.rows.bytes()
+        self.rows.bytes() + self.layout.bytes()
     }
 
     /// `index` is `Place::index`. Return `None` if the layer leaves out the demand.
@@ -651,7 +647,12 @@ impl<N: Node, C: Encoding> Table<N, C> {
             if stop.is_set() {
                 return Err(Interrupted);
             }
-            let Layer { rows, group, .. } = self.layout.layers[t];
+            let Layer {
+                rows,
+                group,
+                stored,
+                ..
+            } = self.layout.layers[t];
             if let Some(buffers) = &mut buffers {
                 let mut layer = buffers.next();
                 plan.fill_layer(t, self.rows.nodes.len(), buffers.layers(), &mut layer);
@@ -659,8 +660,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
                     let mut cells = next_group();
                     // `new_groups` returns either all cells or none.
                     if cells.is_empty() {
-                        let size = self.layout.group_cells().nth(group);
-                        let size = size.expect("every layer has a group");
+                        let size = rows * stored.width();
                         // Use all threads, because this is the first write to the memory.
                         cells.par_extend(rayon::iter::repeat_n(plan.nothing(), size));
                     }
@@ -862,7 +862,6 @@ impl<N: Node, C: Encoding> Growing<N, C> {
     pub fn own_bytes(&self) -> usize {
         self.table.own_bytes()
             + self.plan.moves.own_bytes()
-            + self.plan.layout.bytes()
             + self.buffers.as_ref().map_or(0, Buffers::bytes)
     }
 

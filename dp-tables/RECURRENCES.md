@@ -335,12 +335,12 @@ the minimum cell footprint before paying to score a candidate.
 ```rust
 for unit in progress_units {
     let layout = quality.layout_at(unit, &scratch)?;
-    if layout.cell_bytes::<Capped>(most_shared) > limit {
+    if layout.cell_bytes::<Capped>(most_shared)? > limit {
         continue;
     }
     let plan = layout.earns(Capped { cap: max_quality }, |edge| edge.quality)?;
     for width in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
-        let candidate = plan.clone().share_budgets(width);
+        let candidate = plan.clone().share_budgets(width)?;
         let estimate = candidate.estimate();
         if estimate.peak_bytes <= limit {
             return Ok((unit, candidate));

@@ -1,5 +1,8 @@
 //! Which cells a table has, and how they are stored.
-use crate::{BLOCK, memory::vec_bytes};
+use crate::{
+    BLOCK,
+    memory::{Buffer, MemoryBudget, OutOfMemory},
+};
 use std::num::NonZeroUsize;
 
 /// The demands of one layer. Strips from `covering` have whole blocks that line up.
@@ -58,17 +61,9 @@ pub(crate) struct Layer {
     pub stored: Strip,
 }
 
-/// Layers that share cells.
-#[derive(Clone, Copy, Debug)]
-struct Group {
-    demands: Strip,
-    rows: usize,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct Layout {
-    pub layers: Vec<Layer>,
-    groups: Vec<Group>,
+    pub layers: Buffer<Layer>,
     /// The number of layers in a group. Each cell has the best of their values. Layer 0 shares with no
     /// other layer.
     pub shared: NonZeroUsize,
@@ -77,41 +72,32 @@ pub(crate) struct Layout {
 impl Layout {
     /// `layers` has the demands and the number of rows that each layer needs. A layer never needs more
     /// rows than the one before it.
-    pub fn new(layers: impl Iterator<Item = (Strip, usize)>, shared: NonZeroUsize) -> Self {
-        let mut groups: Vec<Group> = Vec::new();
-        let layers = layers.enumerate().map(|(t, (needed, rows))| {
-            let group = t.div_ceil(shared.get());
-            if group == groups.len() {
-                // The first layer of a group has the most rows.
-                let demands = needed;
-                groups.push(Group { demands, rows });
-            } else {
-                let Group { demands, .. } = &mut groups[group];
-                *demands = demands.union(needed);
-            }
-            Layer {
-                needed,
-                rows,
-                group,
-                stored: needed,
-            }
+    pub fn new(
+        memory: &MemoryBudget,
+        layers: impl ExactSizeIterator<Item = (Strip, usize)>,
+        shared: NonZeroUsize,
+    ) -> Result<Self, OutOfMemory> {
+        let layers = layers.enumerate().map(|(t, (needed, rows))| Layer {
+            needed,
+            rows,
+            group: t.div_ceil(shared.get()),
+            stored: needed,
         });
-        let mut layers: Vec<_> = layers.collect();
-        groups.shrink_to_fit();
-        for layer in &mut layers {
-            layer.stored = groups[layer.group].demands;
+        let mut layers = memory.collect(layers)?;
+        for group in layers.chunk_by_mut(|a, b| a.group == b.group) {
+            let demands = group.iter().map(|layer| layer.needed);
+            let demands = demands.reduce(Strip::union).expect("a group has a layer");
+            for layer in group {
+                layer.stored = demands;
+            }
         }
-        Self {
-            layers,
-            groups,
-            shared,
-        }
+        Ok(Self { layers, shared })
     }
 
     /// The same cells, but `shared` neighbouring layers share them.
-    pub fn share(&self, shared: NonZeroUsize) -> Self {
+    pub fn share(&self, memory: &MemoryBudget, shared: NonZeroUsize) -> Result<Self, OutOfMemory> {
         let layers = self.layers.iter().map(|layer| (layer.needed, layer.rows));
-        Self::new(layers, shared)
+        Self::new(memory, layers, shared)
     }
 
     /// Whether neighbouring layers share cells.
@@ -128,12 +114,13 @@ impl Layout {
 
     /// The number of cells of each group, or `usize::MAX` if it is larger.
     pub fn group_cells(&self) -> impl Iterator<Item = usize> {
-        let groups = self.groups.iter();
-        groups.map(|group| group.rows.saturating_mul(group.demands.width))
+        let groups = self.layers.chunk_by(|a, b| a.group == b.group);
+        // The first layer of a group has the most rows.
+        groups.map(|group| group[0].rows.saturating_mul(group[0].stored.width))
     }
 
     pub fn bytes(&self) -> usize {
-        vec_bytes(&self.layers) + vec_bytes(&self.groups)
+        self.layers.bytes()
     }
 
     /// The updates of the first `count` layers, as in `Estimate::updates`. `rows` has the last layer and

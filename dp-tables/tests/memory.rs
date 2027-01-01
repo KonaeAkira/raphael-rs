@@ -279,8 +279,10 @@ impl Case {
             shape = step(steps, "stand_in", || shape.stand_in(|&node| node))?;
         }
         let plan = step(steps, "earns", || shape.earns(cells, &score))?;
-        let shared = plan.clone();
-        let shared = shared.share_budgets(NonZeroUsize::new(self.amounts).unwrap());
+        let amounts = NonZeroUsize::new(self.amounts).unwrap();
+        let shared = step(steps, "share_budgets", || {
+            plan.clone().share_budgets(amounts)
+        })?;
         let reserved = step(steps, "reserve", || shared.reserve())?;
         let table = step(steps, "fill", || reserved.fill(&stop))?;
         drop(table);
