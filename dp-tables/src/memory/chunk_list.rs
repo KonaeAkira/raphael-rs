@@ -68,7 +68,6 @@ impl<T: Counted> ChunkList<T> {
         }
     }
 
-    /// Return the items and leave an empty list.
     #[must_use]
     pub fn take(&mut self) -> Self {
         let empty = Self::new(&self.memory);

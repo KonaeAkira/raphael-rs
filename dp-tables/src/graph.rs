@@ -84,7 +84,6 @@ impl<N: Node> NodeMap<N> {
         self.ids.bytes()
     }
 
-    /// The number of `node` in the graph.
     pub(crate) fn id(&self, node: KnownNode) -> NodeId {
         debug_assert_eq!(node.graph, self.graph, "the node is from another graph");
         node.id
@@ -176,7 +175,6 @@ pub(crate) struct NodeMoves {
 }
 
 impl NodeMoves {
-    /// The number of nodes.
     pub fn len(&self) -> usize {
         self.ends.len() - 1
     }
@@ -333,7 +331,6 @@ pub struct GraphBuilder<'s, N, E> {
     moves: ChunkList<Outcomes<(NodeId, EdgeId)>>,
     /// See `NodeMoves::ends`.
     ends: Buffer<usize>,
-    // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
     limit: usize,
     /// Set while a batch expands. It stays set if the batch returns an error.

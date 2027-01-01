@@ -40,7 +40,6 @@ impl<K: Counted + Eq + Hash, V: Counted> CountedMap<K, V> {
         self.entries.get(key)
     }
 
-    /// Make room for `more` new keys.
     #[cold]
     pub(super) fn grow(&mut self, more: usize) -> Result<(), OutOfMemory> {
         let Tracked {
@@ -55,7 +54,6 @@ impl<K: Counted + Eq + Hash, V: Counted> CountedMap<K, V> {
         Ok(())
     }
 
-    /// Set the value of `key`, and return the old one.
     #[inline]
     pub fn insert(&mut self, key: K, value: V) -> Result<Option<V>, OutOfMemory> {
         if self.is_full() {

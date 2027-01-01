@@ -36,7 +36,6 @@ impl Crafts {
     };
 }
 
-/// The quality of a craft that cannot finish.
 pub const CANNOT_FINISH: i32 = -1;
 
 /// An action can cost this much more durability than is left, if it finishes the craft.

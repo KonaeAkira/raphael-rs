@@ -13,7 +13,6 @@ use std::{ops::Range, sync::Arc};
 /// for less would cost more than it saves.
 pub(crate) const TASK_CELLS: usize = 1024;
 
-/// The moves of the rows of a plan.
 pub(crate) enum Moves<W> {
     /// See `MoveStorage::Own`.
     Own(MoveList<W>),
@@ -36,12 +35,10 @@ pub(crate) struct MoveList<W> {
     /// Where the moves of each row end in `singles` and `pairs`. The first entry is for the moves
     /// before row 0.
     ends: Buffer<[usize; 2]>,
-    /// The highest cost of a move.
     most_cost: usize,
 }
 
 impl<W: Copy> MoveList<W> {
-    /// An empty list with room for this many rows and moves.
     pub fn with_room(
         memory: &MemoryBudget,
         rows: usize,
@@ -79,7 +76,6 @@ impl<W: Copy> MoveList<W> {
         self.ends.push([self.singles.len(), self.pairs.len()]);
     }
 
-    /// The rows of all `parts`, one part after the other.
     pub fn concat(memory: &MemoryBudget, parts: &[Self]) -> Result<Self, OutOfMemory>
     where
         W: Copy,
@@ -184,7 +180,6 @@ impl<W: Copy> Moves<W> {
         singles.len() + 2 * pairs.len()
     }
 
-    /// The memory of the moves.
     pub fn bytes(&self) -> usize {
         let shared = match self {
             Self::Own(_) => 0,

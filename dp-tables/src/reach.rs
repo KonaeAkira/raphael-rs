@@ -6,7 +6,6 @@ use crate::{
     stages::read_edges,
 };
 
-/// The answer of `Graph::may_have_walk`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MayHaveWalk {
     /// This proves nothing.
@@ -15,12 +14,11 @@ pub enum MayHaveWalk {
 }
 
 impl<N: Node, E> Graph<N, E> {
-    /// Whether `from` may have a complete walk.
+    /// Whether `from` may have a complete walk, without a table. Cycles that cost nothing are
+    /// allowed.
     ///
-    /// This does not need a table. Unlike a recurrence, it allows cycles that cost nothing, but not cycles
-    /// that give budget back. It takes both outcomes of a move for moves of their own and lets a walk
-    /// end with every move, and it does not look for a walk if the demand is 0. So it can miss that a
-    /// position has no complete walk.
+    /// `Yes` can be wrong, because this takes both outcomes of a move for moves of their own, lets
+    /// a walk end with every move, and does not look for a walk if the demand is 0.
     ///
     /// # Errors
     ///

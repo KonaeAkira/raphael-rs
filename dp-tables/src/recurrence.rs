@@ -1,7 +1,7 @@
 //! Write a max-plus recurrence over a stored graph.
 //!
-//! In 0/1 knapsack each item can be skipped for free. The number of items left decreases
-//! either way, so adding it to the remaining capacity gives a valid fill order.
+//! In this 0/1 knapsack, skipping an item costs nothing, so the fill order also counts the items
+//! left.
 //!
 //! ```
 //! use dp_tables::{memory::MemoryBudget, AtomicFlag, Bound, BuildError, Graph, Points, Position, Scratch, from_root, one};
@@ -31,8 +31,6 @@
 //! `+` chooses the better alternative. `*` adds the reward of a move to the value of its
 //! continuation. [one] allows stopping with no further reward. With a demand, add [one_if]
 //! to the continuation to say when the walk can end on that move.
-//!
-//! Every outcome has exactly one reward. A weighted term cannot take a second weight.
 //!
 //! ```compile_fail
 //! use dp_tables::recurrence::{Continuation, Reward};
@@ -71,7 +69,6 @@ pub fn from_root<N: Node, E>(graph: &Graph<N, E>) -> Domain<'_, N, E> {
     }
 }
 
-/// A graph and the set of positions the caller needs.
 pub struct Domain<'g, N, E> {
     graph: &'g Graph<N, E>,
     scope: fn(u16) -> Scope,
@@ -89,7 +86,6 @@ impl<'g, N: Node, E> Domain<'g, N, E> {
     }
 }
 
-/// A graph with a budget, a fill order and an optional demand.
 pub struct Budgeted<'g, N, E, K, D = ()> {
     graph: &'g Graph<N, E>,
     scope: Scope,
@@ -362,7 +358,6 @@ type Records = Buffer<(Cost, Cover)>;
 pub struct Alternatives<'a, N, E> {
     graph: &'a Graph<N, E>,
     moves: &'a [Outcomes<(NodeId, EdgeId)>],
-    /// The records of the outcomes of `moves`.
     records: &'a mut [(Cost, Cover)],
 }
 
@@ -497,8 +492,8 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
 }
 
 impl<N: Node, E: Send + Sync> Recurrence<N, E> {
-    /// Lever, speed only. With `from_root`, the crate puts nodes that expensive moves read first,
-    /// because that makes the buffers smallest. `key` orders the others.
+    /// Changes only the speed. With `from_root`, the crate puts nodes that expensive moves read
+    /// first, because that makes the buffers smallest. `key` orders the others.
     pub fn node_order<K: Ord + Send>(
         self,
         key: impl Fn(&N) -> K + Sync,
@@ -509,9 +504,9 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         })
     }
 
-    /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
-    /// each budget needs. A group whose nodes cover different amounts makes the table wider than
-    /// necessary. The crate never puts nodes with different shifts in one group.
+    /// Changes only the speed and the memory. Nodes of a group share a row while the crate computes
+    /// which demands each budget needs. A group whose nodes cover different amounts makes the table
+    /// wider than necessary. The crate never puts nodes with different shifts in one group.
     pub fn reach_group<G: Copy + Eq + Hash>(
         self,
         group: impl Fn(&N) -> G,

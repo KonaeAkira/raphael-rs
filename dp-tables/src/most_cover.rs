@@ -16,7 +16,6 @@ use tropical_algebra::{
 };
 use wide::u16x8;
 
-/// The number of a row.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, PartialEq, Eq)]
 pub struct RowId(pub usize);
 
@@ -146,7 +145,6 @@ impl Merged {
             for &row in members.of(id) {
                 for m in moves_of(RowId(row)) {
                     let child = ids[m.child.0];
-                    // Skip a move that covers nothing and stays in the same row.
                     if m.cover != 0 || child != id {
                         merged.try_reserve(1)?;
                         merged.push(Move {
@@ -396,11 +394,9 @@ impl Reach {
         )
     }
 
-    /// The demands of each layer up to the budget of the root. The first demand never decreases from
-    /// one layer to the next.
-    ///
-    /// Return `None` if the limits show that no walk covers `target`. They can be too high, so a
-    /// table can still show this for other graphs.
+    /// The demands of each layer up to the budget of the root, or `None` if the limits show that no
+    /// walk covers `target`. The limits can be too high, so a table can still show this after
+    /// `Some`. The first demand never decreases from one layer to the next.
     pub fn strips(&self, target: usize) -> Option<Vec<Strip>> {
         if !self.of_whole_walk.covers(target) {
             return None;

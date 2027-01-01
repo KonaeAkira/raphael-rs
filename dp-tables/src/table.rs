@@ -48,7 +48,6 @@ pub struct Place {
     pub(crate) layers: NodeLayers,
 }
 
-/// The layers of a node.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct NodeLayers {
     /// The layer of budget 0. This is the key of the node, see `Time`.
@@ -253,14 +252,14 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
 }
 
 impl<N: Node, C: Encoding> Plan<N, C> {
-    /// Lever, precision. Groups of `amounts` neighbouring amounts of budget store the best of their
-    /// bounds. With 1, no amounts share cells.
+    /// Store only the best bound for each group of `amounts` neighbouring amounts of budget. This
+    /// saves memory and makes the bounds less tight. With 1, no amounts share cells.
     pub fn share_budgets(self, amounts: NonZeroUsize) -> Result<Self, OutOfMemory> {
         let layout = Arc::new(self.layout.share(&self.memory, amounts)?);
         Ok(Self { layout, ..self })
     }
 
-    /// Lever, speed only. The fewest cells that a thread fills.
+    /// The fewest cells that a thread fills. This changes only the speed.
     #[must_use]
     pub fn task_cells(self, task_cells: usize) -> Self {
         Self { task_cells, ..self }
@@ -482,7 +481,6 @@ pub struct Table<N, C: Encoding> {
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
     groups: Buffer<Buffer<C::Cell>>,
-    /// The number of layers that are filled.
     filled: usize,
 }
 
@@ -857,7 +855,6 @@ impl<N: Node, C: Encoding> Growing<N, C> {
         self.plan.updates(self.table.filled)
     }
 
-    /// The number of cells that are filled.
     pub fn filled_cells(&self) -> usize {
         self.table.groups.iter().map(|group| group.len()).sum()
     }
@@ -869,11 +866,9 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             + self.buffers.as_ref().map_or(0, Buffers::bytes)
     }
 
-    /// A complete walk that earns the bound of `from`. If ending it is worth as much as going on, it
-    /// ends.
-    ///
-    /// If several moves have the best value, the walk takes the first one in the order of the
-    /// graph, with all moves of one outcome before those of two. See `Graph::explore`.
+    /// A complete walk that earns the bound of `from`. It ends as soon as ending is worth as much
+    /// as going on. Of several best moves it takes the first one in the order of the graph, with
+    /// all moves of one outcome before those of two.
     ///
     /// # Panics
     ///

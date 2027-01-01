@@ -14,13 +14,10 @@ use std::num::NonZeroUsize;
 
 const LIMIT: usize = 1 << 30;
 
-/// How this solver describes crafts and actions to its table.
-///
-/// CP and durability are one budget. The craft can then trade one for the other, which can only make
-/// the bound higher. Progress is the demand, and quality is the score.
-///
-/// The budget and the demand of a craft round in its favour, and so do the cost of an action and the
-/// demand that it covers. Every action of a real macro then has a move in the table.
+/// How this solver describes crafts and actions to its table. Progress is the demand, and quality
+/// is the score. CP and durability are one budget. Trading one for the other can only make the
+/// bound higher. All rounding favours the craft, so every action of a real macro has a move in the
+/// table.
 #[derive(Clone, Copy)]
 struct Terms {
     /// The progress for one unit of demand.

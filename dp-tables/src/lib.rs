@@ -39,7 +39,6 @@ pub(crate) use stages::{Complete, Scope, Time};
 pub use stages::{Cost, Cover, End, MoveStorage, Scratch, Shape};
 pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
 
-/// One number for each of eight positions.
 pub type X8 = [i32; 8];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

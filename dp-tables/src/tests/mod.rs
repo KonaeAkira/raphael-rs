@@ -38,7 +38,6 @@ fn scratch(stop: &AtomicFlag) -> Scratch<'_> {
     }
 }
 
-/// Run `f` and check that it panics with a message that contains `message`.
 fn assert_panics<T>(message: &str, f: impl FnOnce() -> T) {
     let Err(panic) = catch_unwind(AssertUnwindSafe(f)) else {
         panic!("no panic with {message:?}");
@@ -215,7 +214,6 @@ fn wrong_order_names_the_move() {
     assert_eq!(costs(|&node| node as u16), None);
 }
 
-/// Every order that works gives the same bounds.
 #[test]
 fn bounds_do_not_depend_on_the_order() {
     let stop = AtomicFlag::new();
@@ -1248,7 +1246,7 @@ fn growing_with_buffers() {
     assert!(with_buffers > 100);
 }
 
-/// The levers of `Costed` change no bound that a walk from the root reads.
+/// Only the bounds that a walk from the root reads must stay the same.
 #[test]
 fn node_order_and_reach_group_change_no_value() {
     let stop = AtomicFlag::new();
@@ -1355,7 +1353,6 @@ fn capped_rounds_up() {
     }
 }
 
-/// The estimate must have the numbers of the table.
 #[test]
 fn estimate_matches_the_table() {
     for_random_shapes(12, 50, |_, mut shape| {
@@ -1390,7 +1387,7 @@ fn estimate_matches_the_table() {
     });
 }
 
-/// Each case is a line of "Lookups outside the table" in the design.
+/// Each case is one of the rules in the documentation of `Table`.
 #[test]
 fn outside_the_table() {
     let stop = AtomicFlag::new();

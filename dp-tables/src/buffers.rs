@@ -31,7 +31,6 @@ pub fn long_reads(reads: &[u16]) -> impl Fn(usize) -> bool {
 /// Which rows of the earlier layers the fill keeps.
 #[derive(Clone, Copy, Debug)]
 pub struct Window {
-    /// The number of rows of a layer.
     rows: usize,
     /// The number of earlier layers with all rows.
     pub full: usize,
@@ -79,7 +78,6 @@ impl Window {
 struct Ring<V> {
     /// The newest one first.
     layers: VecDeque<Buffer<V>>,
-    /// The memory for the next layers.
     free: VecDeque<Buffer<V>>,
 }
 
@@ -134,7 +132,6 @@ impl<V: Copy + Send + Sync> Buffers<V> {
         self.old.reserve(memory, old)
     }
 
-    /// Free all layers.
     pub fn clear(&mut self) {
         *self = Self::new(self.window);
     }

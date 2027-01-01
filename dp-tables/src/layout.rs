@@ -13,7 +13,6 @@ pub(crate) struct Strip {
 }
 
 impl Strip {
-    /// The demands from 0 to `last`.
     pub fn up_to(last: usize) -> Self {
         Self {
             lo: 0,
@@ -108,7 +107,6 @@ impl Layout {
         Self::new(memory, layers, shared)
     }
 
-    /// Whether neighbouring layers share cells.
     pub fn is_shared(&self) -> bool {
         self.shared > NonZeroUsize::MIN
     }

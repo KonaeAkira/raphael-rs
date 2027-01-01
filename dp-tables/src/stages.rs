@@ -136,7 +136,6 @@ pub struct Scratch<'a> {
 }
 
 impl Scratch<'_> {
-    /// Do `work` with at most `bytes` of `memory`.
     pub(crate) fn run<T>(
         &self,
         memory: &MemoryBudget,
@@ -569,7 +568,7 @@ pub enum MoveStorage {
 }
 
 impl<N: Node, E: Send + Sync> Shape<N, E> {
-    /// Lever, speed and memory only.
+    /// Changes only the speed and the memory.
     pub fn move_storage(self, storage: MoveStorage) -> Result<Self, OutOfMemory> {
         let shared_moves = match storage {
             MoveStorage::Own => None,
@@ -626,14 +625,10 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         cells.expect("a table has a layer")
     }
 
-    /// CLAIM by the solver: `stand_in(s)` is worth at least as much as `s`. The row of `s` is
-    /// dropped, and its lookups read the row of `stand_in(s)`. If the claim is wrong, the bound is too
-    /// low and the solver can lose the best walk. A node keeps its row if the graph does not have
-    /// its stand-in, or if the stand-in has another offset in the fill order.
-    ///
-    /// The claim can depend on the weights. In a debug build `earns` checks that a move of the
-    /// stand-in beats each move of `s`. It compares the costs before the shifts, and the children
-    /// after both are replaced by their own stand-ins.
+    /// Drop the row of each node `s` and read the row of `stand_in(s)` instead. `stand_in(s)` must
+    /// be worth at least as much as `s` with the weights of `earns`, or the bounds are too low. A
+    /// debug build checks this in `earns`. A node keeps its row if the graph does not have its
+    /// stand-in, or if the stand-in has another offset in the fill order.
     ///
     /// # Panics
     ///
@@ -711,11 +706,10 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         }
     }
 
-    /// Fix what the moves are worth and how a cell stores it. The plan does not need the graph, which
-    /// can be dropped before the table is filled.
+    /// Fix what the moves are worth and how a cell stores it. The plan does not need the graph.
     ///
-    /// This drops beaten moves. The others stay in the order that they have in the graph, and
-    /// the first one of equal moves stays. `Growing::best_walk` depends on this order.
+    /// This drops beaten moves. The others keep the order of the graph, and the first one of equal
+    /// moves stays. `Growing::best_walk` depends on this order.
     pub fn earns<C: Encoding>(
         &self,
         cells: C,
@@ -889,9 +883,7 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     }
 }
 
-/// Classes of nodes.
 pub(crate) struct Classes {
-    /// The class of each node.
     pub of_nodes: Buffer<u32>,
     /// The first node of each class. These are in ascending order.
     pub firsts: Buffer<usize>,

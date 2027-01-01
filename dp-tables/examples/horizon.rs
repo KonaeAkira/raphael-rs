@@ -19,12 +19,9 @@ fn demand(progress: i32) -> i32 {
     (progress.max(0) + PROGRESS_STEP - 1) / PROGRESS_STEP
 }
 
-/// The quality for one CP and for one point of durability.
-///
-/// The tables of this solver limit only the steps. They do not know how much CP and durability a craft
-/// has. An action pays for both with quality instead, and a craft gets the same price for what it has
-/// left. A craft that can pay for its actions never loses by this, so every pair of prices gives an
-/// upper bound.
+/// The quality for one CP and for one point of durability. The tables limit only the steps. An
+/// action pays these prices for what it uses, and a craft gets them for what it has left. A craft
+/// that can pay for its actions never loses by this, so every pair of prices gives an upper bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Prices {
     cp: i32,

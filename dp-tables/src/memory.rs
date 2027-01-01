@@ -126,7 +126,6 @@ impl MemoryBudget {
         self.reserve(items.checked_mul(size_of::<T>()).ok_or(OutOfMemory)?)
     }
 
-    /// An empty buffer for up to `capacity` items.
     pub fn buffer<T: Counted>(&self, capacity: usize) -> Result<Buffer<T>, OutOfMemory> {
         let items = self.list(capacity)?;
         Ok(Buffer { items })
@@ -141,7 +140,6 @@ impl MemoryBudget {
         Ok(Tracked::new(items, reservation))
     }
 
-    /// An empty map with room for this many keys.
     pub fn map<K: Counted + Eq + Hash, V: Counted>(
         &self,
         capacity: usize,
@@ -160,7 +158,6 @@ impl MemoryBudget {
         Ok(Buffer { items })
     }
 
-    /// A buffer with exactly these items.
     pub fn collect<T: Counted>(
         &self,
         items: impl ExactSizeIterator<Item = T>,
@@ -228,7 +225,6 @@ impl Drop for Reservation {
     }
 }
 
-/// A value and the reservation of its memory.
 #[derive(Debug, Default)]
 pub(crate) struct Tracked<T> {
     // Fields are dropped in this order, so the value is freed before the budget gets its bytes back.
@@ -283,7 +279,6 @@ impl<T> Buffer<T> {
         self.items.len() == self.items.capacity()
     }
 
-    /// The number of items that the buffer can still take.
     fn room(&self) -> usize {
         self.items.capacity() - self.items.len()
     }
@@ -342,7 +337,6 @@ impl<T> Buffer<T> {
         self.items.par_extend(items);
     }
 
-    /// Drop the items after the first `len`, or add copies of `item` until there are `len`.
     pub fn resize(&mut self, len: usize, item: T)
     where
         T: Clone,

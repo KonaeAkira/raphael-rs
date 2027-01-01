@@ -6,7 +6,6 @@ use crate::{Bound, Encoding, Node, Plan, Position, stages::Move};
 type Layer<V> = Vec<Vec<V>>;
 
 impl<N: Node, C: Encoding> Plan<N, C> {
-    /// The layer after `earlier`.
     fn next_layer(&self, earlier: &[Layer<C::Cell>]) -> Layer<C::Cell> {
         let read = |layer: usize, row: usize, column: usize| earlier[layer][row][column];
         let cell = |moves: &[Move<C::Weight>], demand| {
