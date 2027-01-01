@@ -422,6 +422,10 @@ impl<N: Node, E: Send + Sync, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
     ) -> Result<Recurrence<N, E>, BuildError> {
         let graph = self.graph;
         let Parts { edges, moves, .. } = &*graph.parts;
+        // `Alternatives::best` and the later stages find a record by the number of its edge.
+        let outcomes = moves.iter().flatten().flat_map(Outcomes::as_slice);
+        let numbers = outcomes.map(|&(_, EdgeId(edge))| edge as usize);
+        debug_assert!(numbers.eq(0..edges.len()), "the edges are in another order");
         let mut records: Records = graph.parts.memory.buffer(edges.len())?;
         // Every edge gets its own record below.
         let unset = (Cost::new(0), Cover::new(0, End::Forbidden));
