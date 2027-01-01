@@ -4,7 +4,9 @@ use super::{
     explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
 };
 use crate::{
-    AtomicFlag, actions::FULL_SEARCH_ACTIONS, tropical::repair::Repair,
+    AtomicFlag,
+    actions::{ActionCombo, FULL_SEARCH_ACTIONS},
+    tropical::repair::Repair,
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
@@ -146,6 +148,13 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
+/// The columns of a layer in the table that is tried first.
+pub fn most_columns(settings: &Settings) -> u64 {
+    let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
+    let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
+    columns.next_multiple_of(BLOCK as u64)
+}
+
 pub struct Selection<T> {
     pub accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.
@@ -153,8 +162,9 @@ pub struct Selection<T> {
 }
 
 fn setup(settings: &Settings) -> Setup {
-    let mut losses = Losses::NONE_AND_ANY;
+    let mut losses = Losses::NONE;
     if settings.adversarial {
+        losses = Losses::NONE_AND_ANY;
         // Poor costs at most 7.5 times the base quality, which is less than four of these steps.
         let step = settings.base_quality.saturating_mul(2);
         for i in [1, 2, 3] {
@@ -163,9 +173,7 @@ fn setup(settings: &Settings) -> Setup {
     }
     Setup {
         settings: *settings,
-        actions: FULL_SEARCH_ACTIONS
-            .map(|combo| combo.actions().to_vec())
-            .to_vec(),
+        actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
         losses,
     }
 }

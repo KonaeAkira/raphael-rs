@@ -30,7 +30,9 @@ mod tests;
 
 pub use atomic_flag::AtomicFlag;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
-pub use graph::{Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk};
+pub use graph::{
+    Batch, Graph, GraphBuilder, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk,
+};
 pub use reach::MayHaveWalk;
 pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
 pub(crate) use stages::{Complete, Scope, Time};

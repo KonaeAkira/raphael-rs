@@ -113,7 +113,8 @@ impl SortedLabels {
         let better = better.iter().filter(|&&x| x > rank).count();
         drop(ranks);
         // No two labels have the same rank, key and durability, because one of them would cover
-        // the other.
+        // the other. The key begins with the group, so all ties of a group come before those of the next
+        // one.
         let tie = |label: &Label| (label.key(), label.durability);
         let mut worse = [0; GROUPS];
         let mut ties: [Buffer<_>; GROUPS] = Default::default();
@@ -130,17 +131,22 @@ impl SortedLabels {
             }
             Ok(())
         })?;
-        let mut all = memory.buffer(ties.iter().map(|ties| ties.len()).sum())?;
-        for ties in &ties {
-            all.extend(ties.iter().copied());
+        let mut taken = width - better;
+        let mut last = None;
+        let mut waiting = worse;
+        for (waiting, ties) in waiting.iter_mut().zip(&mut ties) {
+            let from_group = taken.min(ties.len());
+            taken -= from_group;
+            *waiting += ties.len() - from_group;
+            // The later groups have the greater ties, so this group has the last one of the best.
+            if from_group > 0 && taken == 0 {
+                last = Some(*ties.select_nth_unstable(from_group - 1).1);
+            }
         }
-        let (_, &mut last, _) = all.select_nth_unstable(width - better - 1);
-        drop(all);
-        let waiting: [usize; GROUPS] =
-            std::array::from_fn(|i| worse[i] + ties[i].iter().filter(|&&tie| tie > last).count());
         drop(ties);
-        let waits =
-            |label: &Label| label.rank() < rank || (label.rank() == rank && tie(label) > last);
+        let waits = |label: &Label| {
+            label.rank() < rank || (label.rank() == rank && Some(tie(label)) > last)
+        };
         let (mut best, mut others) = (Self::default(), Self::default());
         let parts = best.groups.iter_mut().zip(&mut others.groups).zip(waiting);
         let groups = self.groups.into_iter().zip(parts);
@@ -238,8 +244,8 @@ fn into_sources(
         let memory = new.memory();
         old.retain(|label| cut.eligible(label.upper, depth));
         remove_covered(last, &mut old, Steps::Fewer);
-        // If labels were removed, copy the others below to free the rest of the memory.
-        if new.count() == 0 && old.is_full() {
+        if new.count() == 0 {
+            old.shrink_to_fit();
             return Ok(old);
         }
         let older = Older {
@@ -407,7 +413,7 @@ impl Layers {
 #[cfg(test)]
 impl SortedLabels {
     /// Sort `labels` and remove the dominated ones.
-    fn new(labels: Vec<Label>, ceiling: Ceiling) -> Self {
+    pub fn new(labels: Vec<Label>, ceiling: Ceiling) -> Self {
         Self::from_sorted(crate::tropical::layer::pruned(labels, ceiling))
     }
 
@@ -451,7 +457,7 @@ fn a_queued_label_waits_for_its_depth() {
         (2, ActionCombo::StandardTouch),
         (3, ActionCombo::AdvancedTouch),
     ] {
-        let mut pending = Pending::new(&MemoryBudget::unlimited()).unwrap();
+        let mut pending = Pending::new(&MemoryBudget::unlimited());
         let label = Label::from(LabelFields {
             state,
             duration: 3,
@@ -529,6 +535,55 @@ fn groups_give_the_same_sources_as_one_sort() {
         };
         assert!(sources.len() < most);
         assert_eq!(parents(&sources), parents(&expected));
+    }
+}
+
+#[test]
+fn ties_are_split_in_the_order_of_their_keys() {
+    use super::LabelFields;
+    use crate::tropical::tests::settings;
+    use raphael_sim::{Action, SimulationState};
+
+    let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
+    let labels = (0..200).map(|i| {
+        let mut state = start;
+        state.effects.set_inner_quiet((i % 10) as u8);
+        state.effects.set_waste_not((i / 10 % 4) as u8);
+        state.progress = (i / 40) as u16;
+        Label::from(LabelFields {
+            state,
+            duration: 3,
+            // The first three have a better rank and the last five a worse one.
+            upper: 10 + u16::from(i < 3) - u16::from(i >= 195),
+            parent: i,
+            action: None,
+        })
+    });
+    let labels: Vec<_> = labels.collect();
+    let ceiling = Ceiling::without_table(1000);
+    let memory = MemoryBudget::unlimited();
+    let parents = |labels: &[Label]| -> Vec<_> { labels.iter().map(|x| x.parent).collect() };
+    let mut sorted = labels.clone();
+    sorted.sort_by_key(|label| (Reverse(label.rank()), label.key(), label.durability));
+    for width in 1..labels.len() {
+        let layer = SortedLabels::new(labels.clone(), ceiling);
+        assert!(
+            layer
+                .groups
+                .iter()
+                .filter(|group| !group.is_empty())
+                .count()
+                > 4
+        );
+        let (best, others) = layer
+            .split(NonZeroUsize::new(width).unwrap(), &memory)
+            .unwrap();
+        for (part, expected) in [(best, &sorted[..width]), (others, &sorted[width..])] {
+            let [mut part, mut expected] = [parents(&part.joined()), parents(expected)];
+            part.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(part, expected, "{width}");
+        }
     }
 }
 

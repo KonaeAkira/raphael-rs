@@ -259,7 +259,7 @@ fn layers_to_read<N, E>(
     let has_equal_budgets = budgets.all(|budget| Some(budget) == first);
     let mut edges = (0..graph.parts.edges.len() as u32).map(EdgeId);
     let mut found = BinaryHeap::<(i64, usize)>::new();
-    let mut counted = memory.reserve(0)?;
+    let mut counted = Reservation::empty(memory);
     // If all nodes start with the same budget and no move gives budget back, then no walk has more
     // budget than at its start.
     if last.len() < shifts.len() || !has_equal_budgets || edges.any(|edge| cost(edge).spends < 0) {

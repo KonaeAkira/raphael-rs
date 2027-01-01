@@ -324,15 +324,15 @@ pub(super) struct Pending<L> {
 }
 
 impl<L: PendingLabel + Send> Pending<L> {
-    pub fn new(memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        Ok(Self {
+    pub fn new(memory: &MemoryBudget) -> Self {
+        Self {
             next_depth: 0,
             layers: std::array::from_fn(|_| Layer::new(memory)),
             limit: LARGE_PENDING_LABELS,
             memory: memory.clone(),
-            index: memory.reserve(0)?,
+            index: Reservation::empty(memory),
             pruned_once: false,
-        })
+        }
     }
 
     /// The layer and the group of a label.

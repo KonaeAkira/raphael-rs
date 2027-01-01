@@ -1,9 +1,24 @@
 use dp_tables::{
-    AtomicFlag, BuildError, Graph,
+    AtomicFlag, BuildError, Graph, GraphBuilder,
     Outcomes::{self, Single, Worst},
     Refusal,
-    memory::MemoryBudget,
+    memory::{MemoryBudget, OutOfMemory},
 };
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+/// Explore with the same calls of `Batch::expand_with` for all batches.
+fn explore_batches<R: Send, I: Iterator<Item = Outcomes<(u32, ())>>>(
+    limit: usize,
+    stop: &AtomicFlag,
+    expand: impl Fn(u32) -> R + Sync,
+    mut append: impl FnMut(R) -> I,
+) -> Result<Graph<u32, ()>, BuildError> {
+    let mut graph = GraphBuilder::new(0, limit, &MemoryBudget::unlimited(), stop)?;
+    while let Some(batch) = graph.next_batch() {
+        batch.expand_with(&expand, |result| Ok(append(result)))?;
+    }
+    Ok(graph.finish())
+}
 
 fn moves(node: u8) -> Vec<Outcomes<(u8, u8)>> {
     match node {
@@ -38,20 +53,18 @@ fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
     )
     .unwrap();
     let mut appended = Vec::new();
-    let parallel = Graph::explore_levels(
-        0,
-        order.len(),
-        &MemoryBudget::unlimited(),
-        &stop,
-        |node| (node, moves(node)),
-        |(node, row)| {
+    let memory = MemoryBudget::unlimited();
+    let mut parallel = GraphBuilder::new(0, order.len(), &memory, &stop).unwrap();
+    while let Some(batch) = parallel.next_batch() {
+        let expand = |node| (node, moves(node));
+        let append = |(node, row)| {
             appended.push(node);
-            row.into_iter()
-        },
-    )
-    .unwrap();
+            Ok(row)
+        };
+        batch.expand_with(expand, append).unwrap();
+    }
     assert_eq!(appended, order);
-    for graph in [serial, parallel] {
+    for graph in [serial, parallel.finish()] {
         assert_eq!(graph.node_count(), order.len());
         for ((&node, row), expected) in graph.nodes().zip(order) {
             assert_eq!(node, expected);
@@ -64,27 +77,12 @@ fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
 #[test]
 fn the_root_counts_towards_the_limit() {
     let stop = AtomicFlag::new();
-    let serial = Graph::<(), ()>::explore(
-        (),
-        0,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |_, _| unreachable!(),
-    );
-    let parallel = Graph::<(), ()>::explore_levels(
-        (),
-        0,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |_| unreachable!(),
-        |()| std::iter::empty(),
-    );
-    for result in [serial, parallel] {
-        assert_eq!(
-            result.err(),
-            Some(BuildError::Refused(Refusal::TooManyNodes))
-        );
-    }
+    let memory = MemoryBudget::unlimited();
+    let serial = Graph::<(), ()>::explore((), 0, &memory, &stop, |_, _| unreachable!());
+    let refused = Some(BuildError::Refused(Refusal::TooManyNodes));
+    assert_eq!(serial.err(), refused);
+    let batches = GraphBuilder::<(), ()>::new((), 0, &memory, &stop);
+    assert_eq!(batches.err(), refused);
 }
 
 #[test]
@@ -112,14 +110,7 @@ fn the_first_excess_child_stops_the_row() {
             Single((child, ()))
         })
     };
-    let graph = Graph::explore_levels(
-        0,
-        1,
-        &MemoryBudget::unlimited(),
-        &AtomicFlag::new(),
-        |_| (),
-        row,
-    );
+    let graph = explore_batches(1, &AtomicFlag::new(), |_| (), row);
     assert_eq!(
         graph.err(),
         Some(BuildError::Refused(Refusal::TooManyNodes))
@@ -127,20 +118,113 @@ fn the_first_excess_child_stops_the_row() {
 }
 
 #[test]
+fn a_large_level_has_several_batches() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::new(0, usize::MAX, &MemoryBudget::unlimited(), &stop).unwrap();
+    let mut sizes = Vec::new();
+    let mut nodes = Vec::new();
+    while let Some(batch) = graph.next_batch() {
+        sizes.push(batch.nodes().len());
+        nodes.extend_from_slice(batch.nodes());
+        let row = |node| if node == 0 { 1..10_001 } else { 0..0 };
+        batch
+            .expand(|node| row(node).map(|to| Single((to, ()))))
+            .unwrap();
+    }
+    assert_eq!(graph.finish().node_count(), 10_001);
+    assert_eq!(sizes, [1, 4096, 4096, 1808]);
+    assert!(nodes.into_iter().eq(0..10_001));
+}
+
+#[test]
+fn a_dropped_batch_is_returned_again() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::new(7, 1, &MemoryBudget::unlimited(), &stop).unwrap();
+    let _ = graph.next_batch();
+    let batch = graph.next_batch().unwrap();
+    assert_eq!(batch.nodes(), [7]);
+    batch.expand(|_| [Single((7, ()))]).unwrap();
+    assert!(graph.next_batch().is_none());
+}
+
+#[test]
+#[should_panic(expected = "a node is not expanded")]
+fn a_graph_with_unexpanded_nodes_does_not_finish() {
+    let stop = AtomicFlag::new();
+    GraphBuilder::<_, ()>::new(0, 1, &MemoryBudget::unlimited(), &stop)
+        .unwrap()
+        .finish();
+}
+
+#[test]
+fn a_graph_cannot_be_used_after_an_error_and_frees_its_memory() {
+    const BYTES: usize = 16 << 10;
+    let stop = AtomicFlag::new();
+    // The first is refused in the middle of a row, and the second before the row.
+    for (children, refuse) in [(1..10_000, false), (1..2, true)] {
+        let memory = MemoryBudget::new(BYTES);
+        let mut graph = GraphBuilder::new(0, usize::MAX, &memory, &stop).unwrap();
+        let batch = graph.next_batch().unwrap();
+        let result = batch.expand_with(
+            |_| children.clone().map(|to| Single((to, ()))),
+            |row| {
+                if refuse {
+                    Err(OutOfMemory.into())
+                } else {
+                    Ok(row)
+                }
+            },
+        );
+        assert_eq!(result, Err(BuildError::Refused(Refusal::OutOfMemory)));
+        assert!(catch_unwind(AssertUnwindSafe(|| graph.next_batch().is_some())).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| graph.finish())).is_err());
+        assert_eq!(memory.left(), BYTES);
+    }
+}
+
+#[test]
+#[should_panic(expected = "an earlier batch returned an error")]
+fn a_graph_does_not_finish_after_an_interruption_even_with_all_moves() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::new(0, 1, &MemoryBudget::unlimited(), &stop).unwrap();
+    let append = |()| {
+        stop.set();
+        Ok([Single((0, ()))])
+    };
+    let result = graph.next_batch().unwrap().expand_with(|_| (), append);
+    assert_eq!(result, Err(BuildError::Interrupted));
+    graph.finish();
+}
+
+#[test]
+fn an_interrupted_batch_expands_nothing() {
+    let stop = AtomicFlag::new();
+    let mut graph = GraphBuilder::<_, ()>::new(0, 1, &MemoryBudget::unlimited(), &stop).unwrap();
+    let batch = graph.next_batch().unwrap();
+    stop.set();
+    let result = batch.expand(|_| -> [_; 0] { unreachable!() });
+    assert_eq!(result, Err(BuildError::Interrupted));
+}
+
+#[test]
+fn a_node_above_the_limit_needs_no_memory() {
+    let stop = AtomicFlag::new();
+    // The map of the nodes is full with 7 of them, and the budget is too small for a larger one.
+    let mut graph = GraphBuilder::new(0, 7, &MemoryBudget::new(400), &stop).unwrap();
+    let batch = graph.next_batch().unwrap();
+    let result = batch.expand(|_| (1..8).map(|to| Single((to, ()))));
+    assert_eq!(result, Err(BuildError::Refused(Refusal::TooManyNodes)));
+}
+
+#[test]
 fn interruption_during_expansion_skips_append() {
     let stop = AtomicFlag::new();
     let mut appended = false;
-    let result = Graph::<(), ()>::explore_levels(
-        (),
-        1,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |()| stop.set(),
-        |()| {
-            appended = true;
-            std::iter::empty()
-        },
-    );
+    let append = |()| {
+        appended = true;
+        std::iter::empty()
+    };
+    let result = explore_batches(1, &stop, |_| stop.set(), append);
     assert_eq!(result.err(), Some(BuildError::Interrupted));
     assert!(!appended);
 }
@@ -149,21 +233,15 @@ fn interruption_during_expansion_skips_append() {
 fn interruption_on_the_last_level_skips_the_remaining_rows() {
     let stop = AtomicFlag::new();
     let mut appended = Vec::new();
-    let result = Graph::explore_levels(
-        0,
-        4,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |node| node,
-        |node| {
-            appended.push(node);
-            if node == 1 {
-                stop.set();
-            }
-            let children = if node == 0 { 1..4 } else { 0..0 };
-            children.map(|to| Single((to, ())))
-        },
-    );
+    let append = |node| {
+        appended.push(node);
+        if node == 1 {
+            stop.set();
+        }
+        let children = if node == 0 { 1..4 } else { 0..0 };
+        children.map(|to| Single((to, ())))
+    };
+    let result = explore_batches(4, &stop, |node| node, append);
     assert_eq!(result.err(), Some(BuildError::Interrupted));
     assert_eq!(appended, [0, 1]);
 }
@@ -178,17 +256,11 @@ fn interruption_takes_priority_over_the_node_limit_in_the_same_row() {
     assert_eq!(serial.err(), Some(BuildError::Interrupted));
 
     stop.clear();
-    let parallel = Graph::explore_levels(
-        0,
-        1,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |_| (),
-        |()| {
-            stop.set();
-            std::iter::once(Single((1, ())))
-        },
-    );
+    let append = |()| {
+        stop.set();
+        std::iter::once(Single((1, ())))
+    };
+    let parallel = explore_batches(1, &stop, |_| (), append);
     assert_eq!(parallel.err(), Some(BuildError::Interrupted));
 }
 
@@ -200,16 +272,10 @@ fn interruption_on_the_last_row_is_reported() {
     assert_eq!(serial.err(), Some(BuildError::Interrupted));
 
     stop.clear();
-    let parallel = Graph::<(), ()>::explore_levels(
-        (),
-        1,
-        &MemoryBudget::unlimited(),
-        &stop,
-        |()| (),
-        |()| {
-            stop.set();
-            std::iter::empty()
-        },
-    );
+    let append = |()| {
+        stop.set();
+        std::iter::empty()
+    };
+    let parallel = explore_batches(1, &stop, |_| (), append);
     assert_eq!(parallel.err(), Some(BuildError::Interrupted));
 }

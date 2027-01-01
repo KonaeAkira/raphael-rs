@@ -105,11 +105,9 @@ impl MemoryBudget {
 
     /// Count memory that is not in a `Buffer`, until the result is dropped.
     pub fn reserve(&self, bytes: usize) -> Result<Reservation, OutOfMemory> {
-        self.take(bytes)?;
-        Ok(Reservation {
-            memory: self.clone(),
-            bytes,
-        })
+        let mut reservation = Reservation::empty(self);
+        reservation.try_resize(bytes)?;
+        Ok(reservation)
     }
 
     fn reserve_items<T>(&self, items: usize) -> Result<Reservation, OutOfMemory> {
@@ -152,6 +150,14 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    /// Nothing yet. It can grow with `try_resize`.
+    pub fn empty(memory: &MemoryBudget) -> Self {
+        Self {
+            memory: memory.clone(),
+            bytes: 0,
+        }
+    }
+
     pub fn bytes(&self) -> usize {
         self.bytes
     }

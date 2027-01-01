@@ -2,12 +2,13 @@
 //! durability in one budget and rounds progress to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
 use crate::tropical::view::{
-    self, ContourTable, PlannedContour, QualityRule, Selection, contour::CP_STEP,
+    self, ContourTable, PlannedContour, QualityRule, Selection,
+    contour::{CP_STEP, most_columns},
 };
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES, TableCost, Updates};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
+use dp_tables::{BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
 
 pub(in crate::tropical) use view::ColumnWidth;
@@ -48,14 +49,14 @@ impl PlannedBound {
         }
     }
 
-    /// Filling a table of this bound seldom takes fewer cell updates than this. The table has at
-    /// least `BLOCK` columns in every layer. `moves` is the number of moves in the graph of
+    /// About as many cell updates as filling the first table that is tried, for a decision that is not
+    /// worth a plan. `moves` is the number of moves in the graph of
     /// Horizon, which is similar, but merges the nodes for each number of unused charges. There are
     /// only some of these nodes before a charge is used, so those do not count.
     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> Updates {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        Updates(moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64)
+        Updates(moves as u64 * u64::from(charges) * most_columns(sim) * layers as u64)
     }
 
     /// The memory that `build` needs in addition to what the plan already has.

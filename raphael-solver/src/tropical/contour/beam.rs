@@ -45,7 +45,7 @@ impl<'a> Beam<'a> {
             quality_bound,
             breakpoints: Breakpoints::new(*query.settings()),
             layers: Layers::new(Label::root(query, quality_bound.ceiling()), memory)?,
-            pending: Pending::new(memory)?,
+            pending: Pending::new(memory),
             best_finish: None,
             trace: Trace::new(memory),
             _children: memory.reserve(most_child_bytes::<Label>(BLOCK))?,
@@ -70,7 +70,7 @@ impl<'a> Beam<'a> {
         width: NonZeroUsize,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        self.pending = Pending::new(self.query.memory())?;
+        self.pending = Pending::new(self.query.memory());
         let ceiling = self.quality_bound.ceiling();
         while let Some(layer) = self.next_length(width)? {
             let depth = layer.depth();
@@ -133,15 +133,22 @@ impl<'a> Beam<'a> {
         cut: Cut,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
-        self.make_room(Trace::record_bytes(prefixes.len()))?;
-        // Each batch prepares its actions again, so the groups of a small layer share batches.
-        let joined;
-        let groups = if prefixes.len() <= BLOCK {
-            joined = [prefixes.join(self.query.memory())?];
-            joined.as_slice()
-        } else {
-            prefixes.groups()
+        let record_bytes = Trace::record_bytes(prefixes.len());
+        let copy_bytes = prefixes.len() * size_of::<Label>();
+        let filled = prefixes.groups().iter().filter(|group| !group.is_empty());
+        // Each batch prepares its actions again, so the groups of a small layer share batches if there is
+        // memory for a copy.
+        let shares_batches = filled.count() > 1
+            && prefixes.len() <= BLOCK
+            && self.query.memory().left() >= record_bytes + copy_bytes;
+        let joined = shares_batches
+            .then(|| prefixes.join(self.query.memory()).ok())
+            .flatten();
+        let groups = match &joined {
+            Some(labels) => std::slice::from_ref(labels),
+            None => prefixes.groups(),
         };
+        self.make_room(record_bytes)?;
         let mut batches = Vec::new();
         for group in groups.iter().filter(|group| !group.is_empty()) {
             // The closure makes formal verification easier than a method path does.
@@ -313,6 +320,21 @@ mod tests {
     }
 
     #[test]
+    fn a_small_layer_is_expanded_without_memory_for_a_copy() {
+        with_labels(|mut beam, labels| {
+            let prefixes = SortedLabels::new(labels, beam.quality_bound.ceiling());
+            let bytes = Trace::record_bytes(prefixes.len());
+            assert!(bytes < prefixes.len() * size_of::<Label>());
+            finish(&mut beam);
+            let cut = beam.score_to_beat();
+            let memory = beam.query.memory();
+            let _held = memory.reserve(memory.left() - 2 * bytes).unwrap();
+            let result = beam.expand(&prefixes, 0, cut, &mut Statistics::default());
+            assert!(result.is_ok(), "{result:?}");
+        });
+    }
+
+    #[test]
     fn labels_that_cannot_improve_the_finish_are_freed_first() {
         with_labels(|mut beam, labels| {
             for label in labels {
@@ -332,7 +354,7 @@ mod tests {
         with_labels(|beam, labels| {
             let ceiling = beam.quality_bound.ceiling();
             let memory = MemoryBudget::new(64 << 10);
-            let mut pending = Pending::new(&memory).unwrap();
+            let mut pending = Pending::new(&memory);
             let label = labels[7];
             for _ in 0..2 {
                 // The same label again and again, so a prune leaves one.

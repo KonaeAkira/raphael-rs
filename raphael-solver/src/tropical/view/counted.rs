@@ -7,8 +7,8 @@ use super::{
 };
 use crate::AtomicFlag;
 use dp_tables::{
-    BuildError, Graph, Outcomes,
-    memory::{MemoryBudget, Reservation, vec_bytes},
+    BuildError, Graph, GraphBuilder, Outcomes,
+    memory::{Buffer, MemoryBudget},
 };
 use raphael_sim::Effects;
 
@@ -58,10 +58,11 @@ pub trait Way: Copy + PartialEq + Send + Sync {
 
 pub struct Counted<W> {
     pub graph: Graph<State, Edge>,
-    pub ways: Vec<W>,
-    /// The memory of `ways`.
-    pub counted: Reservation,
+    pub ways: Buffer<W>,
 }
+
+/// The ways of the moves of one node, each with the index of its move.
+type WaysOfMoves<W> = Vec<(u32, W)>;
 
 /// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
 fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
@@ -70,7 +71,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     node: State,
     sources: &[Effects],
     way: &impl Fn(Change) -> W,
-) -> (Vec<Outcomes<(State, Edge)>>, Vec<W>) {
+) -> (Vec<Outcomes<(State, Edge)>>, WaysOfMoves<W>) {
     let waited = explorer.wait(node, sources[0]);
     let wait_edge = Edge {
         ways: 0,
@@ -154,7 +155,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
             Outcomes::Worst([(to[0], a), (to[1], b)])
         }
     });
-    (moves.collect(), ways.iter().map(|&(_, way)| way).collect())
+    (moves.collect(), ways)
 }
 
 impl<W: Way> Counted<W> {
@@ -171,33 +172,28 @@ impl<W: Way> Counted<W> {
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
         let explorer = Explorer::new(setup, view);
-        let mut ways = Vec::new();
-        let graph = Graph::explore_levels(
-            explorer.root(),
-            node_limit,
-            memory,
-            stop,
-            |node| moves(&explorer, needs_step, node, &[source(node.buffs)], &way),
-            |(row, of_node)| {
+        let expand = |node: State| {
+            let sources = [source(node.buffs)];
+            moves(&explorer, needs_step, node, &sources, &way)
+        };
+        let mut ways = memory.buffer(0)?;
+        let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
+        while let Some(batch) = graph.next_batch() {
+            batch.expand_with(expand, |(row, of_node)| {
                 let first = ways.len() as u32;
-                ways.extend(of_node);
-                row.into_iter().map(move |outcomes| {
-                    outcomes.map(|(to, edge)| {
-                        (
-                            to,
-                            Edge {
-                                ways: first + edge.ways,
-                                ..edge
-                            },
-                        )
-                    })
-                })
-            },
-        )?;
+                for (_, way) in of_node {
+                    ways.push_or_grow(way)?;
+                }
+                let numbered = move |(to, edge): (State, Edge)| {
+                    let ways = first + edge.ways;
+                    (to, Edge { ways, ..edge })
+                };
+                Ok(row.into_iter().map(move |both| both.map(numbered)))
+            })?;
+        }
         ways.shrink_to_fit();
         Ok(Self {
-            graph,
-            counted: memory.reserve(vec_bytes(&ways))?,
+            graph: graph.finish(),
             ways,
         })
     }

@@ -48,7 +48,7 @@ fn enumerate(
 #[test]
 fn early_pruning_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
-    let mut pending = Pending::new(&MemoryBudget::unlimited()).unwrap();
+    let mut pending = Pending::new(&MemoryBudget::unlimited());
     // The layer of depth 3 is taken, so the next one has depth 4.
     (0..=3).for_each(|_| drop(pending.advance()));
     let mut late: [Vec<Label>; 3] = Default::default();

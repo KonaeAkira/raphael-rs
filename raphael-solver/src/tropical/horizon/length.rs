@@ -204,7 +204,7 @@ impl<'a> FixedLength<'a> {
 
 impl Frontier {
     fn from_root(settings: HorizonSettings, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let mut pending = Pending::new(memory)?;
+        let mut pending = Pending::new(memory);
         let root = Label {
             state: SimulationState::new(&settings.simulator_settings),
             slow_steps: 0,

@@ -6,7 +6,6 @@ use crate::{
 };
 use rustc_hash::FxHashMap;
 use std::{
-    collections::hash_map::Entry,
     hash::Hash,
     sync::{
         Arc,
@@ -234,9 +233,26 @@ fn next_id(len: usize) -> Result<u32, Refusal> {
     }
 }
 
-/// The nodes in discovery order double as the queue of nodes left to expand.
-struct GraphBuilder<N, E> {
+/// The most nodes in a `Batch`.
+const BATCH: usize = 1 << 12;
+
+/// A graph that the solver explores in batches, for example to prepare something for the next nodes or
+/// to use several threads. [`Graph::explore`] is simpler if it needs neither.
+///
+/// ```
+/// # use dp_tables::{AtomicFlag, GraphBuilder, Outcomes::Single, memory::MemoryBudget};
+/// # let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
+/// let mut graph = GraphBuilder::new(1_u32, 100, &memory, &stop)?;
+/// while let Some(batch) = graph.next_batch() {
+///     batch.expand(|node| (2 * node..2 * node + 2).filter(|&to| to <= 20).map(|to| Single((to, ()))))?;
+/// }
+/// assert_eq!(graph.finish().node_count(), 20);
+/// # Ok::<_, dp_tables::BuildError>(())
+/// ```
+pub struct GraphBuilder<'s, N, E> {
     memory: MemoryBudget,
+    stop: &'s AtomicFlag,
+    /// In the order in which they were found. Those without moves in `moves` are not expanded yet.
     nodes: Buffer<N>,
     node_map: NodeMap<N>,
     edges: Buffer<E>,
@@ -244,12 +260,92 @@ struct GraphBuilder<N, E> {
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
     limit: usize,
+    /// Whether a batch has begun to expand and not ended, or returned an error.
+    poisoned: bool,
 }
 
-impl<N: Node, E> GraphBuilder<N, E> {
-    fn new(root: N, limit: usize, memory: &MemoryBudget) -> Result<Self, Refusal> {
+/// The next nodes that a solver expands.
+///
+/// It borrows the graph and `expand` consumes it, so the moves of a node cannot be added twice or to
+/// another node. If it is dropped, the next batch has the same nodes.
+#[must_use]
+pub struct Batch<'a, 's, N, E> {
+    graph: &'a mut GraphBuilder<'s, N, E>,
+}
+
+impl<N: Node, E> Batch<'_, '_, N, E> {
+    /// In the order in which the graph found them.
+    pub fn nodes(&self) -> &[N] {
+        let nodes = self.graph.pending();
+        &nodes[..nodes.len().min(BATCH)]
+    }
+
+    /// Add the moves that `expand` returns for each node. This calls `expand` in parallel. The moves of a
+    /// node must all be different.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::expand_with`].
+    pub fn expand<R>(self, expand: impl Fn(N) -> R + Sync) -> Result<(), BuildError>
+    where
+        R: Send + IntoIterator<Item = Outcomes<(N, E)>>,
+    {
+        self.expand_with(expand, Ok)
+    }
+
+    /// Call `expand` for each node in parallel. Then call `append` for each result, one after the other
+    /// in the order of the nodes. It returns the moves of the node, which must all be different, and it
+    /// can store other data.
+    ///
+    /// The budget does not count what a result allocates until its moves are in the graph.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Interrupted`] if `stop` is set before or after the calls of `expand`, or after
+    /// the moves of any node. This takes priority over an error with the same node.
+    /// Returns the errors of `append`. The graph is refused with [`Refusal::TooManyNodes`] on discovering
+    /// more nodes than the limit, or [`Refusal::TooLarge`] if the node or edge count would exceed
+    /// `u32::MAX`.
+    ///
+    /// The graph cannot be used after an error.
+    pub fn expand_with<R: Send, M: IntoIterator<Item = Outcomes<(N, E)>>>(
+        self,
+        expand: impl Fn(N) -> R + Sync,
+        mut append: impl FnMut(R) -> Result<M, BuildError>,
+    ) -> Result<(), BuildError> {
+        use rayon::prelude::*;
+        self.graph.poisoned = true;
+        check_stop(self.graph.stop)?;
+        let nodes = self.nodes();
+        let mut results = self.graph.memory.buffer(nodes.len())?;
+        results.par_extend(nodes.par_iter().map(|&node| expand(node)));
+        let graph = self.graph;
+        check_stop(graph.stop)?;
+        for result in results.drain(..) {
+            let added = append(result).and_then(|row| graph.push_row(row));
+            check_stop(graph.stop)?;
+            added?;
+        }
+        graph.poisoned = false;
+        Ok(())
+    }
+}
+
+impl<'s, N: Node, E> GraphBuilder<'s, N, E> {
+    /// A graph with only the root. The graph keeps a clone of `memory`, as in [`Graph::explore`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BuildError::Interrupted`] if `stop` is set, and refuses a `limit` of 0.
+    pub fn new(
+        root: N,
+        limit: usize,
+        memory: &MemoryBudget,
+        stop: &'s AtomicFlag,
+    ) -> Result<Self, BuildError> {
+        check_stop(stop)?;
         if limit == 0 {
-            return Err(Refusal::TooManyNodes);
+            return Err(Refusal::TooManyNodes.into());
         }
         let first = (root, NodeId(0));
         let node_map = NodeMap {
@@ -259,13 +355,29 @@ impl<N: Node, E> GraphBuilder<N, E> {
         };
         Ok(Self {
             memory: memory.clone(),
+            stop,
             nodes: memory.collect([root].into_iter())?,
             node_map,
             edges: memory.buffer(0)?,
             moves: NodeMoves::new(memory, 0, 0)?,
             last: first,
             limit,
+            poisoned: false,
         })
+    }
+
+    /// The next nodes to expand, or `None` if all nodes have their moves.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an earlier batch returned an error.
+    pub fn next_batch(&mut self) -> Option<Batch<'_, 's, N, E>> {
+        self.assert_usable();
+        (!self.pending().is_empty()).then_some(Batch { graph: self })
+    }
+
+    fn assert_usable(&self) {
+        assert!(!self.poisoned, "an earlier batch returned an error");
     }
 
     fn pending(&self) -> &[N] {
@@ -275,27 +387,28 @@ impl<N: Node, E> GraphBuilder<N, E> {
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
-            let ids = &self.node_map.ids;
-            if ids.len() == ids.capacity() && !ids.contains_key(&to) {
-                self.grow_node_map()?;
-            }
-            let id = match self.node_map.ids.entry(to) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    if self.nodes.len() >= self.limit {
-                        return Err(Refusal::TooManyNodes);
-                    }
-                    let id = NodeId(next_id(self.nodes.len())?);
-                    self.nodes.push_or_grow(to)?;
-                    entry.insert(id);
-                    id
-                }
+            let id = match self.node_map.ids.get(&to) {
+                Some(&id) => id,
+                None => self.add_node(to)?,
             };
             self.last = (to, id);
         }
         let id = EdgeId(next_id(self.edges.len())?);
         self.edges.push_or_grow(edge)?;
         Ok((self.last.1, id))
+    }
+
+    fn add_node(&mut self, node: N) -> Result<NodeId, Refusal> {
+        if self.nodes.len() >= self.limit {
+            return Err(Refusal::TooManyNodes);
+        }
+        let id = NodeId(next_id(self.nodes.len())?);
+        if self.node_map.ids.len() == self.node_map.ids.capacity() {
+            self.grow_node_map()?;
+        }
+        self.nodes.push_or_grow(node)?;
+        self.node_map.ids.insert(node, id);
+        Ok(id)
     }
 
     #[cold]
@@ -308,7 +421,10 @@ impl<N: Node, E> GraphBuilder<N, E> {
         Ok(())
     }
 
-    fn push_row(&mut self, row: impl Iterator<Item = Outcomes<(N, E)>>) -> Result<(), Refusal> {
+    fn push_row(
+        &mut self,
+        row: impl IntoIterator<Item = Outcomes<(N, E)>>,
+    ) -> Result<(), BuildError> {
         for outcomes in row {
             let numbered = match outcomes {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
@@ -319,7 +435,12 @@ impl<N: Node, E> GraphBuilder<N, E> {
         Ok(self.moves.finish_node()?)
     }
 
-    fn finish(mut self) -> Graph<N, E> {
+    /// # Panics
+    ///
+    /// Panics if a node is not expanded, or if a batch returned an error.
+    pub fn finish(mut self) -> Graph<N, E> {
+        self.assert_usable();
+        assert!(self.pending().is_empty(), "a node is not expanded");
         self.nodes.shrink_to_fit();
         self.edges.shrink_to_fit();
         self.moves.shrink_to_fit();
@@ -379,8 +500,7 @@ impl<N: Node, E> Graph<N, E> {
     where
         E: PartialEq,
     {
-        check_stop(stop)?;
-        let mut graph = GraphBuilder::new(root, limit, memory)?;
+        let mut graph = GraphBuilder::new(root, limit, memory, stop)?;
         let mut found = Moves(Vec::new());
         while let Some(&node) = graph.pending().first() {
             expand(node, &mut found);
@@ -389,72 +509,6 @@ impl<N: Node, E> Graph<N, E> {
             result?;
         }
         Ok(graph.finish())
-    }
-
-    /// Expand one level at a time, calling `expand` in parallel. Then call `append` serially in
-    /// discovery order. It may store extra data and must return distinct moves for each node.
-    /// [`best_walk`](crate::Growing::best_walk) breaks ties as in [`Self::explore`].
-    ///
-    /// # Errors
-    ///
-    /// The same limits and errors apply as in [`Self::explore`]. The graph checks `stop` before
-    /// exploration, after expanding each level and after each appended row, including the last.
-    /// An error leaves any changes the callbacks made to external storage in place.
-    pub fn explore_levels<R: Send, I: Iterator<Item = Outcomes<(N, E)>>>(
-        root: N,
-        limit: usize,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-        expand: impl Fn(N) -> R + Sync,
-        mut append: impl FnMut(R) -> I,
-    ) -> Result<Self, BuildError> {
-        use rayon::prelude::*;
-        check_stop(stop)?;
-        let mut graph = GraphBuilder::new(root, limit, memory)?;
-        while !graph.pending().is_empty() {
-            let mut level = memory.buffer(graph.pending().len())?;
-            level.par_extend(graph.pending().par_iter().map(|&node| expand(node)));
-            check_stop(stop)?;
-            for row in level.drain(..) {
-                let result = graph.push_row(append(row));
-                check_stop(stop)?;
-                result?;
-            }
-        }
-        Ok(graph.finish())
-    }
-
-    /// A graph that the solver has explored itself, for example with several threads. The first node is
-    /// the root. A move leads to the node with its number. The moves of a node must all be different.
-    pub fn from_moves(
-        nodes: Vec<N>,
-        all: Vec<Vec<Outcomes<(u32, E)>>>,
-        memory: &MemoryBudget,
-    ) -> Result<Self, OutOfMemory> {
-        assert_eq!(nodes.len(), all.len());
-        let outcomes = all.iter().flatten().flat_map(Outcomes::as_slice);
-        let mut edges = memory.buffer(outcomes.count())?;
-        let mut add = |(to, edge)| {
-            assert!((to as usize) < nodes.len(), "a move leads to no node");
-            edges.push(edge);
-            (NodeId(to), EdgeId(edges.len() as u32 - 1))
-        };
-        let count = all.iter().map(Vec::len).sum();
-        let mut moves = NodeMoves::new(memory, nodes.len(), count)?;
-        for of_node in all {
-            moves.push(of_node.into_iter().map(|outcomes| outcomes.map(&mut add)))?;
-        }
-        let ids = (0..nodes.len() as u32).map(NodeId);
-        let parts = Parts {
-            node_map: NodeMap::collect(memory, nodes.iter().copied().zip(ids))?,
-            nodes: memory.collect(nodes.into_iter())?,
-            edges,
-            moves,
-            memory: memory.clone(),
-        };
-        Ok(Self {
-            parts: Arc::new(parts),
-        })
     }
 
     /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
@@ -591,7 +645,8 @@ mod tests {
     #[test]
     fn the_edge_count_must_fit_after_insertion() {
         let memory = MemoryBudget::new(1 << 10);
-        let mut graph = GraphBuilder::new((), 1, &memory).unwrap();
+        let stop = crate::AtomicFlag::new();
+        let mut graph = GraphBuilder::new((), 1, &memory, &stop).unwrap();
         // Unit edges let us exercise the actual limit without allocating storage for them.
         graph.edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
         let edge = ((), ());

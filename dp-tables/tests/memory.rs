@@ -2,8 +2,8 @@
 //! compares, at every allocation, what is allocated with what the budget has given out. If a step has
 //! allocated more, it prints the lines that hold the memory.
 use dp_tables::{
-    AtomicFlag, BuildError, Capped, Encoding, FourPoints, Graph, MoveStorage, Points, Scratch, all,
-    from_root, memory::MemoryBudget, one_if,
+    AtomicFlag, BuildError, Capped, Encoding, FourPoints, Graph, GraphBuilder, MoveStorage,
+    Outcomes, Points, Scratch, all, from_root, memory::MemoryBudget, one_if,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::{
@@ -153,6 +153,7 @@ struct Case {
     scratch: usize,
     merge: bool,
     limit: usize,
+    batches: bool,
 }
 
 impl Case {
@@ -174,16 +175,64 @@ impl Case {
             scratch: 1 << rng.random_range(8..=26),
             merge: rng.random(),
             limit: 1 << rng.random_range(10..=24),
+            batches: rng.random(),
         }
     }
 
-    /// The most bytes that a step may leave uncounted. Each thread can have the moves of one node, and
-    /// each layer has some fixed parts.
-    fn slack(self) -> usize {
-        let rows = std::thread::available_parallelism().map_or(1, usize::from) + 1;
-        let moves = self.moves.saturating_sub(12) as usize;
-        let layers = usize::from(self.budget.saturating_sub(60));
-        SLACK + 64 * rows * moves + 300 * layers
+    /// The most bytes that a step may leave uncounted.
+    fn slack(self, step: &str) -> usize {
+        // Each thread, and the one that waits for them, can have lists with the moves of one node.
+        // `earns` needs the most, about 64 bytes for each move.
+        let threads = std::thread::available_parallelism().map_or(1, usize::from) + 1;
+        let mut rows = 64 * threads;
+        if step == "explore" && self.batches {
+            // `Batch::expand` does not count the rows of a batch.
+            rows += self.nodes as usize * size_of::<Outcomes<(u32, Move)>>();
+        }
+        // A layer takes 72 bytes in every copy of a plan. `steps` has several copies at once. `fill`
+        // needs the most, about 270 bytes for each layer.
+        SLACK + rows * self.moves as usize + 300 * usize::from(self.budget)
+    }
+
+    /// The moves of a node, which are all different. The first one makes every node reachable.
+    fn moves(self, node: u32) -> Vec<(u32, Move)> {
+        let mut rng = StdRng::seed_from_u64(self.seed << 32 | u64::from(node));
+        let mut moves = Vec::with_capacity(self.moves as usize);
+        for i in 0..self.moves {
+            let to = if i == 0 {
+                (node + 1) % self.nodes
+            } else {
+                rng.random_range(0..self.nodes)
+            };
+            let edge = Move {
+                cost: rng.random_range(1..=9),
+                cover: rng.random_range(0..=40),
+                gain: rng.random_range(0..100),
+            };
+            if !moves.contains(&(to, edge)) {
+                moves.push((to, edge));
+            }
+        }
+        moves
+    }
+
+    fn explore(
+        self,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
+    ) -> Result<Graph<u32, Move>, BuildError> {
+        if self.batches {
+            let mut graph = GraphBuilder::new(0, usize::MAX, memory, stop)?;
+            while let Some(batch) = graph.next_batch() {
+                batch.expand(|node| self.moves(node).into_iter().map(Outcomes::Single))?;
+            }
+            return Ok(graph.finish());
+        }
+        Graph::explore(0, usize::MAX, memory, stop, |node, out| {
+            for (to, edge) in self.moves(node) {
+                out.to(to, edge);
+            }
+        })
     }
 
     /// Take every step, or stop at the first one that the budget refuses.
@@ -195,25 +244,7 @@ impl Case {
         steps: &mut Vec<(&'static str, usize)>,
     ) -> Result<(), BuildError> {
         let stop = AtomicFlag::new();
-        let mut rng = StdRng::seed_from_u64(self.seed);
-        let mut graph = step(steps, "explore", || {
-            Graph::explore(0_u32, usize::MAX, memory, &stop, |node, out| {
-                // The first move makes every node reachable.
-                for i in 0..self.moves {
-                    let to = if i == 0 {
-                        (node + 1) % self.nodes
-                    } else {
-                        rng.random_range(0..self.nodes)
-                    };
-                    let edge = Move {
-                        cost: rng.random_range(1..=9),
-                        cover: rng.random_range(0..=40),
-                        gain: rng.random_range(0..100),
-                    };
-                    out.to(to, edge);
-                }
-            })
-        })?;
+        let mut graph = step(steps, "explore", || self.explore(memory, &stop))?;
         if self.merge {
             graph = step(steps, "merge_equal", || graph.merge_equal())?;
         }
@@ -267,7 +298,7 @@ impl Case {
         result
     }
 
-    fn run(self, limit: usize) -> Vec<(&'static str, usize)> {
+    fn run(self, limit: usize) -> (Vec<(&'static str, usize)>, Result<(), BuildError>) {
         let memory = MemoryBudget::new(limit);
         let mut steps = Vec::with_capacity(32);
         *WATCHED.write().unwrap() = Some(Watched {
@@ -289,7 +320,7 @@ impl Case {
         );
         assert_eq!(memory.left(), limit, "everything was freed");
         *WATCHED.write().unwrap() = None;
-        steps
+        (steps, result)
     }
 }
 
@@ -300,14 +331,14 @@ struct Move {
     gain: i32,
 }
 
-/// What does not grow with the graph: the work of the threads, the parts of each object, and the
-/// layers of the plans. This is enough for all random cases.
+/// The parts of each object, and what the threads need.
 const SLACK: usize = 32 << 10;
 
 #[test]
 fn every_allocation_that_grows_is_counted() {
     // The first case also allocates what the threads keep.
-    Case::random(0, 1000).run(usize::MAX);
+    let _ = Case::random(0, 1000).run(usize::MAX);
+    let mut most: BTreeMap<&str, usize> = BTreeMap::new();
     let mut worst: BTreeMap<&str, (usize, Case, usize)> = BTreeMap::new();
     let random = (0..600).map(|seed| Case::random(seed, [10, 100, 1000][seed as usize / 200]));
     // Many moves for each node, and many layers.
@@ -317,15 +348,26 @@ fn every_allocation_that_grows_is_counted() {
         budget: if seed < 3 { 20 } else { 1000 },
         demand: 200,
         scratch: 1 << 26,
+        batches: seed % 2 == 0,
         ..Case::random(seed, 1000)
     });
+    let large: Vec<_> = large.collect();
+    for case in &large {
+        assert_eq!(
+            case.run(usize::MAX).1,
+            Ok(()),
+            "{case:?} does not take every step"
+        );
+    }
     for case in random.chain(large) {
         // The second budget is often too small.
         for limit in [usize::MAX, case.limit] {
-            for (name, uncounted) in case.run(limit) {
+            for (name, uncounted) in case.run(limit).0 {
+                let most = most.entry(name).or_default();
+                *most = uncounted.max(*most);
                 let entry = worst.entry(name).or_insert((uncounted, case, limit));
                 let over =
-                    |uncounted: usize, case: Case| uncounted as isize - case.slack() as isize;
+                    |uncounted: usize, case: Case| uncounted as isize - case.slack(name) as isize;
                 if over(uncounted, case) > over(entry.0, entry.1) {
                     *entry = (uncounted, case, limit);
                 }
@@ -335,10 +377,12 @@ fn every_allocation_that_grows_is_counted() {
     let mut failed = false;
     for (name, (uncounted, case, limit)) in worst {
         println!(
-            "{name:26} did not count {:8.1} KiB",
-            uncounted as f64 / 1024.
+            "{name:26} did not count up to {:8.1} KiB. Closest to its limit: {:8.1} of {:8.1} KiB",
+            most[name] as f64 / 1024.,
+            uncounted as f64 / 1024.,
+            case.slack(name) as f64 / 1024.
         );
-        if uncounted <= case.slack() {
+        if uncounted <= case.slack(name) {
             continue;
         }
         failed = true;
@@ -347,7 +391,7 @@ fn every_allocation_that_grows_is_counted() {
             step: name,
             ..Sites::default()
         });
-        case.run(limit);
+        let _ = case.run(limit);
         let sites = SITES.lock().unwrap().take();
         let mut sites: Vec<_> = sites.unwrap().worst.into_iter().collect();
         sites.sort_by_key(|&(_, size)| std::cmp::Reverse(size));
