@@ -267,9 +267,9 @@ fn check_expansion(adversarial: bool) {
                 }
             }
         }
-        let mut trace = Trace::new();
+        let mut trace = Trace::new(&MemoryBudget::unlimited());
         let recorded = trace.record(&labels, Label::entry).unwrap();
-        let result = expansion.block(&recorded).unwrap();
+        let result = expansion.block(std::slice::from_ref(&recorded)).unwrap();
         let result: Vec<_> = (result.concat().iter())
             .map(|v| (v.state(), v.parent, v.action.unwrap(), v.upper))
             .collect();

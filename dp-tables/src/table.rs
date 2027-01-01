@@ -1,15 +1,14 @@
 //! From a plan to the values.
 use crate::{
     AtomicFlag, BuildError, Complete, Encoding, Interrupted, NoWalk, Node, OneScore, Outcomes,
-    Points, Position, Refusal, Walk, X8,
+    Points, Position, Walk, X8,
     buffers::{Buffers, Window},
     fill::Moves,
     graph::{KnownNode, NodeId, NodeMap, unique_number},
     layout::{Layer, Layout, Strip},
-    memory::vec_bytes,
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, vec_bytes},
     stages::{Layers, Move, Packed, highest_costs},
 };
-use bytemuck::allocation::try_zeroed_vec;
 use rayon::prelude::*;
 use std::{
     cmp::Reverse,
@@ -28,6 +27,8 @@ pub struct Estimate {
     pub shared_bytes: usize,
     /// Everything during the fill: cells, moves, buffers and the shared parts.
     pub peak_bytes: usize,
+    /// What `Plan::reserve` allocates.
+    pub reserve_bytes: usize,
     /// The cells of each row times its moves.
     pub updates: u64,
     /// The most budget that a lookup adds because layers share cells.
@@ -68,14 +69,14 @@ impl NodeLayers {
 pub(crate) struct Rows<N> {
     pub node_map: Arc<NodeMap<N>>,
     /// Where each node is, or `None` if no walk in the scope reaches it.
-    pub places: Vec<Option<Place>>,
+    pub places: Buffer<Option<Place>>,
     /// The node whose moves each row has, in the order in which the rows are filled.
-    pub nodes: Vec<NodeId>,
+    pub nodes: Buffer<NodeId>,
     /// The highest layer that a node of each row needs.
-    pub last: Vec<u16>,
+    pub last: Buffer<u16>,
     /// The rows in the order in which the cells are stored, in descending order of `last`. The rows that
     /// a layer needs then come first.
-    pub stored: Vec<u32>,
+    pub stored: Buffer<u32>,
     /// A different number for every shape. Lookups compare it with `Place::shape`.
     shape: u32,
 }
@@ -84,32 +85,38 @@ impl<N: Node> Rows<N> {
     /// Each node reads the row of its owner, which has the same shift. The rows are filled in this
     /// `order` of their nodes.
     pub fn new(
+        memory: &MemoryBudget,
         node_map: &Arc<NodeMap<N>>,
         owners: &[NodeId],
         node_layers: &[Option<NodeLayers>],
-        order: impl Iterator<Item = NodeId>,
-    ) -> Self {
+        order: impl Iterator<Item = NodeId> + Clone,
+    ) -> Result<Self, OutOfMemory> {
         let has_row = |&node: &NodeId| {
             let id = node.0 as usize;
             owners[id] == node && node_layers[id].is_some()
         };
-        let nodes: Vec<_> = order.filter(has_row).collect();
-        let mut own = vec![0; owners.len()];
+        let order = order.filter(has_row);
+        let mut nodes = memory.buffer(order.clone().count())?;
+        order.for_each(|node| nodes.push(node));
+        let mut own = memory.zeroed::<usize>(owners.len())?;
         for (row, &NodeId(node)) in nodes.iter().enumerate() {
             own[node as usize] = row;
         }
         let row = |&NodeId(owner): &NodeId| own[owner as usize];
-        let mut last = vec![0; nodes.len()];
+        let mut last = memory.zeroed::<u16>(nodes.len())?;
         for (owner, layers) in owners.iter().zip(node_layers) {
             if let Some(layers) = layers {
                 let last = &mut last[row(owner)];
                 *last = layers.last.max(*last);
             }
         }
-        let mut stored: Vec<_> = (0..nodes.len() as u32).collect();
+        let mut stored = memory.collect(0..nodes.len() as u32)?;
+        // The sort copies up to all of the rows.
+        let sorting = memory.reserve(stored.bytes())?;
         stored.sort_by_key(|&row| Reverse(last[row as usize]));
-        let mut indices = vec![0; nodes.len()];
-        for (index, &row) in (0..).zip(&stored) {
+        drop(sorting);
+        let mut indices = memory.zeroed(nodes.len())?;
+        for (index, &row) in (0..).zip(stored.iter()) {
             indices[row as usize] = index;
         }
         let shape = unique_number();
@@ -120,14 +127,14 @@ impl<N: Node> Rows<N> {
                 shape,
             })
         });
-        Self {
+        Ok(Self {
             node_map: Arc::clone(node_map),
-            places: places.collect(),
+            places: memory.collect(places)?,
             nodes,
             last,
             stored,
             shape,
-        }
+        })
     }
 
     pub fn bytes(&self) -> usize {
@@ -139,7 +146,7 @@ impl<N: Node> Rows<N> {
             stored,
             shape: _,
         } = self;
-        let lists = vec_bytes(places) + vec_bytes(nodes) + vec_bytes(last) + vec_bytes(stored);
+        let lists = places.bytes() + nodes.bytes() + last.bytes() + stored.bytes();
         // The rows are in an `Arc`, so they have an allocation of their own.
         size_of::<Self>() + lists
     }
@@ -197,6 +204,9 @@ pub struct Plan<N, C: Encoding> {
     pub(crate) window: Arc<OnceLock<Window>>,
     /// See `Plan::task_cells`.
     pub(crate) task_cells: usize,
+    /// The memory of the graph. It does not count `layout`, which has a few numbers for each amount of
+    /// budget, or what `window` uses for a moment, which is 2 bytes for each row.
+    pub(crate) memory: MemoryBudget,
 }
 
 // `derive` would ask for `N: Clone`.
@@ -212,6 +222,7 @@ impl<N, C: Encoding> Clone for Plan<N, C> {
             most_demand: self.most_demand,
             window: Arc::clone(&self.window),
             task_cells: self.task_cells,
+            memory: self.memory.clone(),
         }
     }
 }
@@ -239,7 +250,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     pub fn estimate(&self) -> Estimate {
         let size = size_of::<C::Cell>();
         let cells = self.layout.group_cells().fold(0, usize::saturating_add);
-        let headers = self.layout.group_count(self.layers.count) * size_of::<Vec<C::Cell>>();
+        let headers = self.layout.group_count(self.layers.count) * size_of::<Buffer<C::Cell>>();
         let own_bytes = (cells.saturating_mul(size)).saturating_add(headers + self.layout.bytes());
         let shared_bytes = self.rows.bytes();
         let buffers = if self.needs_buffers() {
@@ -248,12 +259,13 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         } else {
             0
         };
-        let others = buffers.saturating_add(self.moves.bytes() + shared_bytes);
+        let reserve_bytes = own_bytes.saturating_add(buffers);
         Estimate {
             cells,
             own_bytes,
             shared_bytes,
-            peak_bytes: own_bytes.saturating_add(others),
+            peak_bytes: reserve_bytes.saturating_add(self.moves.bytes() + shared_bytes),
+            reserve_bytes,
             updates: self.updates(self.layers.count),
             budget_rounding: self.layout.shared.get() - 1,
         }
@@ -268,13 +280,17 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 
     /// Allocate everything that the fill needs. After this only the flag can end the fill, so the
     /// solver can drop the graph and the other plans.
-    pub fn reserve(&self) -> Result<Reserved<N, C>, Refusal> {
+    pub fn reserve(&self) -> Result<Reserved<N, C>, OutOfMemory> {
         let mut buffers = self.empty_buffers();
         if let Some(buffers) = &mut buffers {
-            buffers.reserve(&self.layout)?;
+            buffers.reserve(&self.memory, &self.layout)?;
         }
+        let groups = self.new_groups(0..self.layout.group_count(self.layers.count))?;
+        let mut table = self.empty_table()?;
+        table.groups.try_reserve_exact(groups.len())?;
         Ok(Reserved {
-            groups: self.new_groups(0..self.layout.group_count(self.layers.count))?,
+            table,
+            groups,
             buffers,
             plan: self.clone(),
         })
@@ -285,24 +301,26 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     /// # Panics
     ///
     /// Panics if amounts of budget share cells, because the crate cannot find a walk then.
-    pub fn into_growing(self) -> Growing<N, C> {
+    pub fn into_growing(self) -> Result<Growing<N, C>, OutOfMemory> {
         assert!(!self.layout.is_shared(), "amounts of budget share cells");
-        Growing {
-            table: self.empty_table(),
+        Ok(Growing {
+            table: self.empty_table()?,
             buffers: self.empty_buffers(),
             plan: self,
-        }
+        })
     }
 
-    fn empty_table(&self) -> Table<N, C> {
-        Table {
+    fn empty_table(&self) -> Result<Table<N, C>, OutOfMemory> {
+        let groups = self.layout.group_count(self.layers.count) * size_of::<Buffer<C::Cell>>();
+        Ok(Table {
+            _counted: self.memory.reserve(self.layout.bytes() + groups)?,
             cells: self.cells,
             rows: Arc::clone(&self.rows),
             layout: self.layout.clone(),
             most_demand: self.most_demand,
             groups: Vec::new(),
             filled: 0,
-        }
+        })
     }
 
     fn empty_buffers(&self) -> Option<Buffers<C::Cell>> {
@@ -335,19 +353,17 @@ impl<N: Node, C: Encoding> Plan<N, C> {
     }
 
     /// The memory for the cells of these groups of layers.
-    fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Vec<C::Cell>>, Refusal> {
+    fn new_groups(&self, groups: Range<usize>) -> Result<Vec<Buffer<C::Cell>>, OutOfMemory> {
         let cells = self.layout.group_cells();
+        // The operating system zeroes new memory when a thread first writes to it, so the threads
+        // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
+        let zeroed = !self.needs_buffers() && cfg!(not(target_family = "wasm"));
         let group = |cells: usize| {
-            let bytes = cells.checked_mul(size_of::<C::Cell>());
-            bytes.ok_or(Refusal::TooLarge)?;
-            // The operating system zeroes new memory when a thread first writes to it, so the threads
-            // that fill the rows share that work. In WebAssembly the allocator would write the zeros.
-            if !self.needs_buffers() && cfg!(not(target_family = "wasm")) {
-                return try_zeroed_vec(cells).map_err(|()| Refusal::OutOfMemory);
+            if zeroed {
+                self.memory.zeroed(cells)
+            } else {
+                self.memory.buffer(cells)
             }
-            let mut group = Vec::new();
-            (group.try_reserve_exact(cells)).map_err(|_| Refusal::OutOfMemory)?;
-            Ok(group)
         };
         cells
             .take(groups.end)
@@ -415,8 +431,9 @@ impl<N: Node, C: Encoding> Plan<N, C> {
 /// The memory of a table and what the fill reads.
 pub struct Reserved<N, C: Encoding> {
     plan: Plan<N, C>,
+    table: Table<N, C>,
     /// Empty, with the memory for the cells.
-    groups: Vec<Vec<C::Cell>>,
+    groups: Vec<Buffer<C::Cell>>,
     pub(crate) buffers: Option<Buffers<C::Cell>>,
 }
 
@@ -425,11 +442,10 @@ impl<N: Node, C: Encoding> Reserved<N, C> {
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<N, C>, Interrupted> {
         let Self {
             plan,
+            mut table,
             groups,
             mut buffers,
         } = self;
-        let mut table = plan.empty_table();
-        table.groups.reserve_exact(groups.len());
         table.fill(&plan, plan.layers.count, groups, buffers.as_mut(), stop)?;
         Ok(table)
     }
@@ -450,9 +466,11 @@ pub struct Table<N, C: Encoding> {
     pub(crate) most_demand: usize,
     /// The cells of each group of layers. Each group has its own allocation, so freeing the last ones
     /// does not move the others.
-    groups: Vec<Vec<C::Cell>>,
+    groups: Vec<Buffer<C::Cell>>,
     /// The number of layers that are filled.
     filled: usize,
+    /// The memory of `layout` and of the list of the groups.
+    _counted: Reservation,
 }
 
 /// What a table says about the complete walks from a position.
@@ -591,7 +609,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
     pub fn own_bytes(&self) -> usize {
         self.layout.bytes()
             + vec_bytes(&self.groups)
-            + self.groups.iter().map(vec_bytes).sum::<usize>()
+            + self.groups.iter().map(Buffer::bytes).sum::<usize>()
     }
 
     /// The memory that this table shares with the other tables of its `Shape`, without the `NodeMap`,
@@ -624,7 +642,7 @@ impl<N: Node, C: Encoding> Table<N, C> {
         &mut self,
         plan: &Plan<N, C>,
         count: usize,
-        groups: Vec<Vec<C::Cell>>,
+        groups: Vec<Buffer<C::Cell>>,
         mut buffers: Option<&mut Buffers<C::Cell>>,
         stop: &AtomicFlag,
     ) -> Result<(), Interrupted> {
@@ -764,7 +782,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
             return Ok(());
         }
         if let Some(buffers) = &mut self.buffers {
-            buffers.reserve(&self.plan.layout)?;
+            buffers.reserve(&self.plan.memory, &self.plan.layout)?;
         }
         let groups = self.table.groups.len()..self.plan.layout.group_count(layers);
         let groups = self.plan.new_groups(groups)?;
@@ -809,7 +827,7 @@ impl<N: Node, C: Encoding> Growing<N, C> {
 
     /// The number of cells that are filled.
     pub fn filled_cells(&self) -> usize {
-        self.table.groups.iter().map(Vec::len).sum()
+        self.table.groups.iter().map(|group| group.len()).sum()
     }
 
     /// The memory of the cells and the moves, without the parts that other tables also use.

@@ -112,13 +112,6 @@ impl PooledQualityBound {
         matches!(self.bound, BuiltBound::Table(_))
     }
 
-    pub(in crate::tropical) fn bytes(&self) -> usize {
-        match &self.bound {
-            BuiltBound::Table(table) => table.bytes(),
-            BuiltBound::SearchWithoutTable => 0,
-        }
-    }
-
     pub(super) fn ceiling(&self) -> Ceiling {
         self.ceiling
     }

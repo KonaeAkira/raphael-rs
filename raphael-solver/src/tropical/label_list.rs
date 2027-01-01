@@ -1,0 +1,174 @@
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
+
+/// A list that grows without moving its labels. A growing `Vec` holds its old and its new
+/// buffer while it copies, and then up to half of the new one is unused.
+///
+/// Only the last chunk can have room for more labels, and no chunk is empty.
+pub struct LabelList<L> {
+    chunks: Vec<Buffer<L>>,
+    memory: MemoryBudget,
+}
+
+impl<L> LabelList<L> {
+    pub fn new(memory: &MemoryBudget) -> Self {
+        Self {
+            chunks: Vec::new(),
+            memory: memory.clone(),
+        }
+    }
+
+    const FIRST_CHUNK: usize = 16;
+    const LARGEST_CHUNK: usize = 1 << 15;
+    /// The number of chunks before the second one of the largest size.
+    const GROWING_CHUNKS: usize = (Self::LARGEST_CHUNK / Self::FIRST_CHUNK).ilog2() as usize + 2;
+
+    /// The index of the first label of a chunk. Each chunk is as large as all chunks before it, up
+    /// to `LARGEST_CHUNK`.
+    fn start(chunk: usize) -> usize {
+        match chunk {
+            0 => 0,
+            _ if chunk < Self::GROWING_CHUNKS => Self::FIRST_CHUNK << (chunk - 1),
+            _ => (chunk + 2 - Self::GROWING_CHUNKS) * Self::LARGEST_CHUNK,
+        }
+    }
+
+    fn size(chunk: usize) -> usize {
+        Self::start(chunk + 1) - Self::start(chunk)
+    }
+
+    pub fn capacity(&self) -> usize {
+        Self::start(self.chunks.len())
+    }
+
+    /// The number of labels for which there is memory after `add_chunk`.
+    pub fn next_capacity(&self) -> usize {
+        Self::start(self.chunks.len() + 1)
+    }
+
+    /// Whether `push` needs another chunk.
+    #[inline]
+    pub fn is_full(&self) -> bool {
+        self.chunks.last().is_none_or(Buffer::is_full)
+    }
+
+    pub fn memory(&self) -> &MemoryBudget {
+        &self.memory
+    }
+
+    /// Return the labels and leave an empty list.
+    pub fn take(&mut self) -> Self {
+        let empty = Self::new(&self.memory);
+        std::mem::replace(self, empty)
+    }
+
+    pub fn count(&self) -> usize {
+        match self.chunks.last() {
+            Some(last) => Self::start(self.chunks.len() - 1) + last.len(),
+            None => 0,
+        }
+    }
+
+    pub fn chunks(&self) -> impl Iterator<Item = &[L]> {
+        self.chunks.iter().map(|chunk| &**chunk)
+    }
+
+    #[inline]
+    pub fn get(&self, index: usize) -> &L {
+        if index < Self::LARGEST_CHUNK {
+            let chunk = (index / Self::FIRST_CHUNK).checked_ilog2();
+            let chunk = chunk.map_or(0, |log| log as usize + 1);
+            &self.chunks[chunk][index - Self::start(chunk)]
+        } else {
+            let chunk = index / Self::LARGEST_CHUNK + Self::GROWING_CHUNKS - 2;
+            &self.chunks[chunk][index % Self::LARGEST_CHUNK]
+        }
+    }
+
+    /// Panics if the list is full.
+    #[inline]
+    pub fn push(&mut self, label: L) {
+        let last = self.chunks.last_mut();
+        (last.expect("a list that is not full has a chunk")).push(label);
+    }
+
+    /// Get memory for more labels. The list must be full.
+    pub fn add_chunk(&mut self) -> Result<(), OutOfMemory> {
+        self.chunks.try_reserve(1)?;
+        let chunk = self.memory.buffer(Self::size(self.chunks.len()))?;
+        self.chunks.push(chunk);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn push_or_grow(&mut self, label: L) {
+        if self.is_full() {
+            self.add_chunk().unwrap();
+        }
+        self.push(label);
+    }
+
+    /// Remove labels without allocating memory. The others keep their order and move to the first
+    /// chunks, and the empty chunks are freed.
+    pub fn retain(&mut self, mut keep: impl FnMut(&L) -> bool) {
+        let mut to = 0;
+        for from in 0..self.chunks.len() {
+            self.chunks[from].retain(&mut keep);
+            while to < from {
+                let (before, after) = self.chunks.split_at_mut(from);
+                let (target, source) = (&mut before[to], &mut after[0]);
+                let room = Self::size(to) - target.len();
+                let moved = room.min(source.len());
+                target.extend(source.drain(..moved));
+                if target.len() < Self::size(to) {
+                    break;
+                }
+                to += 1;
+            }
+        }
+        self.chunks.truncate(to + 1);
+        self.chunks.pop_if(|chunk| chunk.is_empty());
+    }
+}
+
+#[test]
+fn a_list_keeps_its_order_and_wastes_little() {
+    // The list fills several chunks of the largest size.
+    let total = 3 * LabelList::<u32>::LARGEST_CHUNK as u32 + 5;
+    const MOST: usize = 1 << 20;
+    let filled = || {
+        let memory = MemoryBudget::new(MOST);
+        let mut list = LabelList::new(&memory);
+        for label in 0..total {
+            list.push_or_grow(label);
+        }
+        (list, memory)
+    };
+    let check = |list: &LabelList<u32>, memory: &MemoryBudget, expected: &[u32]| {
+        assert_eq!(list.count(), expected.len());
+        assert!(list.chunks().flatten().eq(expected));
+        assert!((0..expected.len()).all(|i| list.get(i) == &expected[i]));
+        let bytes = MOST - memory.left();
+        assert!(bytes <= size_of::<u32>() * (2 * expected.len()).max(16));
+    };
+    let (full, memory) = filled();
+    check(&full, &memory, &(0..total).collect::<Vec<_>>());
+    let keep: [fn(u32) -> bool; 6] = [
+        |_| true,
+        |_| false,
+        |i| i % 3 == 0,
+        |i| i < 40,
+        |i| i > 90_000,
+        |i| i.wrapping_mul(2_654_435_761) >> 31 == 0,
+    ];
+    for keep in keep {
+        let (mut list, memory) = filled();
+        list.retain(|&label| keep(label));
+        let mut expected: Vec<u32> = (0..total).filter(|&label| keep(label)).collect();
+        check(&list, &memory, &expected);
+        for label in 0..100 {
+            list.push_or_grow(label);
+            expected.push(label);
+        }
+        check(&list, &memory, &expected);
+    }
+}

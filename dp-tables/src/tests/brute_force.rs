@@ -1,6 +1,6 @@
 //! A search that plays every walk from its first move to its last one. It uses only the types of the
 //! API, and it does not store values of nodes.
-use crate::{AtomicFlag, Complete, Cost, Cover, End, Graph, Outcomes};
+use crate::{AtomicFlag, Complete, Cost, Cover, End, Graph, Outcomes, memory::MemoryBudget};
 use rand::{Rng, rngs::StdRng};
 use std::{collections::HashSet, sync::Arc};
 
@@ -116,21 +116,27 @@ impl Problem {
     pub fn graph_of_copies(&self) -> Graph<usize, Edge> {
         let mut graph = self.graph();
         let parts = Arc::get_mut(&mut graph.parts);
-        for edge in &mut parts.unwrap().edges {
+        for edge in &mut parts.unwrap().edges[..] {
             edge.to %= self.0.len() / 2;
         }
         graph
     }
 
     pub fn graph(&self) -> Graph<usize, Edge> {
-        let graph = Graph::explore(0, self.0.len(), &AtomicFlag::new(), |node, out| {
-            for &outcomes in &self.0[node] {
-                match outcomes {
-                    Outcomes::Single(edge) => out.to(edge.to, edge),
-                    Outcomes::Worst(pair) => out.worst_of(pair.map(|edge| (edge.to, edge))),
+        let graph = Graph::explore(
+            0,
+            self.0.len(),
+            &MemoryBudget::unlimited(),
+            &AtomicFlag::new(),
+            |node, out| {
+                for &outcomes in &self.0[node] {
+                    match outcomes {
+                        Outcomes::Single(edge) => out.to(edge.to, edge),
+                        Outcomes::Worst(pair) => out.worst_of(pair.map(|edge| (edge.to, edge))),
+                    }
                 }
-            }
-        });
+            },
+        );
         graph.expect("the limit is the number of nodes")
     }
 

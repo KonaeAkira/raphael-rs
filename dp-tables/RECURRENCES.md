@@ -141,7 +141,7 @@ can share the resulting layout.
 ```rust
 let exact = reward_in_exact_steps(&graph, target)?
     .layout(&scratch)?
-    .move_storage(MoveStorage::SharedShape);
+    .move_storage(MoveStorage::SharedShape)?;
 ```
 
 Every action spends at least one step. If a two-step action cannot end
@@ -160,7 +160,7 @@ check the move comparison when scoring.
 let free_durability = exact.stand_in(|node| State {
     buffs: node.buffs.with_waste_not(0),
     ..*node
-});
+})?;
 ```
 
 At each price, `PriceGraph::for_prices` selects one of these layouts.
@@ -171,7 +171,7 @@ let plan = shape.earns(Points, |edge| {
     let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
     worths.max().expect("every edge has a way") - UNIT * edge.less_value()
 })?;
-let mut table = plan.into_growing();
+let mut table = plan.into_growing()?;
 table.extend_to(steps, stop)?;
 ```
 
@@ -211,7 +211,7 @@ let table = dp_tables::all(graph)
             })
     })?
     .layout(&Scratch {
-        bytes: TABLE_BYTES.0,
+        bytes: TABLE_BYTES,
         stop,
     })?
     .earns(FourPoints, |edge| terms.score(edge))?
@@ -305,8 +305,8 @@ estimate reachable progress ranges and orders nodes for locality.
 
 ```rust
 let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
-    .reach_group(|state| state.buffs.strip_quality_effects())
-    .node_order(|state| (state.loss, state.buffs.into_bits()));
+    .reach_group(|state| state.buffs.strip_quality_effects())?
+    .node_order(|state| (state.loss, state.buffs.into_bits()))?;
 ```
 
 #### Fill order
@@ -389,8 +389,8 @@ pair can make that move impossible.
 ## Eight standard problems
 
 These examples use the same stored graph, rule and scoring stages. For
-brevity they assume a shared `scratch`, a cancellation flag `stop` and
-inputs within the numeric limits. For a one-off problem, finish any
+brevity they assume a shared `scratch`, a `MemoryBudget` called `memory`,
+a cancellation flag `stop` and inputs within the numeric limits. For a one-off problem, finish any
 `plan` below with `plan.reserve()?.fill(stop)?`.
 
 Each move has one destination or two possible outcomes of which the
@@ -406,7 +406,7 @@ the fewest coins. An amount of zero is already solved before taking a
 coin. `one_if` below allows stopping only **after** a move.
 
 ```rust
-let graph = Graph::explore((), 1, stop, |(), out| {
+let graph = Graph::explore((), 1, &memory, stop, |(), out| {
     for &coin in coins {
         out.to((), coin);
     }
@@ -430,7 +430,7 @@ intake. Once enough protein is covered the next food may still improve
 the score.
 
 ```rust
-let graph = Graph::explore((), 1, stop, |(), out| {
+let graph = Graph::explore((), 1, &memory, stop, |(), out| {
     for &food in foods {
         out.to((), food);
     }
@@ -457,7 +457,7 @@ at most once.
 
 ```rust
 let count = u16::try_from(items.len()).map_err(|_| Refusal::TooLarge)?;
-let graph = Graph::explore(0_u16, items.len() + 1, stop, |i, out| {
+let graph = Graph::explore(0_u16, items.len() + 1, &memory, stop, |i, out| {
     if let Some(&item) = items.get(usize::from(i)) {
         out.to(i + 1, (0, 0));
         out.to(i + 1, item);
@@ -488,7 +488,7 @@ let root = (a.len(), b.len());
 if a.len().saturating_add(b.len()) > usize::from(u16::MAX) {
     return Err(Refusal::TooLarge.into());
 }
-let graph = Graph::explore(root, usize::MAX, stop, |(i, j), out| {
+let graph = Graph::explore(root, usize::MAX, &memory, stop, |(i, j), out| {
     if i > 0 {
         out.to((i - 1, j), 1);
     }
@@ -529,7 +529,7 @@ unsold share.
 use Hand::{Empty, Rest, Share};
 
 let days = u16::try_from(prices.len()).map_err(|_| Refusal::TooLarge)?;
-let graph = Graph::explore((0_u16, Empty), usize::MAX, stop, |(day, hand), out| {
+let graph = Graph::explore((0_u16, Empty), usize::MAX, &memory, stop, |(day, hand), out| {
     let Some(&price) = prices.get(usize::from(day)) else { return };
     let tomorrow = day + 1;
     match hand {
@@ -561,7 +561,7 @@ succeed within the remaining drops. The search chooses the floor and
 the adversary chooses the outcome.
 
 ```rust
-let graph = Graph::explore((eggs, floors), usize::MAX, stop, |(eggs, floors), out| {
+let graph = Graph::explore((eggs, floors), usize::MAX, &memory, stop, |(eggs, floors), out| {
     if eggs > 0 {
         for k in 1..=floors {
             out.worst_of([((eggs - 1, k - 1), ()), ((eggs, floors - k), ())]);
@@ -595,7 +595,7 @@ charging spends positive time.
 
 ```rust
 let root = (0, full);
-let graph = Graph::explore(root, usize::MAX, stop, |(town, battery), out| {
+let graph = Graph::explore(root, usize::MAX, &memory, stop, |(town, battery), out| {
     for road in roads.iter().filter(|r| r.from == town && r.energy <= battery) {
         out.to((road.to, battery - road.energy), road.time);
     }
@@ -625,7 +625,7 @@ The fee can exceed the toll. Each town appears at most once in the
 remaining fees, which gives a fill order when every toll is positive.
 
 ```rust
-let graph = Graph::explore((0_usize, 1_u32), usize::MAX, stop, |(town, seen), out| {
+let graph = Graph::explore((0_usize, 1_u32), usize::MAX, &memory, stop, |(town, seen), out| {
     for (to, &(fee, points)) in towns.iter().enumerate() {
         if town == to { continue; }
         let bit = 1_u32 << to;
@@ -729,6 +729,15 @@ impl<N, E> Shape<N, E> {
 | `estimate` | Report cells, peak table bytes and work. | Requires no cell allocation. |
 | `reserve` and `fill` | Allocate the table and compute its bounds. | The search can release the graph first. |
 | `into_growing` | Keep the moves and extend on demand. | Reuse earlier layers as the budget grows. |
+
+The graph keeps the `MemoryBudget` that it was explored with, and every
+later stage takes its memory from there. Lists and cells are counted
+exactly, and hash maps with an upper estimate. A stage that does not fit
+returns `Refusal::OutOfMemory`. `Scratch::bytes` is a lower limit for one
+table, so that a solver can try a smaller one.
+
+Two things are not counted: a few numbers for each amount of budget while
+a plan is made, and two bytes for each row while `reserve` runs.
 
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution

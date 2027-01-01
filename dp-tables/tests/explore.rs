@@ -2,6 +2,7 @@ use dp_tables::{
     AtomicFlag, BuildError, Graph,
     Outcomes::{self, Single, Worst},
     Refusal,
+    memory::MemoryBudget,
 };
 
 fn moves(node: u8) -> Vec<Outcomes<(u8, u8)>> {
@@ -18,22 +19,29 @@ fn moves(node: u8) -> Vec<Outcomes<(u8, u8)>> {
 fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
     let stop = AtomicFlag::new();
     let order = [0, 8, 3, 2, 9, 4];
-    let serial = Graph::explore(0, order.len(), &stop, |node, out| {
-        for m in moves(node) {
-            match m {
-                Single((to, edge)) => out.to(to, edge),
-                Worst(pair) => out.worst_of(pair),
+    let serial = Graph::explore(
+        0,
+        order.len(),
+        &MemoryBudget::unlimited(),
+        &stop,
+        |node, out| {
+            for m in moves(node) {
+                match m {
+                    Single((to, edge)) => out.to(to, edge),
+                    Worst(pair) => out.worst_of(pair),
+                }
             }
-        }
-        if node == 0 {
-            out.to(8, 1);
-        }
-    })
+            if node == 0 {
+                out.to(8, 1);
+            }
+        },
+    )
     .unwrap();
     let mut appended = Vec::new();
     let parallel = Graph::explore_levels(
         0,
         order.len(),
+        &MemoryBudget::unlimited(),
         &stop,
         |node| (node, moves(node)),
         |(node, row)| {
@@ -56,9 +64,21 @@ fn both_explorers_preserve_discovery_and_move_order_at_the_limit() {
 #[test]
 fn the_root_counts_towards_the_limit() {
     let stop = AtomicFlag::new();
-    let serial = Graph::<(), ()>::explore((), 0, &stop, |_, _| unreachable!());
-    let parallel =
-        Graph::<(), ()>::explore_levels((), 0, &stop, |_| unreachable!(), |()| std::iter::empty());
+    let serial = Graph::<(), ()>::explore(
+        (),
+        0,
+        &MemoryBudget::unlimited(),
+        &stop,
+        |_, _| unreachable!(),
+    );
+    let parallel = Graph::<(), ()>::explore_levels(
+        (),
+        0,
+        &MemoryBudget::unlimited(),
+        &stop,
+        |_| unreachable!(),
+        |()| std::iter::empty(),
+    );
     for result in [serial, parallel] {
         assert_eq!(
             result.err(),
@@ -69,9 +89,15 @@ fn the_root_counts_towards_the_limit() {
 
 #[test]
 fn the_second_outcome_can_exceed_the_node_limit() {
-    let graph = Graph::explore(0, 2, &AtomicFlag::new(), |_, out| {
-        out.worst_of([(1, ()), (2, ())]);
-    });
+    let graph = Graph::explore(
+        0,
+        2,
+        &MemoryBudget::unlimited(),
+        &AtomicFlag::new(),
+        |_, out| {
+            out.worst_of([(1, ()), (2, ())]);
+        },
+    );
     assert_eq!(
         graph.err(),
         Some(BuildError::Refused(Refusal::TooManyNodes))
@@ -86,7 +112,14 @@ fn the_first_excess_child_stops_the_row() {
             Single((child, ()))
         })
     };
-    let graph = Graph::explore_levels(0, 1, &AtomicFlag::new(), |_| (), row);
+    let graph = Graph::explore_levels(
+        0,
+        1,
+        &MemoryBudget::unlimited(),
+        &AtomicFlag::new(),
+        |_| (),
+        row,
+    );
     assert_eq!(
         graph.err(),
         Some(BuildError::Refused(Refusal::TooManyNodes))
@@ -100,6 +133,7 @@ fn interruption_during_expansion_skips_append() {
     let result = Graph::<(), ()>::explore_levels(
         (),
         1,
+        &MemoryBudget::unlimited(),
         &stop,
         |()| stop.set(),
         |()| {
@@ -118,6 +152,7 @@ fn interruption_on_the_last_level_skips_the_remaining_rows() {
     let result = Graph::explore_levels(
         0,
         4,
+        &MemoryBudget::unlimited(),
         &stop,
         |node| node,
         |node| {
@@ -136,7 +171,7 @@ fn interruption_on_the_last_level_skips_the_remaining_rows() {
 #[test]
 fn interruption_takes_priority_over_the_node_limit_in_the_same_row() {
     let stop = AtomicFlag::new();
-    let serial = Graph::explore(0, 1, &stop, |_, moves| {
+    let serial = Graph::explore(0, 1, &MemoryBudget::unlimited(), &stop, |_, moves| {
         moves.to(1, ());
         stop.set();
     });
@@ -146,6 +181,7 @@ fn interruption_takes_priority_over_the_node_limit_in_the_same_row() {
     let parallel = Graph::explore_levels(
         0,
         1,
+        &MemoryBudget::unlimited(),
         &stop,
         |_| (),
         |()| {
@@ -159,13 +195,15 @@ fn interruption_takes_priority_over_the_node_limit_in_the_same_row() {
 #[test]
 fn interruption_on_the_last_row_is_reported() {
     let stop = AtomicFlag::new();
-    let serial = Graph::<(), ()>::explore((), 1, &stop, |(), _| stop.set());
+    let serial =
+        Graph::<(), ()>::explore((), 1, &MemoryBudget::unlimited(), &stop, |(), _| stop.set());
     assert_eq!(serial.err(), Some(BuildError::Interrupted));
 
     stop.clear();
     let parallel = Graph::<(), ()>::explore_levels(
         (),
         1,
+        &MemoryBudget::unlimited(),
         &stop,
         |()| (),
         |()| {

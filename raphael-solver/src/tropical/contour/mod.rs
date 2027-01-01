@@ -11,7 +11,7 @@ mod runs;
 #[cfg(test)]
 use std::cmp::Reverse;
 
-use std::{collections::TryReserveError, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use raphael_sim::*;
 use tropical_algebra::{Monomial, skyline::Skyline};
@@ -35,7 +35,11 @@ use crate::{
 };
 use beam::Beam;
 pub(super) use bound::{ColumnWidth, PlannedBound};
-use dp_tables::{BuildError, Graph, Recurrence, Transition, one_if as done_if};
+use dp_tables::{
+    BuildError, Graph, Recurrence, Transition,
+    memory::{Buffer, MemoryBudget, OutOfMemory},
+    one_if as done_if,
+};
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -66,7 +70,7 @@ pub(super) fn quality_with_cp_and_durability(
 
 fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
     let quality = query.quality_with_cp_and_durability(stats)?;
-    let mut beam = Beam::from_root(query, quality);
+    let mut beam = Beam::from_root(query, quality)?;
     let mut width = beam.initial_width();
     while beam.has_waiting_prefixes() {
         beam.search_pass(width, stats)?;
@@ -134,8 +138,16 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    fn prune(labels: SameDepth<Self>, ceiling: Ceiling) -> Result<Vec<Self>, TryReserveError> {
-        runs::join(&labels.into_vec(), runs::Older::default(), ceiling)
+    /// `group_by_effects` allocates an entry and a `u32`. Later `join` has the entries and the
+    /// indices that it returns.
+    const INDEX_BYTES: usize = size_of::<(u64, u32)>() + size_of::<u32>();
+
+    fn prune(
+        labels: SameDepth<'_, Self>,
+        ceiling: Ceiling,
+        memory: &MemoryBudget,
+    ) -> Result<Buffer<u32>, OutOfMemory> {
+        runs::join(labels.labels(), runs::Older::default(), ceiling, memory)
     }
 }
 
@@ -324,7 +336,6 @@ mod feasibility {
 mod stellar {
     use super::{independent::Rank, *};
     use crate::tropical::{ProgressReporter, view::ContourTable};
-    use dp_tables::memory::SearchMemory;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
@@ -459,11 +470,11 @@ mod stellar {
                     continue;
                 };
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut beam = Beam::from_root(&query, quality);
+                    let mut beam = Beam::from_root(&query, quality).unwrap();
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         beam.search_pass(width, &mut stats).unwrap();
-                        while forget && beam.free_least_useful().is_some() {}
+                        while forget && beam.forget_expanded().is_some() {}
                         let found = beam.best_finish.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
                         if !beam.has_waiting_prefixes() {

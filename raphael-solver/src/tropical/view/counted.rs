@@ -6,7 +6,10 @@ use super::{
     round_up,
 };
 use crate::AtomicFlag;
-use dp_tables::{BuildError, Graph, Outcomes};
+use dp_tables::{
+    BuildError, Graph, Outcomes,
+    memory::{MemoryBudget, Reservation, vec_bytes},
+};
 use raphael_sim::Effects;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
@@ -56,6 +59,8 @@ pub trait Way: Copy + PartialEq + Send + Sync {
 pub struct Counted<W> {
     pub graph: Graph<State, Edge>,
     pub ways: Vec<W>,
+    /// The memory of `ways`.
+    pub counted: Reservation,
 }
 
 /// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
@@ -154,10 +159,12 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
 
 impl<W: Way> Counted<W> {
     /// The budget of the function must be the steps. `way` gets every step.
+    #[expect(clippy::too_many_arguments)]
     pub fn explore<V: Fn(&Craft) -> View + Sync>(
         setup: &Setup,
         needs_step: i32,
         node_limit: usize,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         view: V,
         source: Source<'_>,
@@ -168,6 +175,7 @@ impl<W: Way> Counted<W> {
         let graph = Graph::explore_levels(
             explorer.root(),
             node_limit,
+            memory,
             stop,
             |node| moves(&explorer, needs_step, node, &[source(node.buffs)], &way),
             |(row, of_node)| {
@@ -187,6 +195,10 @@ impl<W: Way> Counted<W> {
             },
         )?;
         ways.shrink_to_fit();
-        Ok(Self { graph, ways })
+        Ok(Self {
+            graph,
+            counted: memory.reserve(vec_bytes(&ways))?,
+            ways,
+        })
     }
 }

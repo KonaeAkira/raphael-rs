@@ -2,8 +2,11 @@
 //!
 //! The nodes of a group are merged into one row. The row has the moves of all of them, so the result
 //! can be too high but never too low.
-use crate::{AtomicFlag, BLOCK as W, BuildError, Refusal, Scratch, layout::Strip};
-use bytemuck::allocation::try_zeroed_vec;
+use crate::{
+    AtomicFlag, BLOCK as W, BuildError, Refusal,
+    layout::Strip,
+    memory::{Buffer, MemoryBudget, map_bytes},
+};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
@@ -76,6 +79,15 @@ fn near(moves: &[Move]) -> &[Move] {
 }
 
 impl Merged {
+    /// At least the memory of `new` and its result for this many rows and moves.
+    pub fn most_bytes(rows: usize, moves: usize) -> usize {
+        // The lists of moves and readers can have twice the memory that they need, or room for the
+        // first 4 items.
+        let lists = 2 * (moves + 2 * rows) * (size_of::<Move>() + size_of::<usize>());
+        let per_row = 2 * size_of::<Vec<Move>>() + 4 * size_of::<usize>();
+        lists + rows * per_row + map_bytes::<[usize; 2], usize>(rows)
+    }
+
     /// Merge the rows with the same group. `rows` has the number, the group and the moves of every
     /// row, and begins with the root. The numbers begin at 0, and each occurs once.
     pub fn new<'a, G: Eq + Hash>(
@@ -140,11 +152,12 @@ impl Merged {
         &self,
         target: usize,
         h: usize,
-        scratch: &Scratch<'_>,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
     ) -> Result<bool, BuildError> {
-        let mut table = Values::new(self.rows.len(), h, scratch.bytes)?;
+        let mut table = Values::new(self.rows.len(), h, memory)?;
         for t in table.budget_blocks() {
-            self.fill_block(Walk::FromNode, t, &mut table, scratch.stop)?;
+            self.fill_block(Walk::FromNode, t, &mut table, stop)?;
             // More budget never covers less.
             let most = Most(table.values[table.position(0, h.min(t + W - 1))]);
             if most.covers(target) {
@@ -225,16 +238,14 @@ fn raise(row: usize, moves: &[Move], walk: Walk, t: usize, table: &mut Values) -
 /// depends on it.
 struct Values {
     stride: usize,
-    values: Vec<u16>,
+    values: Buffer<u16>,
 }
 
 impl Values {
-    fn new(rows: usize, h: usize, bytes: usize) -> Result<Self, Refusal> {
+    fn new(rows: usize, h: usize, memory: &MemoryBudget) -> Result<Self, Refusal> {
         let stride = (h / W + 2).checked_mul(W).ok_or(Refusal::TooLarge)?;
-        let len = (rows.checked_mul(stride))
-            .filter(|&len| len <= bytes / size_of::<u16>())
-            .ok_or(Refusal::TooLarge)?;
-        let values = try_zeroed_vec(len).map_err(|()| Refusal::OutOfMemory)?;
+        let len = rows.checked_mul(stride).ok_or(Refusal::TooLarge)?;
+        let values = memory.zeroed(len)?;
         Ok(Self { stride, values })
     }
 
@@ -290,15 +301,20 @@ pub(crate) struct Reach {
 
 impl Reach {
     /// `h` is the budget of the root.
-    pub fn new(merged: &Merged, h: usize, scratch: &Scratch<'_>) -> Result<Self, BuildError> {
-        let mut table = Values::new(merged.rows.len(), h, scratch.bytes)?;
-        merged.fill(Walk::ToNode, &mut table, scratch.stop)?;
+    pub fn new(
+        merged: &Merged,
+        h: usize,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
+    ) -> Result<Self, BuildError> {
+        let mut table = Values::new(merged.rows.len(), h, memory)?;
+        merged.fill(Walk::ToNode, &mut table, stop)?;
         let start = table.position(0, 0);
         let from_root = (table.values[start..=start + h].iter())
             .map(|&value| Most(value))
             .collect();
         table.values.fill(0);
-        merged.fill(Walk::FromNode, &mut table, scratch.stop)?;
+        merged.fill(Walk::FromNode, &mut table, stop)?;
         let of_whole_walk = Most(table.values[start + h]);
         let mut from_any = vec![0; h + 1];
         for row in table.rows() {
@@ -344,10 +360,6 @@ mod tests {
     use rand::{Rng, SeedableRng, rngs::StdRng};
     use std::ops::Range;
 
-    fn scratch(bytes: usize, stop: &AtomicFlag) -> Scratch<'_> {
-        Scratch { bytes, stop }
-    }
-
     fn demands(strip: Strip) -> Range<usize> {
         strip.lo()..strip.lo() + strip.width()
     }
@@ -364,7 +376,7 @@ mod tests {
     fn reach<G: Eq + Hash>(rows: &[Vec<Move>], group: impl Fn(usize) -> G, h: usize) -> Reach {
         let numbered = rows.iter().enumerate();
         let merged = Merged::new(numbered.map(|(row, m)| (RowId(row), group(row), m.as_slice())));
-        Reach::new(&merged, h, &scratch(usize::MAX, &AtomicFlag::new())).unwrap()
+        Reach::new(&merged, h, &MemoryBudget::unlimited(), &AtomicFlag::new()).unwrap()
     }
 
     /// One budget and one row at a time. A move without a cost must lead to a later row.
@@ -425,7 +437,8 @@ mod tests {
             );
             let most = usize::from(of_whole_walk.0);
             for (target, expected) in [(0, true), (most, true), (most + 1, false)] {
-                let reaches = separate.reaches(target, h, &scratch(usize::MAX, &AtomicFlag::new()));
+                let reaches =
+                    separate.reaches(target, h, &MemoryBudget::unlimited(), &AtomicFlag::new());
                 assert_eq!(reaches, Ok(expected), "{target} of {most}");
             }
 
@@ -454,7 +467,8 @@ mod tests {
         let moves = [a_move(0, 1, 1, 1)];
         let rows = [(RowId(0), (), moves.as_slice())];
         let merged = Merged::new(rows.into_iter());
-        let reaches = |h| merged.reaches(1, h, &scratch(64, &AtomicFlag::new()));
+        let memory = MemoryBudget::new(64);
+        let reaches = |h| merged.reaches(1, h, &memory, &AtomicFlag::new());
         assert_eq!(reaches(1), Ok(true));
         assert_eq!(reaches(usize::MAX), Err(Refusal::TooLarge.into()));
     }

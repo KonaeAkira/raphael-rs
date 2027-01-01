@@ -1,7 +1,7 @@
 //! Whether a position may have a complete walk, without a table.
 use crate::{
     BuildError, Cost, Cover, Graph, NoWalk, Node, Outcomes, Position, Refusal, Scratch,
-    graph::{EdgeId, NodeId},
+    graph::{EdgeId, NodeId, Parts},
     most_cover::{self, Merged},
     stages::read_edges,
 };
@@ -35,7 +35,9 @@ impl<N: Node, E> Graph<N, E> {
         let start = self.find(&from.node).expect("the graph has the node");
         let NodeId(start) = self.parts.node_map.id(start);
         let start = start as usize;
-        let edges = read_edges(self, read);
+        let Parts { memory, moves, .. } = &*self.parts;
+        let edges = read_edges(self, read)?;
+        let counted = memory.reserve(moves.len() * size_of::<Option<i64>>())?;
         let spent = least_spent(self, &edges, start).ok_or(Refusal::CheapCycle)?;
         if from.budget < 0 {
             return Ok(MayHaveWalk::No(NoWalk(())));
@@ -64,28 +66,32 @@ impl<N: Node, E> Graph<N, E> {
                 })
             })
         };
-        let moves = (0..)
-            .map(NodeId)
-            .zip(self.parts.moves.iter())
-            .map(|(node, moves)| {
-                let outcomes = moves.iter().flat_map(Outcomes::as_slice);
-                outcomes
-                    .filter_map(|&outcome| shifted(node, outcome))
-                    .collect()
-            });
+        // A list of moves can have twice the memory that it needs, or room for the first 4 moves.
+        let lists = (edges.len() + 2 * moves.len()) * 2 * size_of::<most_cover::Move>();
+        let lists = memory.reserve(lists + moves.len() * size_of::<Vec<most_cover::Move>>())?;
+        let _merged = memory.reserve(Merged::most_bytes(moves.len(), edges.len()))?;
+        let moves = (0..).map(NodeId).zip(moves.iter()).map(|(node, moves)| {
+            let outcomes = moves.iter().flat_map(Outcomes::as_slice);
+            outcomes
+                .filter_map(|&outcome| shifted(node, outcome))
+                .collect()
+        });
         let moves: Result<Vec<Vec<_>>, TryFromIntError> = moves.collect();
         let moves = moves.map_err(|_| Refusal::TooLarge)?;
         // `Merged` answers for the first row.
-        let mut order: Vec<_> = (0..moves.len()).collect();
+        let mut order = memory.collect(0..moves.len())?;
         order.swap(0, start);
         let rows =
             (order.iter()).map(|&node| (most_cover::RowId(node), node, moves[node].as_slice()));
         let merged = Merged::new(rows);
         // The tables of `reaches` are the peak of this function.
-        drop((edges, spent, moves));
+        drop((edges, spent, counted, moves, lists));
         let demand = from.demand.max(0) as usize;
         let highest = usize::try_from(highest).map_err(|_| Refusal::TooLarge)?;
-        Ok(if merged.reaches(demand, highest, scratch)? {
+        let reaches = scratch.run(memory, |memory| {
+            merged.reaches(demand, highest, memory, scratch.stop)
+        })?;
+        Ok(if reaches {
             MayHaveWalk::Yes
         } else {
             MayHaveWalk::No(NoWalk(()))

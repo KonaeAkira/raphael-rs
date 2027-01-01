@@ -7,7 +7,7 @@ use crate::tropical::view::{
 use crate::tropical::{CraftSettings, Statistics, TABLE_BYTES, TableCost, Updates};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
-use dp_tables::{BLOCK, BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
 
 pub(in crate::tropical) use view::ColumnWidth;
@@ -16,6 +16,7 @@ pub(in crate::tropical) use view::ColumnWidth;
 pub(in crate::tropical) struct PlannedBound {
     settings: CraftSettings,
     quality: QualityRule,
+    memory: MemoryBudget,
     first: Selection<PlannedContour>,
 }
 
@@ -23,13 +24,15 @@ impl PlannedBound {
     pub(in crate::tropical) fn new(
         settings: CraftSettings,
         quality: QualityRule,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Pooled Bound / Plan");
-        let first = select(settings, quality, stop, Ok)?;
+        let first = select(settings, quality, memory, stop, Ok)?;
         Ok(Self {
             settings,
             quality,
+            memory: memory.clone(),
             first,
         })
     }
@@ -55,10 +58,10 @@ impl PlannedBound {
         Updates(moves as u64 * u64::from(charges) * BLOCK as u64 * layers as u64)
     }
 
-    /// The memory that `build` needs for the table and for filling it.
-    pub(in crate::tropical) fn bytes(&self) -> usize {
+    /// The memory that `build` needs in addition to what the plan already has.
+    pub(in crate::tropical) fn fill_bytes(&self) -> usize {
         let accepted = self.first.accepted.as_ref();
-        accepted.map_or(0, |planned| planned.table.peak_bytes())
+        accepted.map_or(0, |planned| planned.table.estimate().reserve_bytes)
     }
 
     /// Return `None` if no table fits.
@@ -94,7 +97,9 @@ impl PlannedBound {
             },
             // There was not enough memory for this table. Fill the first one for which there is. This
             // makes the graph again.
-            Err(BuildError::Refused(_)) => select(self.settings, self.quality, stop, fill)?,
+            Err(BuildError::Refused(_)) => {
+                select(self.settings, self.quality, &self.memory, stop, fill)?
+            }
             Err(error) => return Err(exception(error)),
         };
         let bound = selection
@@ -108,12 +113,14 @@ impl PlannedBound {
 fn select<T>(
     settings: CraftSettings,
     quality: QualityRule,
+    memory: &MemoryBudget,
     stop: &AtomicFlag,
     accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, SolverException> {
     view::select(
         &settings.simulator_settings,
-        TABLE_BYTES.0,
+        TABLE_BYTES,
+        memory,
         stop,
         quality,
         accept,

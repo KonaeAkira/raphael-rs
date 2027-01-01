@@ -4,9 +4,9 @@ use crate::{
     AtomicFlag, BuildError, Encoding, Graph, NoWalk, Node, Refusal,
     buffers::long_reads,
     fill::{MoveList, Moves, TASK_CELLS},
-    graph::{EdgeId, KnownNode, Map, NodeId, Outcomes},
+    graph::{EdgeId, KnownNode, Map, NodeId, Outcomes, Parts},
     layout::{Layout, Strip},
-    memory::vec_bytes,
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
     most_cover::{self, Merged, Reach},
     table::{NodeLayers, Place, Plan, Rows},
 };
@@ -17,7 +17,10 @@ use std::{
     hash::{Hash, Hasher},
     iter::{once, repeat_n},
     num::NonZeroUsize,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering::Relaxed},
+    },
 };
 
 /// What a move takes from the budget.
@@ -126,18 +129,33 @@ pub struct Scratch<'a> {
     pub stop: &'a AtomicFlag,
 }
 
+impl Scratch<'_> {
+    /// Do `work` with at most `bytes` of `memory`. The refusal says which of the two was too small.
+    pub(crate) fn run<T>(
+        &self,
+        memory: &MemoryBudget,
+        work: impl FnOnce(&MemoryBudget) -> Result<T, BuildError>,
+    ) -> Result<T, BuildError> {
+        let is_limit = self.bytes <= memory.left();
+        work(&memory.part(self.bytes)).map_err(|error| match error {
+            BuildError::Refused(Refusal::OutOfMemory) if is_limit => Refusal::TooLarge.into(),
+            error => error,
+        })
+    }
+}
+
 /// `read` for every edge, in the order of `EdgeId`.
 pub(crate) fn read_edges<N: Node, E, T>(
     graph: &Graph<N, E>,
     read: impl Fn(&N, &E, &N) -> T,
-) -> Vec<T> {
-    let mut all = Vec::with_capacity(graph.parts.edges.len());
+) -> Result<Buffer<T>, OutOfMemory> {
+    let mut all = graph.parts.memory.buffer(graph.parts.edges.len())?;
     for (from, moves) in graph.nodes() {
         for outcomes in moves {
             outcomes.map(|(to, edge)| all.push(read(from, edge, to)));
         }
     }
-    all
+    Ok(all)
 }
 
 impl<N: Node, E> Graph<N, E> {
@@ -152,12 +170,9 @@ impl<N: Node, E> Graph<N, E> {
         if complete == Complete::Exactly && edges.any(|edge| cost(edge).spends <= 0) {
             return Err(Refusal::RefundWithExactBudget.into());
         }
-        let shifts: Vec<_> = self
-            .parts
-            .nodes
-            .iter()
-            .map(|node| i64::from((time.key)(node)))
-            .collect();
+        let memory = &self.parts.memory;
+        let nodes = self.parts.nodes.iter();
+        let shifts = memory.collect(nodes.map(|node| i64::from((time.key)(node))))?;
         let budget_order = shifts.iter().all(|&shift| shift == 0);
         // In budget order, the positive spends required for exact completion already prove descent.
         if !budget_order || complete != Complete::Exactly {
@@ -182,14 +197,16 @@ impl<N: Node, E> Graph<N, E> {
             Scope::FromRoot(_) => 1,
             Scope::Everything(_) => shifts.len(),
         };
-        let nodes: Vec<_> = (0..self.parts.nodes.len() as u32).map(NodeId).collect();
+        let nodes = || memory.collect((0..self.parts.nodes.len() as u32).map(NodeId));
+        let order = nodes()?;
         let starts = shifts[..starts]
             .iter()
             .map(|&shift| i64::from(budget) + shift);
         let node_layers = if budget_order && matches!(scope, Scope::Everything(_)) {
-            vec![Some(NodeLayers { shift: 0, last }); nodes.len()]
+            let all = NodeLayers { shift: 0, last };
+            memory.collect(shifts.iter().map(|_| Some(all)))?
         } else {
-            layers_to_read(self, cost, &shifts, &nodes, starts)
+            layers_to_read(self, cost, &shifts, &order, starts)?
         };
         Ok(Schedule {
             graph: self.clone(),
@@ -200,8 +217,8 @@ impl<N: Node, E> Graph<N, E> {
                 count: usize::from(last) + 1,
                 shift: shift as usize,
             },
-            order: nodes.clone(),
-            reach_groups: nodes,
+            reach_groups: nodes()?,
+            order,
         })
     }
 }
@@ -230,8 +247,10 @@ fn layers_to_read<N, E>(
     shifts: &[i64],
     owners: &[NodeId],
     starts: impl Iterator<Item = i64>,
-) -> Vec<Option<NodeLayers>> {
-    let mut last: Vec<_> = starts.collect();
+) -> Result<Buffer<Option<NodeLayers>>, OutOfMemory> {
+    let memory = &graph.parts.memory;
+    let mut last = memory.buffer(shifts.len())?;
+    starts.for_each(|start| last.push(start));
     let mut budgets = last
         .iter()
         .zip(shifts)
@@ -239,10 +258,13 @@ fn layers_to_read<N, E>(
     let first = budgets.next();
     let has_equal_budgets = budgets.all(|budget| Some(budget) == first);
     let mut edges = (0..graph.parts.edges.len() as u32).map(EdgeId);
-    let mut found = BinaryHeap::new();
+    let mut found = BinaryHeap::<(i64, usize)>::new();
+    let mut counted = memory.reserve(0)?;
     // If all nodes start with the same budget and no move gives budget back, then no walk has more
     // budget than at its start.
     if last.len() < shifts.len() || !has_equal_budgets || edges.any(|edge| cost(edge).spends < 0) {
+        counted.try_resize(last.len() * size_of::<(i64, usize)>())?;
+        found.reserve_exact(last.len());
         found.extend(last.iter().copied().zip(0..));
     }
     // This is negative if no walk reaches the node.
@@ -276,17 +298,32 @@ fn layers_to_read<N, E>(
                 let next = budget - i64::from(cost(edge).spends) + shifts[to];
                 if next > last[to] {
                     last[to] = next;
+                    if found.len() == found.capacity() {
+                        grow(&mut found, &mut counted)?;
+                    }
                     found.push((next, to));
                 }
             }
         }
     }
+    drop((found, counted));
     let layers = last.iter().zip(shifts).map(|(&last, &shift)| {
         let last = u16::try_from(last).ok()?;
         let shift = shift as u16;
         Some(NodeLayers { shift, last })
     });
-    layers.collect()
+    memory.collect(layers)
+}
+
+/// Make room in a full heap. `counted` has its memory.
+#[cold]
+fn grow<T: Ord>(heap: &mut BinaryHeap<T>, counted: &mut Reservation) -> Result<(), OutOfMemory> {
+    let more = heap.len().max(4);
+    let items = |count: usize| count * size_of::<T>();
+    // The heap moves its items to a new allocation and then frees the old one.
+    counted.try_resize(items(2 * heap.len() + more))?;
+    heap.try_reserve_exact(more)?;
+    counted.try_resize(items(heap.capacity()))
 }
 
 /// The layers of a table. A node with budget `b` is in layer `NodeLayers::shift + b`.
@@ -310,47 +347,55 @@ pub(crate) struct Schedule<N, E> {
     scope: Scope,
     complete: Complete,
     /// The layers of each node, or `None` if no walk in the scope reaches it.
-    node_layers: Vec<Option<NodeLayers>>,
+    node_layers: Buffer<Option<NodeLayers>>,
     layers: Layers,
     /// See `node_order`.
-    order: Vec<NodeId>,
+    order: Buffer<NodeId>,
     /// The first node of the group of each node, see `reach_group`.
-    reach_groups: Vec<NodeId>,
+    reach_groups: Buffer<NodeId>,
 }
 
 impl<N: Node, E: Send + Sync> Schedule<N, E> {
-    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Self {
-        let nodes = &self.graph.parts.nodes;
-        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
-        self
+    pub fn memory(&self) -> &MemoryBudget {
+        &self.graph.parts.memory
     }
 
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
+    pub fn node_order<K: Ord>(mut self, key: impl Fn(&N) -> K) -> Result<Self, OutOfMemory> {
+        let nodes = &self.graph.parts.nodes;
+        let _keys = (self.memory()).reserve(nodes.len() * size_of::<(K, usize)>())?;
+        (self.order).sort_by_cached_key(|&NodeId(node)| key(&nodes[node as usize]));
+        Ok(self)
+    }
+
+    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Result<Self, OutOfMemory> {
+        let count = self.graph.parts.nodes.len();
+        let _counted = (self.memory()).reserve(map_bytes::<(G, Option<u16>), NodeId>(count))?;
         let mut first = Map::default();
-        let nodes = (0..).map(NodeId).zip(&self.graph.parts.nodes);
+        first.try_reserve(count)?;
+        let nodes = (0..count as u32).map(NodeId);
+        let nodes = nodes.zip(&self.graph.parts.nodes);
         let groups = nodes.zip(&self.node_layers).map(|((id, node), layers)| {
             let shift = layers.map(|layers| layers.shift);
             *first.entry((group(node), shift)).or_insert(id)
         });
-        Self {
-            reach_groups: groups.collect(),
+        Ok(Self {
+            reach_groups: self.memory().collect(groups)?,
             ..self
-        }
+        })
     }
 
     pub fn layout(
         &self,
         demand: u16,
         scratch: &Scratch<'_>,
-        limits: Arc<Vec<(Cost, Cover)>>,
+        limits: Arc<Buffer<(Cost, Cover)>>,
     ) -> Result<Shape<N, E>, BuildError> {
         debug_assert_eq!(limits.len(), self.graph.parts.edges.len());
-        let owners: Vec<_> = (0..self.graph.parts.nodes.len() as u32)
-            .map(NodeId)
-            .collect();
+        let memory = self.memory();
+        let owners = memory.collect((0..self.graph.parts.nodes.len() as u32).map(NodeId))?;
         let nodes = &self.graph.parts.node_map;
         let order = self.order.iter().copied();
-        let rows = Rows::new(nodes, &owners, &self.node_layers, order);
+        let rows = Rows::new(memory, nodes, &owners, &self.node_layers, order)?;
         let mut packing = Packing {
             graph: self.graph.clone(),
             rows: Arc::new(rows),
@@ -358,7 +403,14 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             demand,
         };
         if let Scope::FromRoot(_) = self.scope {
-            let rows = Rows::new(nodes, &owners, &self.node_layers, packing.fill_order());
+            let order = packing.fill_order(memory)?;
+            let rows = Rows::new(
+                memory,
+                nodes,
+                &owners,
+                &self.node_layers,
+                order.iter().copied(),
+            )?;
             packing.rows = Arc::new(rows);
         }
         let layout = match (self.scope, self.complete) {
@@ -366,12 +418,14 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
                 .rows
                 .layout(repeat_n(Strip::up_to(demand.into()), self.layers.count)),
             (Scope::FromRoot(_), _) => {
-                let strips = self.strips(&packing, scratch)?;
+                let strips =
+                    scratch.run(memory, |memory| self.strips(&packing, memory, scratch.stop))?;
                 packing.rows.layout(strips.into_iter())
             }
         };
         Ok(Shape {
             packing,
+            _counted: memory.reserve(layout.bytes())?,
             layout,
             scope: self.scope,
             complete: self.complete,
@@ -385,11 +439,24 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
     fn strips(
         &self,
         packing: &Packing<N, E>,
-        scratch: &Scratch<'_>,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
     ) -> Result<Vec<Strip>, BuildError> {
         let nodes = &packing.rows.nodes;
         // Only the root reaches the last layer, so storage order puts it first as `Merged` requires.
         let rows = &packing.rows.stored;
+        // The moves before and after they are merged, and the lists of the rows that read each one.
+        // `Merged` appends to its lists, so they can have twice the memory that they need.
+        let outcomes = nodes
+            .iter()
+            .map(|&node| 2 * packing.graph.parts.moves.of(node).len());
+        let outcomes: usize = outcomes.sum();
+        let counted = memory.reserve(
+            outcomes * size_of::<most_cover::Move>()
+                + rows.len() * size_of::<Vec<most_cover::Move>>(),
+        )?;
+        let merged_bytes = Merged::most_bytes(rows.len(), outcomes);
+        let _merged = memory.reserve(merged_bytes)?;
         let moves = |&row: &u32| {
             let node = nodes[row as usize];
             let layers = packing.rows.row_layers(node);
@@ -415,8 +482,8 @@ impl<N: Node, E: Send + Sync> Schedule<N, E> {
             let group = self.reach_groups[node as usize];
             (most_cover::RowId(row), group, moves.as_slice())
         }));
-        drop(moves);
-        let reach = Reach::new(&merged, self.layers.count - 1, scratch)?;
+        drop((moves, counted));
+        let reach = Reach::new(&merged, self.layers.count - 1, memory, stop)?;
         let strips = reach.strips(packing.demand.into());
         strips.ok_or(BuildError::NoWalk(NoWalk(())))
     }
@@ -430,8 +497,10 @@ pub struct Shape<N, E> {
     layers: Layers,
     /// The cells of a table in which no layers share cells.
     layout: Layout,
+    /// The memory of `layout`.
+    _counted: Reservation,
     /// The node whose row each node reads.
-    owners: Vec<NodeId>,
+    owners: Buffer<NodeId>,
     /// The moves with `MoveStorage::SharedShape`.
     shared_moves: Option<Arc<MoveList<()>>>,
 }
@@ -448,29 +517,28 @@ pub enum MoveStorage {
 
 impl<N: Node, E: Send + Sync> Shape<N, E> {
     /// Lever, speed and memory only.
-    #[must_use]
-    pub fn move_storage(self, storage: MoveStorage) -> Self {
+    pub fn move_storage(self, storage: MoveStorage) -> Result<Self, OutOfMemory> {
         let shared_moves = match storage {
             MoveStorage::Own => None,
-            MoveStorage::SharedShape => Some(self.packing.move_list()),
+            MoveStorage::SharedShape => Some(self.packing.move_list()?),
         };
-        Self {
+        Ok(Self {
             shared_moves,
             ..self
-        }
+        })
     }
 
     /// The memory of this shape, without `cost_and_cover_bytes`. With `MoveStorage::SharedShape`, this
     /// has the moves of all its tables. `Table::shared_bytes` is a part of it.
     pub fn bytes(&self) -> usize {
         let moves = self.shared_moves.as_ref().map_or(0, |moves| moves.bytes());
-        vec_bytes(&self.owners) + self.packing.rows.bytes() + self.layout.bytes() + moves
+        self.owners.bytes() + self.packing.rows.bytes() + self.layout.bytes() + moves
     }
 
     /// The memory of the costs and the covers. All shapes that `stand_in` makes from the same
     /// shape share it, so a solver that adds up several shapes counts it once.
     pub fn cost_and_cover_bytes(&self) -> usize {
-        vec_bytes(&self.packing.limits)
+        self.packing.limits.bytes()
     }
 
     /// Where the tables have a node, or `None` if no walk in the scope reaches it. The place is valid
@@ -517,8 +585,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
     ///
     /// Panics if a stand-in has another node as its own stand-in. Panics with `from_root`,
     /// because a stand-in can cover more than its node and then need other demands.
-    #[must_use]
-    pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Self {
+    pub fn stand_in(&self, stand_in: impl Fn(&N) -> N) -> Result<Self, OutOfMemory> {
         let has_all_demands = matches!(self.scope, Scope::Everything(_));
         assert!(
             has_all_demands,
@@ -538,7 +605,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             let stand_in = stand_in.filter(|&stand_in| shift(stand_in) == shift(node));
             stand_in.unwrap_or(node)
         };
-        let owners: Vec<_> = self.owners.iter().map(|&owner| find(owner)).collect();
+        let memory = &packing.graph.parts.memory;
+        let owners = memory.collect(self.owners.iter().map(|&owner| find(owner)))?;
         for &NodeId(owner) in &owners {
             let is_last = owners[owner as usize] == NodeId(owner);
             assert!(is_last, "a stand-in has another node as its own stand-in");
@@ -549,20 +617,29 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             let place = place.expect("a recurrence over `all` nodes has every node");
             place.layers
         });
-        let shifts: Vec<_> = layers.clone().map(|layers| layers.shift.into()).collect();
+        let shifts = memory.collect(layers.clone().map(|layers| layers.shift.into()))?;
         let starts = layers.map(|layers| layers.last.into());
         let cost = |EdgeId(edge)| packing.limits[edge as usize].0;
-        let node_layers = layers_to_read(&packing.graph, cost, &shifts, &owners, starts);
+        let node_layers = layers_to_read(&packing.graph, cost, &shifts, &owners, starts)?;
         self.with_owners(owners, &node_layers)
     }
 
     /// The same shape, but each node reads the row of its owner.
-    fn with_owners(&self, owners: Vec<NodeId>, node_layers: &[Option<NodeLayers>]) -> Self {
+    fn with_owners(
+        &self,
+        owners: Buffer<NodeId>,
+        node_layers: &[Option<NodeLayers>],
+    ) -> Result<Self, OutOfMemory> {
         let packing = &self.packing;
+        let Parts {
+            node_map, memory, ..
+        } = &*packing.graph.parts;
         let order = packing.rows.nodes.iter().copied();
-        let rows = Rows::new(&packing.graph.parts.node_map, &owners, node_layers, order);
+        let rows = Rows::new(memory, node_map, &owners, node_layers, order)?;
+        let layout = rows.layout(self.layout.layers.iter().map(|layer| layer.needed));
         let shape = Self {
-            layout: rows.layout(self.layout.layers.iter().map(|layer| layer.needed)),
+            _counted: memory.reserve(layout.bytes())?,
+            layout,
             packing: Packing {
                 graph: packing.graph.clone(),
                 rows: Arc::new(rows),
@@ -577,7 +654,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         };
         match self.shared_moves {
             Some(_) => shape.move_storage(MoveStorage::SharedShape),
-            None => shape,
+            None => Ok(shape),
         }
     }
 
@@ -592,8 +669,8 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
         score: impl Fn(&E) -> C::Score + Sync,
     ) -> Result<Plan<N, C>, BuildError> {
         let packing = &self.packing;
-        let edges = packing.graph.parts.edges.iter();
-        let weights: Vec<_> = edges.map(|edge| cells.weight(score(edge))).collect();
+        let Parts { edges, memory, .. } = &*packing.graph.parts;
+        let weights = memory.collect(edges.iter().map(|edge| cells.weight(score(edge))))?;
         let weight = |EdgeId(edge)| weights[edge as usize];
         let moves_of = |node| packing.moves_of(node, packing.rows.row_layers(node), weight);
         if cfg!(debug_assertions) {
@@ -625,14 +702,20 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             return Err(Refusal::NoHeadroom.into());
         }
         let moves = match &self.shared_moves {
-            Some(list) => Moves::shared(list, weight),
+            Some(list) => Moves::shared(memory, list, weight)?,
             None => {
-                let moves = packing.rows.nodes.par_iter().map(|&node| {
+                let nodes = &packing.rows.nodes;
+                let counts = nodes
+                    .iter()
+                    .map(|&node| packing.graph.parts.moves.of(node).len());
+                let bytes = counts.sum::<usize>() * size_of::<Move<C::Weight>>();
+                let _counted = memory.reserve(bytes)?;
+                let mut all = memory.buffer(nodes.len())?;
+                all.par_extend(nodes.par_iter().map(|&node| {
                     let moves = moves_of(node);
                     without_beaten(&moves, self.complete, cells)
-                });
-                let moves: Vec<_> = moves.collect();
-                Moves::Own(MoveList::new(moves.into_iter()))
+                }));
+                Moves::Own(MoveList::new(memory, all.drain(..))?)
             }
         };
         Ok(Plan {
@@ -645,6 +728,7 @@ impl<N: Node, E: Send + Sync> Shape<N, E> {
             most_demand: packing.demand.into(),
             window: Arc::default(),
             task_cells: TASK_CELLS,
+            memory: memory.clone(),
         })
     }
 }
@@ -655,13 +739,13 @@ struct Packing<N, E> {
     /// Every plan and table of a shape uses the same rows.
     rows: Arc<Rows<N>>,
     /// Each edge's cost and cover. Stand-ins share the original limits.
-    limits: Arc<Vec<(Cost, Cover)>>,
+    limits: Arc<Buffer<(Cost, Cover)>>,
     demand: u16,
 }
 
 impl<N: Node, E: Send + Sync> Packing<N, E> {
     /// Put the rows that expensive moves read first.
-    fn fill_order(&self) -> impl Iterator<Item = NodeId> {
+    fn fill_order(&self, memory: &MemoryBudget) -> Result<Buffer<NodeId>, OutOfMemory> {
         let costs = |row: usize| {
             let node = self.rows.nodes[row];
             let from = self.rows.row_layers(node);
@@ -672,21 +756,27 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
                 (packed.child.row(), packed.cost)
             })
         };
-        let reads = highest_costs(self.rows.nodes.len(), costs);
+        let nodes = &self.rows.nodes;
+        // `long_reads` sorts a copy of the costs.
+        let _counted = memory.reserve(2 * nodes.len() * size_of::<u16>())?;
+        let reads = highest_costs(nodes.len(), costs);
         let is_long = long_reads(&reads);
-        let mut order: Vec<_> = (0..reads.len()).collect();
-        order.sort_by_key(|&row| !is_long(row));
-        order.into_iter().map(|row| self.rows.nodes[row])
+        let mut order = memory.buffer(nodes.len())?;
+        for long in [true, false] {
+            let rows = (0..nodes.len()).filter(|&row| is_long(row) == long);
+            rows.for_each(|row| order.push(nodes[row]));
+        }
+        Ok(order)
     }
 
-    fn move_list(&self) -> Arc<MoveList<()>> {
+    fn move_list(&self) -> Result<Arc<MoveList<()>>, OutOfMemory> {
         let moves = self.rows.nodes.iter().map(|&node| {
             let from = self.rows.row_layers(node);
             let pack = move |outcome: (_, _)| (self.pack(from, outcome, |_| ()), outcome.1);
             let moves = self.possible_moves(node, from);
             moves.map(move |outcomes| outcomes.map(pack))
         });
-        Arc::new(MoveList::new(moves))
+        Ok(Arc::new(MoveList::new(&self.graph.parts.memory, moves)?))
     }
 
     /// The number of moves that a fill reads in one row for each amount of budget. A move with two
@@ -760,19 +850,23 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
 /// The class of each node and the number of classes. The nodes of a class have equal keys, and
 /// `is_equal` holds for them.
 pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
+    memory: &MemoryBudget,
     nodes: usize,
     key: impl Fn(usize) -> I + Sync,
     is_equal: impl Fn(usize, usize) -> bool,
-) -> (Vec<u32>, u32) {
-    let hashes = (0..nodes).into_par_iter().map(|node| {
+) -> Result<(Buffer<u32>, u32), OutOfMemory> {
+    let mut hashes = memory.buffer(nodes)?;
+    hashes.par_extend((0..nodes).into_par_iter().map(|node| {
         let mut hasher = FxHasher::default();
         key(node).for_each(|part| part.hash(&mut hasher));
         hasher.finish()
-    });
-    let hashes: Vec<_> = hashes.collect();
+    }));
+    let _counted = memory.reserve(map_bytes::<u64, (u32, usize)>(nodes))?;
     let mut found: Map<u64, (u32, usize)> = Map::default();
+    found.try_reserve(nodes)?;
     let mut count = 0;
-    let classes = hashes.into_iter().enumerate().map(|(node, mut hash)| {
+    let classes = hashes.iter().enumerate().map(|(node, &hash)| {
+        let mut hash = hash;
         loop {
             let &mut (class, other) = found.entry(hash).or_insert((count, node));
             if other == node {
@@ -786,25 +880,27 @@ pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
             hash = hash.wrapping_add(1);
         }
     });
-    (classes.collect(), count)
+    let classes = memory.collect(classes)?;
+    Ok((classes, count))
 }
 
 /// Split the classes of `split` until the moves of the nodes of a class lead to nodes of the same
 /// classes. `children` has the nodes that the moves of a node lead to.
 pub(crate) fn split_by_children<I: Iterator<Item = NodeId>>(
-    (mut classes, mut count): (Vec<u32>, u32),
+    memory: &MemoryBudget,
+    (mut classes, mut count): (Buffer<u32>, u32),
     children: impl Fn(usize) -> I + Sync,
-) -> (Vec<u32>, u32) {
+) -> Result<(Buffer<u32>, u32), OutOfMemory> {
     loop {
         let key = |node| {
             let children = children(node).map(|NodeId(to)| classes[to as usize]);
             once(classes[node]).chain(children)
         };
-        let (next, next_count) = split(classes.len(), key, |_, _| true);
+        let (next, next_count) = split(memory, classes.len(), key, |_, _| true)?;
         let is_stable = next_count == count;
         (classes, count) = (next, next_count);
         if is_stable {
-            return (classes, count);
+            return Ok((classes, count));
         }
     }
 }
@@ -817,23 +913,19 @@ pub(crate) type Move<W> = Outcomes<(Packed<W>, EdgeId)>;
 pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
     rows: usize,
     reads: impl Fn(usize) -> I + Sync,
-) -> Vec<usize> {
-    let none = || vec![0; rows];
-    // Each part has costs for all rows.
+) -> Vec<u16> {
+    let highest: Vec<_> = (0..rows).map(|_| AtomicU16::new(0)).collect();
     let parts = (0..rows).into_par_iter().with_min_len(1 << 12);
-    let parts = parts.fold(none, |mut costs, from| {
+    parts.for_each(|from| {
         for (row, cost) in reads(from) {
-            let highest = &mut costs[row as usize];
-            *highest = usize::from(cost).max(*highest);
+            let highest = &highest[row as usize];
+            // Most moves do not change the cost, and reading it is faster than writing.
+            if highest.load(Relaxed) < cost {
+                highest.fetch_max(cost, Relaxed);
+            }
         }
-        costs
     });
-    parts.reduce(none, |mut costs, others| {
-        for (cost, other) in costs.iter_mut().zip(others) {
-            *cost = other.max(*cost);
-        }
-        costs
-    })
+    highest.into_iter().map(AtomicU16::into_inner).collect()
 }
 
 /// The moves that no other one beats. The first one of equal moves stays.

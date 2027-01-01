@@ -5,6 +5,7 @@ mod craft;
 use craft::{
     Action, CANNOT_FINISH, Crafts, Effects, LEAST_DURABILITY, OVERDRAW, SETTINGS, Settings,
 };
+use dp_tables::memory::MemoryBudget;
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, Transition, X8,
     one_if as done_if,
@@ -73,7 +74,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
     let scratch = Scratch { bytes: LIMIT, stop };
     let pooled_cp = Terms::budget(settings.max_cp, settings.max_durability);
     let pooled_cp = u16::try_from(pooled_cp).map_err(|_| Refusal::TooLarge)?;
-    let graph = craft::graph(stop)?;
+    let graph = craft::graph(&MemoryBudget::new(LIMIT), stop)?;
     let quality = dp_tables::from_root(&graph)
         .budget(pooled_cp)
         .fill_order(|effects, cp| cp + effects.refund_left())
@@ -90,8 +91,8 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
         .reach_group(|effects| Effects {
             innovation: 0,
             ..*effects
-        })
-        .node_order(|effects| *effects);
+        })?
+        .node_order(|effects| *effects)?;
 
     let mut refused: Vec<Refusal> = Vec::new();
     for terms in [108, 225, 450].map(|progress_step| Terms { progress_step }) {
@@ -117,7 +118,7 @@ fn reserve(settings: &Settings, stop: &AtomicFlag) -> Result<Option<Fitting>, Bu
             }
             match plan.reserve() {
                 Ok(reserved) => return Ok(Some(Fitting { terms, reserved })),
-                Err(refusal) => refused.push(refusal),
+                Err(error) => refused.push(error.into()),
             }
         }
     }

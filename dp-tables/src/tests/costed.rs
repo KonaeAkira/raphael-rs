@@ -3,6 +3,7 @@
 use crate::{
     BuildError, Complete, Cost, Cover, End, Graph, Node, Scope, Scratch, Shape, Time,
     graph::EdgeId,
+    memory::Buffer,
     stages::{Schedule, read_edges},
 };
 use std::{hash::Hash, sync::Arc};
@@ -10,7 +11,7 @@ use std::{hash::Hash, sync::Arc};
 pub struct Costed<N, E> {
     graph: Graph<N, E>,
     schedule: Schedule<N, E>,
-    costs: Vec<Cost>,
+    costs: Buffer<Cost>,
 }
 
 impl<N: Node, E> Graph<N, E> {
@@ -21,7 +22,7 @@ impl<N: Node, E> Graph<N, E> {
         time: Time<impl Fn(&N) -> u16>,
         cost: impl Fn(&N, &E, &N) -> Cost,
     ) -> Result<Costed<N, E>, BuildError> {
-        let costs = read_edges(self, cost);
+        let costs = read_edges(self, cost)?;
         let schedule = self.schedule(scope, complete, time, |EdgeId(i)| costs[i as usize])?;
         Ok(Costed {
             graph: self.clone(),
@@ -34,14 +35,14 @@ impl<N: Node, E> Graph<N, E> {
 impl<N: Node, E: Send + Sync> Costed<N, E> {
     pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
         Self {
-            schedule: self.schedule.node_order(key),
+            schedule: self.schedule.node_order(key).unwrap(),
             ..self
         }
     }
 
     pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
         Self {
-            schedule: self.schedule.reach_group(group),
+            schedule: self.schedule.reach_group(group).unwrap(),
             ..self
         }
     }
@@ -53,7 +54,8 @@ impl<N: Node, E: Send + Sync> Costed<N, E> {
         cover: impl Fn(&E) -> Cover,
     ) -> Result<Shape<N, E>, BuildError> {
         let covers = self.graph.parts.edges.iter().map(cover);
-        let limits = self.costs.iter().copied().zip(covers).collect();
+        let limits = self.costs.iter().copied().zip(covers);
+        let limits = self.schedule.memory().collect(limits)?;
         self.schedule.layout(demand, scratch, Arc::new(limits))
     }
 

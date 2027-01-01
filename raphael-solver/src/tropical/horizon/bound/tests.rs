@@ -11,7 +11,8 @@ use rustc_hash::FxHashMap;
 
 pub(super) fn graph(s: SolverSettings, axis: Axis) -> PriceGraph {
     let s = CheckedSettings::new(s).unwrap();
-    PriceGraph::new(s, axis, reward_in_exact_steps, &AtomicFlag::new()).unwrap()
+    let memory = MemoryBudget::unlimited();
+    PriceGraph::new(s, axis, reward_in_exact_steps, &memory, &AtomicFlag::new()).unwrap()
 }
 
 /// The number of moves with two outcomes.
@@ -34,6 +35,7 @@ impl Bound {
             axis,
             reward_in_exact_steps,
             |_| false,
+            &MemoryBudget::unlimited(),
             stop,
             stats,
         )
@@ -347,7 +349,7 @@ fn rows_without_waste_not_bound_the_others_when_durability_is_free() {
             let root = craft_root(&g);
             let shared = build(&g, price, 6);
             let mut without = graph(s, axis);
-            without.free_durability = without.exact.stand_in(|node| *node);
+            without.free_durability = without.exact.stand_in(|node| *node).unwrap();
             let full = build(&without, price, 6);
             let mut equal = true;
             for k in 0..=6 {
@@ -583,7 +585,9 @@ fn a_graph_with_too_many_columns_is_declined() {
     for (base_quality, declined) in [(6, true), (7, false)] {
         s.simulator_settings.base_quality = base_quality;
         let s = CheckedSettings::new(s).unwrap();
-        let g = PriceGraph::new(s, Axis::Quality, reward_in_exact_steps, &AtomicFlag::new());
+        let memory = MemoryBudget::unlimited();
+        let stop = AtomicFlag::new();
+        let g = PriceGraph::new(s, Axis::Quality, reward_in_exact_steps, &memory, &stop);
         assert_eq!(g.is_err(), declined, "{base_quality}");
     }
 }

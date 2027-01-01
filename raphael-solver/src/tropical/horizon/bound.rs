@@ -25,7 +25,7 @@ use crate::tropical::{
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
 use classes::{CapCheck, Classes};
-use dp_tables::memory::{SearchMemory, vec_bytes};
+use dp_tables::memory::{MemoryBudget, Reservation};
 use dp_tables::{
     Bounds, BuildError, Graph, Growing, MoveStorage, Outcomes, Place, Points, Position, Refusal,
     Scratch, Shape,
@@ -255,13 +255,13 @@ pub(super) struct PriceGraph {
     pub(super) graph: Graph<State, Edge>,
     /// See `Edge::ways`.
     ways: Vec<Way>,
+    _counted: Reservation,
     exact: Shape<State, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
     /// bound for both.
     free_durability: Shape<State, Edge>,
-    /// The memory of these fields without the `NodeMap`. The search asks for it after every batch of
-    /// labels.
+    /// The memory of these fields without the `NodeMap`.
     bytes: usize,
 }
 
@@ -270,6 +270,7 @@ impl PriceGraph {
         settings: CheckedSettings,
         axis: Axis,
         reward_in_exact_steps: super::RewardRule,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
@@ -297,35 +298,41 @@ impl PriceGraph {
             losses: LOSSES,
         };
         let initial = Effects::initial(&setup.settings);
-        let Counted { graph, ways } = Counted::explore(
+        let Counted {
+            graph,
+            ways,
+            counted,
+        } = Counted::explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
+            memory,
             stop,
             |craft| model.terms.view(craft),
             &|buffs| Terms::source(buffs, initial),
             |change| Way::new(&change, model.terms),
         )?;
         let scratch = Scratch {
-            bytes: TABLE_BYTES.0,
+            bytes: TABLE_BYTES,
             stop,
         };
         let exact = reward_in_exact_steps(&graph, target)?
             .layout(&scratch)?
-            .move_storage(MoveStorage::SharedShape);
+            .move_storage(MoveStorage::SharedShape)?;
         let free_durability = exact.stand_in(|node| State {
             buffs: node.buffs.with_waste_not(0),
             ..*node
-        });
+        })?;
         Ok(Self {
             bytes: graph.bytes()
                 + exact.cost_and_cover_bytes()
                 + exact.bytes()
                 + free_durability.bytes()
-                + vec_bytes(&ways),
+                + counted.bytes(),
             model,
             graph,
             ways,
+            _counted: counted,
             exact,
             free_durability,
         })
@@ -519,7 +526,7 @@ impl PricePlan {
     /// The plan for tables with the values of `shape` for each length.
     fn for_shape(shape: &Shape<State, Edge>) -> Option<Self> {
         let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
-        Self::new(TABLE_BYTES.0 / bytes)
+        Self::new(TABLE_BYTES / bytes)
     }
 
     // The number of prices whose tables all fit when they reach length `end`.
@@ -793,7 +800,7 @@ impl PriceTable {
         Ok(Self {
             price,
             perfection,
-            table: plan.into_growing(),
+            table: plan.into_growing()?,
         })
     }
 
@@ -891,17 +898,11 @@ pub(super) struct Bound {
     pub(super) candidate_lengths: RangeInclusive<u8>,
 }
 
-impl SearchMemory for Bound {
-    fn bytes(&self) -> usize {
-        self.prices.graph.graph.node_map().bytes() + self.prices.bytes()
-    }
-
-    fn free_least_useful(&mut self) -> Option<()> {
+impl Bound {
+    pub(super) fn free_least_useful(&mut self) -> Option<()> {
         self.prices.drop_oldest()
     }
-}
 
-impl Bound {
     pub(super) fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
         self.candidate_lengths.clone().filter_map(NonZeroU8::new)
     }
@@ -922,10 +923,11 @@ impl Bound {
         axis: Axis,
         reward_in_exact_steps: super::RewardRule,
         enough: impl Fn(Updates) -> bool,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
-        let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, stop)?;
+        let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, memory, stop)?;
         let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut prices = PriceTables::new(graph, plan)?;
@@ -1073,23 +1075,17 @@ pub(super) struct RemainingLayers<'a> {
     remaining: u8,
 }
 
-impl SearchMemory for RemainingLayers<'_> {
-    fn bytes(&self) -> usize {
-        self.bound.bytes()
-    }
-
+impl RemainingLayers<'_> {
     /// Free the part that this layer and the later ones do not read, then the oldest table.
-    fn free_least_useful(&mut self) -> Option<()> {
-        let bytes = self.bytes();
+    pub(super) fn free_least_useful(&mut self) -> Option<()> {
+        let bytes = self.bound.prices.bytes();
         self.bound.prices.shorten_to(self.remaining);
-        if self.bytes() < bytes {
+        if self.bound.prices.bytes() < bytes {
             return Some(());
         }
         self.bound.free_least_useful()
     }
-}
 
-impl RemainingLayers<'_> {
     /// `written_bytes` is the size of the labels of the earlier layers. If the tables take
     /// fewer bytes, free the part that this layer and the later ones do not read. If this search
     /// fails, the search for the next length fills that part again, which writes fewer than

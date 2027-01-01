@@ -3,12 +3,14 @@
 mod craft;
 
 use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
+use dp_tables::memory::MemoryBudget;
 use dp_tables::{
     AtomicFlag, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
     Shape, Transition, X8, one_if as done_if,
 };
 
 const MOST_STEPS: u16 = 60;
+const LIMIT: usize = 1 << 30;
 const MOST_TABLES: usize = 12;
 /// The progress for one unit of demand.
 const PROGRESS_STEP: i32 = 108;
@@ -70,10 +72,10 @@ struct Horizon {
 /// `None` if no macro with this number of steps finishes the craft.
 fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
     let scratch = Scratch {
-        bytes: 1 << 28,
+        bytes: LIMIT / 4,
         stop,
     };
-    let graph = craft::graph(stop)?;
+    let graph = craft::graph(&MemoryBudget::new(LIMIT), stop)?;
     let most_demand = demand(SETTINGS.max_progress);
     let start = Position {
         node: Effects::START,
@@ -92,12 +94,12 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
             })
         })?
         .layout(&scratch)?
-        .move_storage(MoveStorage::SharedShape);
+        .move_storage(MoveStorage::SharedShape)?;
     // Waste Not only saves durability. If durability is free, a craft without it is worth as much.
     let free_durability = exact.stand_in(|effects| Effects {
         waste_not: 0,
         ..*effects
-    });
+    })?;
 
     let mut tables: Vec<PriceTable> = Vec::new();
     let mut cuts = Vec::new();
@@ -111,7 +113,7 @@ fn build(steps: u16, stop: &AtomicFlag) -> Result<Option<Horizon>, BuildError> {
             &exact
         };
         let mut table = match shape.earns(Points, |action| prices.score(action)) {
-            Ok(plan) => plan.into_growing(),
+            Ok(plan) => plan.into_growing()?,
             // The earlier tables still work.
             Err(BuildError::Refused(Refusal::NoHeadroom)) if !tables.is_empty() => break,
             Err(error) => return Err(error),

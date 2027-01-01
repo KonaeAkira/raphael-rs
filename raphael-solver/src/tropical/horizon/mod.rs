@@ -13,6 +13,7 @@ use super::{
     best_quality,
     bound_table::{self, BoundTable, FrozenBound},
     contour::{ColumnWidth, PooledQualityBound},
+    label_list::LabelList,
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     reversed,
     shared_action::SharedAction,
@@ -27,7 +28,11 @@ use crate::{
     utils::ScopedTimer,
 };
 use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
-use dp_tables::{BuildError, Graph, Recurrence, Transition, label_list::append, one_if as done_if};
+use dp_tables::{
+    BuildError, Graph, Recurrence, Transition,
+    memory::{Buffer, MemoryBudget, OutOfMemory, map_bytes},
+    one_if as done_if,
+};
 use durability::{DurabilityGraph, ProgressInSteps};
 use length::FixedLength;
 use raphael_sim::{Action, Effects, SimulationState};
@@ -35,7 +40,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use settings::{CapExcluded, HorizonSettings, WasteNotRule};
 use std::cell::OnceCell;
 use std::cmp::Reverse;
-use std::collections::TryReserveError;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
@@ -175,8 +179,17 @@ impl PendingLabel for Label {
 
     type Rule = WasteNotRule;
 
-    fn prune(labels: SameDepth<Self>, rule: WasteNotRule) -> Result<Vec<Self>, TryReserveError> {
-        prune(labels.into_vec(), rule)
+    /// `remove_shorter_timers` needs the most. It has four lists: three of `u32` and one of `bool`.
+    /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each. `Pending` has memory
+    /// for at least 16 labels, so the rounding of `map_bytes` does not matter.
+    const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
+
+    fn prune(
+        labels: SameDepth<'_, Self>,
+        rule: WasteNotRule,
+        memory: &MemoryBudget,
+    ) -> Result<Buffer<u32>, OutOfMemory> {
+        prune(labels.labels(), rule, memory)
     }
 }
 
@@ -259,18 +272,6 @@ impl Label {
             // Quick Innovation can be used only without Innovation.
             && (!effects.quick_innovation_available() || innovation == other_timers.innovation)
     }
-    /// Labels that differ only in their durability and timers have the same fingerprint.
-    fn fingerprint(&self) -> u32 {
-        let state = &self.state;
-        let numbers = sort_key([
-            state.progress,
-            state.cp,
-            state.quality,
-            state.unreliable_quality,
-        ]);
-        let effects = split_timers(state.effects).0.into_bits();
-        FxBuildHasher.hash_one((effects, numbers, self.slow_steps)) as u32
-    }
     /// Whether this unfinished macro can still be better than the finished macro `best`, which has
     /// the same length. It still needs a final synthesis, which is a slow step.
     fn may_improve(&self, best: &Self) -> bool {
@@ -286,16 +287,26 @@ impl Label {
 // In each key group all earlier labels have at least as much CP.
 // At equal CP, fewer slow steps win first, then greater quality.
 // No later label can strictly dominate an earlier one.
-fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserveError> {
-    let (mut order, effects) = group_by_effects(&labels, |effects| effects, Packed::new)?;
-    let slowest = labels.iter().map(|x| usize::from(x.slow_steps)).max();
+fn prune(
+    labels: &LabelList<Label>,
+    rule: WasteNotRule,
+    memory: &MemoryBudget,
+) -> Result<Buffer<u32>, OutOfMemory> {
+    let (mut entries, effects) = group_by_effects(labels, |effects| effects, Packed::new, memory)?;
+    // The loops are faster with a slice, because the address of a slice stays in a register.
+    let order = &mut *entries;
+    let slowest = (labels.chunks().flatten())
+        .map(|x| usize::from(x.slow_steps))
+        .max();
     let slowest = slowest.unwrap_or(0);
     // best[t] is one more than the greatest quality of the earlier labels of this group with at
     // most t slow steps, or zero if there are none.
     let mut best = [0u32; u8::MAX as usize + 1];
     let mut used = 0;
-    for (_, range) in effects {
+    let mut fingerprints = memory.buffer(order.len())?;
+    for (effects, range) in effects {
         order[range.clone()].sort_unstable();
+        let first = used;
         let mut group = used;
         for i in range {
             let x = order[i];
@@ -307,7 +318,7 @@ fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserv
             }
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
-            let term = |x: Packed| labels[x.index()].term();
+            let term = |x: Packed| labels.get(x.index() as usize).term();
             // `best` holds only `quality`, which is enough to cover a label without
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
@@ -325,13 +336,13 @@ fn prune(labels: Vec<Label>, rule: WasteNotRule) -> Result<Vec<Label>, TryReserv
             order[used] = x;
             used += 1;
         }
+        fingerprints.extend(order[first..used].iter().map(|x| x.fingerprint(effects)));
     }
-    let mut kept = Vec::new();
-    kept.try_reserve_exact(used)?;
-    kept.extend(order[..used].iter().map(|x| labels[x.index()]));
+    let mut kept = memory.collect(order[..used].iter().map(|x| x.index()))?;
     // Free this memory before the next step allocates.
-    drop((labels, order));
-    remove_shorter_timers(&mut kept, rule);
+    drop(entries);
+    // Without memory for this step, all labels stay.
+    let _ = remove_shorter_timers(labels, &mut kept, &fingerprints, rule, memory);
     Ok(kept)
 }
 
@@ -370,41 +381,55 @@ impl Packed {
         reversed((self.0 >> 32) as u16)
     }
 
-    fn index(self) -> usize {
-        self.0 as u32 as usize
+    fn index(self) -> u32 {
+        self.0 as u32
+    }
+
+    /// Labels that differ only in their durability and timers have the same fingerprint. `effects`
+    /// are those of the label.
+    fn fingerprint(self, effects: Effects) -> u32 {
+        const DURABILITY: u128 = 0xffff << 96;
+        let effects = split_timers(effects).0.into_bits();
+        let numbers = (self.0 & !DURABILITY) >> 32;
+        FxBuildHasher.hash_one((effects, (numbers >> 32) as u64, numbers as u32)) as u32
     }
 }
 
-/// Remove each label that differs from another one only in durability and timers and is covered by
-/// it. The same actions in another order often lead to such labels.
+/// Remove the index of each label that differs from another one of `kept` only in durability and
+/// timers and is covered by it. The same actions in another order often lead to such labels.
 ///
 /// Labels with different CP or quality are not compared, because that takes many more comparisons
-/// and removes few more labels. If there is no memory, keep all labels.
+/// and removes few more labels. If there is no memory, `kept` does not change.
 ///
-/// The labels must be different, and sorted by effects and then by durability. Labels with more
+/// The labels of `kept` must be different, and sorted by effects and then by durability. Labels with more
 /// turns have greater effects, so only a later label can cover an earlier one.
-fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
+fn remove_shorter_timers(
+    labels: &LabelList<Label>,
+    kept: &mut Buffer<u32>,
+    fingerprints: &[u32],
+    rule: WasteNotRule,
+    memory: &MemoryBudget,
+) -> Result<(), OutOfMemory> {
     const NONE: u32 = u32::MAX;
-    let len = labels.len();
+    let len = kept.len();
+    debug_assert_eq!(len, fingerprints.len());
     // The last label with each fingerprint, and for each label the one before it. Covered labels
     // are left out.
+    let _counted = memory.reserve(map_bytes::<u32, u32>(len))?;
     let mut last = FxHashMap::default();
-    let mut previous = Vec::new();
-    let mut covered = Vec::new();
-    if len > NONE as usize
-        || last.try_reserve(len).is_err()
-        || previous.try_reserve_exact(len).is_err()
-        || covered.try_reserve_exact(len).is_err()
-    {
-        return;
-    }
-    for (x, i) in labels.iter().zip(0..) {
-        let last = last.entry(x.fingerprint()).or_insert(NONE);
-        previous.push(std::mem::replace(last, i));
-        covered.push(false);
-        let (mut newer, mut other) = (i, previous[i as usize]);
+    last.try_reserve(len)?;
+    let mut previous = memory.buffer(len)?;
+    let mut covered = memory.buffer(len)?;
+    previous.resize(len, NONE);
+    covered.resize(len, false);
+    let (previous, covered, indices) = (&mut *previous, &mut *covered, &**kept);
+    let label = |i: u32| labels.get(indices[i as usize] as usize);
+    for (&fingerprint, i) in fingerprints.iter().zip(0..) {
+        let last = last.entry(fingerprint).or_insert(NONE);
+        let (mut newer, mut other) = (i, std::mem::replace(last, i));
+        previous[i as usize] = other;
         while other != NONE {
-            let y = &labels[other as usize];
+            let (x, y) = (label(i), label(other));
             let older = previous[other as usize];
             debug_assert!(y.term() != x.term() || !y.covers(x, rule));
             if x.covers(y, rule) {
@@ -419,31 +444,49 @@ fn remove_shorter_timers(labels: &mut Vec<Label>, rule: WasteNotRule) {
     let mut used = 0;
     for i in 0..len {
         if !covered[i] {
-            labels[used] = labels[i];
+            kept[used] = kept[i];
             used += 1;
         }
     }
-    labels.truncate(used);
+    kept.truncate(used);
+    Ok(())
 }
 
-/// Split the labels into parts of at most `PART`. A part can hold several
-/// small groups, so that a small layer is still expanded in one step.
-fn into_parts(layer: PrunedLayer<Label>) -> Result<Vec<Vec<Label>>, TryReserveError> {
-    let mut parts: Vec<Vec<Label>> = Vec::new();
-    for labels in layer.into_groups() {
-        match parts.last_mut() {
-            Some(part) if part.len() + labels.len() <= PART => append(part, &labels)?,
-            _ => {
-                for chunk in labels.chunks(PART) {
-                    let mut part = Vec::new();
-                    append(&mut part, chunk)?;
-                    parts.try_reserve(1)?;
-                    parts.push(part);
-                }
-            }
+/// The parts of all groups, of at most `PART` labels each. A part can hold several small groups, so
+/// that a small layer is still expanded in one step.
+fn into_parts(
+    layer: PrunedLayer<Label>,
+    memory: &MemoryBudget,
+) -> Result<Vec<Buffer<Label>>, OutOfMemory> {
+    let mut parts = Vec::new();
+    let mut small: Vec<Buffer<Label>> = Vec::new();
+    let mut count = 0;
+    for labels in layer.into_groups().into_iter().flatten() {
+        if count + labels.len() > PART {
+            parts.push(join(std::mem::take(&mut small), memory)?);
+            count = 0;
         }
+        count += labels.len();
+        small.push(labels);
+    }
+    if !small.is_empty() {
+        parts.push(join(small, memory)?);
     }
     Ok(parts)
+}
+
+fn join(
+    mut lists: Vec<Buffer<Label>>,
+    memory: &MemoryBudget,
+) -> Result<Buffer<Label>, OutOfMemory> {
+    if lists.len() == 1 {
+        return Ok(lists.remove(0));
+    }
+    let mut joined = memory.buffer(lists.iter().map(|list| list.len()).sum())?;
+    for list in lists {
+        joined.extend(list.iter().copied());
+    }
+    Ok(joined)
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
@@ -491,7 +534,7 @@ impl Checks<'_> {
         counts.sum()
     }
 
-    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, TryReserveError> {
+    fn expand(&self, labels: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
         // An unfinished child cannot finish if its bound is negative.
         let min_upper = 0;
         bound_table::expand(
@@ -660,13 +703,10 @@ impl<'a> HorizonSolver<'a> {
         if !stalled && !self.bound.stopped_early && !due {
             return Ok(false);
         }
-        let durability = self.durability.get().and_then(Option::as_ref);
-        let graph = self.durability_graph.as_ref();
-        let other =
-            durability.map_or(0, ProgressInSteps::bytes) + graph.map_or(0, DurabilityGraph::bytes);
-        let quality = self
-            .query
-            .build_quality_bound(other, &mut self.bound, stats)?;
+        let bytes = self.query.quality_bound_bytes()?;
+        let bound = &mut self.bound;
+        (self.query.memory()).make_room(bytes, || bound.free_least_useful())?;
+        let quality = self.query.quality_with_cp_and_durability(stats)?;
         Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
     }
 
@@ -720,6 +760,7 @@ impl<'a> HorizonSolver<'a> {
             axis,
             query.reward_rule(),
             contour_is_cheaper,
+            query.memory(),
             query.stop(),
             stats,
         ) {
@@ -738,7 +779,11 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<DurabilityGraph>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let stop = query.stop();
-        let graph = bound::optional(DurabilityGraph::explore(query.settings(), stop))?;
+        let graph = bound::optional(DurabilityGraph::explore(
+            query.settings(),
+            query.memory(),
+            stop,
+        ))?;
         if let Some(graph) = &graph
             && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
         {
@@ -751,8 +796,7 @@ impl<'a> HorizonSolver<'a> {
     // projection. The two admissible bounds intersect in any order.
     // Charging a layer per price is a performance choice.
     fn durability_bound<'b>(
-        settings: CraftSettings,
-        stop: &AtomicFlag,
+        query: &Query<'_>,
         bound: LayerBound<'_>,
         graph: &mut Option<DurabilityGraph>,
         durability: &'b OnceCell<Option<ProgressInSteps>>,
@@ -768,9 +812,10 @@ impl<'a> HorizonSolver<'a> {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
+                let stop = query.stop();
                 let graph = match graph.take() {
                     Some(graph) => Ok(graph),
-                    None => DurabilityGraph::explore(settings, stop),
+                    None => DurabilityGraph::explore(query.settings(), query.memory(), stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
                 let built = bound::optional(built)?;

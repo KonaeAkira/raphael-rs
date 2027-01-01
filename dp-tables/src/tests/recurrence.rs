@@ -12,7 +12,7 @@ fn check_plan<C: Encoding>(
     C::Score: PartialEq + Debug,
 {
     assert_eq!(expected.complete, actual.complete);
-    assert_eq!(expected.rows.nodes, actual.rows.nodes);
+    assert_eq!(expected.rows.nodes[..], actual.rows.nodes[..]);
     assert_eq!(expected.estimate().cells, actual.estimate().cells);
     assert_eq!(expected.estimate().updates, actual.estimate().updates);
     assert_eq!(expected.estimate().peak_bytes, actual.estimate().peak_bytes);
@@ -67,14 +67,14 @@ fn exact_spending_preserves_packed_moves_and_every_bound_when_rescored() {
             })
             .unwrap();
         let new = rule.layout(&scratch(&stop)).unwrap();
-        let old = old.move_storage(MoveStorage::SharedShape);
-        let new = new.move_storage(MoveStorage::SharedShape);
+        let old = old.move_storage(MoveStorage::SharedShape).unwrap();
+        let new = new.move_storage(MoveStorage::SharedShape).unwrap();
         for index in [0, 1] {
             let plan =
                 |shape: &Shape<usize, Edge>| shape.earns(Points, |e| e.scores[index]).unwrap();
             let (before, after) = (plan(&old), plan(&new));
             check_plan(&graph, &before, &after, &stop);
-            let mut growing = after.into_growing();
+            let mut growing = after.into_growing().unwrap();
             for end in [BUDGET, 3, BUDGET] {
                 growing.shorten_to(end);
                 growing.extend_to(end, &stop).unwrap();
@@ -291,7 +291,7 @@ fn mixed_lanes_distinguish_missing_positions_from_impossible_walks() {
         .unwrap()
         .earns(Capped { cap: 30 }, |e| e.scores[0])
         .unwrap();
-    let mut growing = plan.into_growing();
+    let mut growing = plan.into_growing().unwrap();
     growing.extend_to(1, &stop).unwrap();
     stop.set();
     assert_eq!(growing.extend_to(3, &stop), Err(BuildError::Interrupted));
@@ -347,7 +347,7 @@ fn independent_lookups_match_rows_across_shared_budgets() {
 #[test]
 fn exact_spending_does_not_need_a_demand() {
     let stop = AtomicFlag::new();
-    let graph = Graph::explore((), 1, &stop, |(), out| {
+    let graph = Graph::explore((), 1, &MemoryBudget::unlimited(), &stop, |(), out| {
         for coin in [3, 4] {
             out.to((), coin);
         }
@@ -377,7 +377,7 @@ fn exact_spending_does_not_need_a_demand() {
 #[test]
 fn a_free_move_can_finish_at_a_goal_node() {
     let stop = AtomicFlag::new();
-    let graph = Graph::explore(2_u16, 3, &stop, |n, out| {
+    let graph = Graph::explore(2_u16, 3, &MemoryBudget::unlimited(), &stop, |n, out| {
         if n > 0 {
             out.to(n - 1, ());
         }

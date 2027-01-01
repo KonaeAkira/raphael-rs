@@ -16,7 +16,6 @@ mod buffers;
 mod cells;
 mod fill;
 mod graph;
-pub mod label_list;
 mod layout;
 pub mod memory;
 mod most_cover;
@@ -82,6 +81,18 @@ pub enum Refusal {
     NoHeadroom,
     TooLarge,
     OutOfMemory,
+}
+
+impl From<memory::OutOfMemory> for Refusal {
+    fn from(memory::OutOfMemory: memory::OutOfMemory) -> Self {
+        Self::OutOfMemory
+    }
+}
+
+impl From<memory::OutOfMemory> for BuildError {
+    fn from(error: memory::OutOfMemory) -> Self {
+        Self::Refused(error.into())
+    }
 }
 
 impl From<Interrupted> for BuildError {

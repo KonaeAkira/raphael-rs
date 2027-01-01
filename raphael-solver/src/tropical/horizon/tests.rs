@@ -48,7 +48,7 @@ fn enumerate(
 #[test]
 fn early_pruning_preserves_each_pending_frontier() {
     let s = settings(&[Action::BasicSynthesis]);
-    let mut pending = Pending::new();
+    let mut pending = Pending::new(&MemoryBudget::unlimited()).unwrap();
     // The layer of depth 3 is taken, so the next one has depth 4.
     (0..=3).for_each(|_| drop(pending.advance()));
     let mut late: [Vec<Label>; 3] = Default::default();
@@ -69,17 +69,23 @@ fn early_pruning_preserves_each_pending_frontier() {
             action: Some(action),
         };
         *late = vec![make(9, 4, 0), make(10, 4, 0), make(8, 7, d), make(10, 4, 0)];
-        late.iter().for_each(|label| pending.push(*label).unwrap());
+        for &label in &*late {
+            assert!(pending.push(label).is_ok());
+        }
     }
     pending.prune(WasteNotRule::MoreIsBetter).unwrap();
     for (d, late) in (4u16..).zip(late) {
         let (depth, layer) = pending.advance().into_depth_and_layer();
         assert_eq!((depth, layer.count()), (d, 2));
-        let early = layer
-            .prune(WasteNotRule::MoreIsBetter)
+        let early: Vec<Label> = layer
+            .prune(WasteNotRule::MoreIsBetter, PART)
             .unwrap()
             .into_groups()
-            .concat();
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
         // A new prefix dominates both an earlier survivor and its discards.
         let mut x = late[0];
         x.state.cp = 11;
@@ -507,7 +513,8 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
         let (_, layer) = QueuedLayer::new(10, labels.iter().copied()).into_depth_and_layer();
         assert_eq!(layer.count(), labels.len());
         let whole = pruned(labels, WasteNotRule::MoreIsBetter);
-        let parts = into_parts(layer.prune(WasteNotRule::MoreIsBetter).unwrap()).unwrap();
+        let parts = layer.prune(WasteNotRule::MoreIsBetter, PART).unwrap();
+        let parts = into_parts(parts, &MemoryBudget::unlimited()).unwrap();
         assert_eq!(parts.len() == 1, count == 1000);
         assert!(parts.iter().all(|part| part.len() <= PART));
         let sorted = |labels: &[Label]| {
@@ -515,7 +522,8 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
             parents.sort_unstable();
             parents
         };
-        assert_eq!(sorted(&parts.concat()), sorted(&whole));
+        let joined: Vec<Label> = parts.iter().flatten().copied().collect();
+        assert_eq!(sorted(&joined), sorted(&whole));
     }
 }
 
@@ -627,7 +635,7 @@ fn expansion_matches_the_simulator() {
                 assert_eq!(counts.expanded, labels.len());
                 assert_eq!([counts.one_fewer, counts.two_fewer], [1, 2].map(allowed));
                 fewer += usize::from(counts.two_fewer < counts.one_fewer);
-                let mut trace = Trace::new();
+                let mut trace = Trace::new(&MemoryBudget::unlimited());
                 let recorded = trace.record(&labels, Label::entry).unwrap();
                 let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))

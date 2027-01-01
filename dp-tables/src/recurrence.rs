@@ -4,11 +4,11 @@
 //! either way, so adding it to the remaining capacity gives a valid fill order.
 //!
 //! ```
-//! use dp_tables::{AtomicFlag, Bound, BuildError, Graph, Points, Position, Scratch, from_root, one};
+//! use dp_tables::{memory::MemoryBudget, AtomicFlag, Bound, BuildError, Graph, Points, Position, Scratch, from_root, one};
 //! # fn main() -> Result<(), BuildError> {
 //! let items = [(3, 4), (2, 3), (4, 5)];
 //! let stop = AtomicFlag::new();
-//! let graph = Graph::explore(0_u16, items.len() + 1, &stop, |i, out| {
+//! let graph = Graph::explore(0_u16, items.len() + 1, &MemoryBudget::unlimited(), &stop, |i, out| {
 //!     if let Some(&item) = items.get(usize::from(i)) {
 //!         out.to(i + 1, (0, 0));
 //!         out.to(i + 1, item);
@@ -43,6 +43,7 @@
 use crate::{
     BuildError, Complete, Cost, Cover, End, Graph, Node, Refusal, Scope, Scratch, Shape, Time,
     graph::{EdgeId, NodeId, Outcomes},
+    memory::{Buffer, OutOfMemory},
     stages::Schedule,
 };
 use std::{
@@ -353,7 +354,7 @@ pub struct Transition<'a, N, E> {
     pub gain: Reward,
 }
 
-type Records = Vec<(Cost, Cover)>;
+type Records = Buffer<(Cost, Cover)>;
 
 /// The moves available at one node.
 pub struct Alternatives<'a, N, E> {
@@ -417,10 +418,7 @@ impl<N: Node, E, K: Fn(&N) -> u16, D> Budgeted<'_, N, E, K, D> {
         rule: impl Fn(Alternatives<'_, N, E>) -> Best<'_, F>,
     ) -> Result<Recurrence<N, E>, BuildError> {
         let parts = &self.graph.parts;
-        let mut records = Vec::new();
-        records
-            .try_reserve_exact(parts.edges.len())
-            .map_err(|_| Refusal::OutOfMemory)?;
+        let mut records = parts.memory.buffer(parts.edges.len())?;
         for (index, moves) in parts.moves.iter().enumerate() {
             let best = rule(Alternatives {
                 graph: self.graph,
@@ -479,23 +477,21 @@ impl<N: Node, E, K: Fn(&N) -> u16> Budgeted<'_, N, E, K> {
 impl<N: Node, E: Send + Sync> Recurrence<N, E> {
     /// Lever, speed only. With `from_root`, the crate puts nodes that expensive moves read first,
     /// because that makes the buffers smallest. `key` orders the others.
-    #[must_use]
-    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Self {
-        Self {
-            schedule: self.schedule.node_order(key),
+    pub fn node_order<K: Ord>(self, key: impl Fn(&N) -> K) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            schedule: self.schedule.node_order(key)?,
             ..self
-        }
+        })
     }
 
     /// Lever, speed and memory only. Nodes of a group share a row while the crate computes which demands
     /// each budget needs. A group whose nodes cover different amounts makes the table wider than
     /// necessary. The crate never puts nodes with different shifts in one group.
-    #[must_use]
-    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Self {
-        Self {
-            schedule: self.schedule.reach_group(group),
+    pub fn reach_group<G: Eq + Hash>(self, group: impl Fn(&N) -> G) -> Result<Self, OutOfMemory> {
+        Ok(Self {
+            schedule: self.schedule.reach_group(group)?,
             ..self
-        }
+        })
     }
 
     /// Lay out the original demand, ready for repeated scoring.
@@ -514,12 +510,9 @@ impl<N: Node, E: Send + Sync> Recurrence<N, E> {
         let limits = if step == 1 {
             Arc::clone(&self.limits)
         } else {
-            Arc::new(
-                self.limits
-                    .iter()
-                    .map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)))
-                    .collect(),
-            )
+            let limits = self.limits.iter();
+            let limits = limits.map(|&(cost, c)| (cost, Cover::new(units(c.demand) as i32, c.end)));
+            Arc::new(self.schedule.memory().collect(limits)?)
         };
         self.schedule.layout(demand, scratch, limits)
     }

@@ -5,6 +5,7 @@ use rayon::prelude::*;
 
 use super::{Candidate, Score};
 use crate::{SolverException, actions::ActionCombo};
+use dp_tables::memory::{Buffer, MemoryBudget};
 
 /// The parent of a label and the action that led to it, or `None` for the initial state.
 pub(super) type Entry = Option<(u32, ActionCombo)>;
@@ -14,13 +15,14 @@ const _: () = assert!(size_of::<Entry>() == 8);
 struct TraceLayer {
     /// Index in the trace of `entries[0]`.
     first: usize,
-    entries: Box<[Entry]>,
+    entries: Buffer<Entry>,
 }
 
 /// The entries of each expanded layer are one allocation of the exact size, so adding a
 /// layer does not copy earlier entries.
 pub(super) struct Trace {
     layers: Vec<TraceLayer>,
+    memory: MemoryBudget,
 }
 
 /// Labels that `Trace::record` added, and the index in the trace of the first one.
@@ -71,18 +73,22 @@ fn first_index(len: usize, count: usize) -> Option<u32> {
 }
 
 impl Trace {
-    pub fn new() -> Self {
-        Self { layers: Vec::new() }
+    pub fn new(memory: &MemoryBudget) -> Self {
+        Self {
+            layers: Vec::new(),
+            memory: memory.clone(),
+        }
+    }
+
+    /// The bytes that `record` allocates.
+    pub const fn record_bytes(labels: usize) -> usize {
+        labels * size_of::<Entry>()
     }
 
     fn len(&self) -> usize {
         self.layers
             .last()
             .map_or(0, |layer| layer.first + layer.entries.len())
-    }
-
-    pub fn bytes(&self) -> usize {
-        self.len() * size_of::<Entry>()
     }
 
     /// Add a layer. Return an error without adding it if an index would not fit in
@@ -95,12 +101,9 @@ impl Trace {
         let first = first_index(self.len(), labels.len())
             .ok_or(SolverException::SearchQueueCapacityExceeded)?;
         self.layers.try_reserve(1)?;
-        let mut entries = Vec::new();
-        entries.try_reserve_exact(labels.len())?;
-        entries.extend(labels.iter().map(entry));
         self.layers.push(TraceLayer {
             first: first as usize,
-            entries: entries.into_boxed_slice(),
+            entries: self.memory.collect(labels.iter().map(entry))?,
         });
         Ok(Recorded { first, labels })
     }
@@ -169,7 +172,7 @@ impl Score {
 #[test]
 fn every_entry_is_found_across_layers_and_empty_layers() {
     let action = ActionCombo::Single(Action::BasicTouch);
-    let mut trace = Trace::new();
+    let mut trace = Trace::new(&MemoryBudget::unlimited());
     let mut count = 0;
     for size in [1, 0, 3, 0, 0, 2] {
         let layer: Vec<_> = (count..count + size)
@@ -200,8 +203,9 @@ fn a_layer_that_would_exceed_the_index_type_is_refused() {
     let mut trace = Trace {
         layers: vec![TraceLayer {
             first: u32::MAX as usize - 2,
-            entries: Box::new([]),
+            entries: Buffer::default(),
         }],
+        memory: MemoryBudget::unlimited(),
     };
     assert!(matches!(
         trace.record(&[entry; 3], |entry| *entry),

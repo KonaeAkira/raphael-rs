@@ -13,6 +13,7 @@ use crate::{
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Outcomes, Place, Plan, Position, Recurrence,
     Refusal, Scratch, Table as Filled,
+    memory::{MemoryBudget, Reservation, map_bytes, vec_bytes},
 };
 use raphael_sim::{Action, Combo, Effects, Settings, SimulationState, SpecialQualityState};
 use rayon::prelude::*;
@@ -42,6 +43,8 @@ enum Enough {
 
 /// A table with more nodes is not built.
 const NODE_LIMIT: usize = 1 << 20;
+/// The most nodes that `Explorer::explore` expands before it counts the memory of their moves.
+const NODES_AT_ONCE: usize = 1 << 12;
 /// The most durability that a step costs, in units of 5 points.
 const MOST_COST: i32 = 4;
 /// Indices in `BUFFS`.
@@ -295,6 +298,8 @@ pub(super) struct Explored<E> {
     pub(super) nodes: Vec<State>,
     /// The moves of each node. They lead to the node with the number.
     pub(super) moves: Vec<Vec<Outcomes<(u32, E)>>>,
+    /// The memory of `nodes` and `moves`.
+    counted: Reservation,
 }
 
 impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
@@ -496,16 +501,23 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// Adds the sources of the nodes in `level`. Returns whether some buff now needs all of its values,
-    /// so that the sources so far are not enough.
-    fn find_sources(&mut self, level: &[State], sources: &mut FxHashMap<Effects, Sources>) -> bool {
+    /// Adds the sources of the nodes in `level`, and returns the memory of their lists. Returns `None`
+    /// if some buff now needs all of its values, so that the sources so far are not enough.
+    fn find_sources(
+        &mut self,
+        level: &[State],
+        sources: &mut FxHashMap<Effects, Sources>,
+    ) -> Option<usize> {
         let mut new: Vec<_> = level.iter().map(|node| node.buffs).collect();
         new.retain(|buffs| !sources.contains_key(buffs));
         new.sort_unstable_by_key(|buffs| buffs.into_bits());
         new.dedup();
         sources.par_extend(new.par_iter().map(|&buffs| (buffs, self.sources(buffs))));
+        let mut bytes = 0;
         for buffs in &new {
-            for (buff, found) in self.buffs.iter_mut().zip(&sources[buffs].found) {
+            let of_buffs = &sources[buffs];
+            bytes += vec_bytes(&of_buffs.buffs);
+            for (buff, found) in self.buffs.iter_mut().zip(&of_buffs.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;
             }
@@ -517,7 +529,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 needs_more = true;
             }
         }
-        needs_more
+        (!needs_more).then_some(bytes)
     }
 
     /// Calls `expand` for each node that the start of the craft can reach. It returns the moves of the
@@ -525,6 +537,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     pub(super) fn explore<E: Send>(
         &mut self,
         node_limit: usize,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         expand: impl Fn(&Self, State, &[Effects]) -> Vec<Outcomes<(State, E)>> + Sync,
     ) -> Result<Explored<E>, BuildError> {
@@ -534,18 +547,28 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             let mut nodes = vec![root];
             let mut moves = Vec::new();
             let mut sources: FxHashMap<Effects, Sources> = FxHashMap::default();
+            let mut counted = memory.reserve(0)?;
+            let mut move_bytes = 0;
+            let mut source_bytes = 0;
+            let mut level_end = 0;
             while moves.len() < nodes.len() {
-                let level = &nodes[moves.len()..];
                 if stop.is_set() {
                     return Err(BuildError::Interrupted);
                 }
                 if nodes.len() > node_limit {
                     return Err(Refusal::TooManyNodes.into());
                 }
-                if self.find_sources(level, &mut sources) {
-                    continue 'again;
+                if moves.len() == level_end {
+                    level_end = nodes.len();
+                    let level = &nodes[moves.len()..];
+                    let Some(bytes) = self.find_sources(level, &mut sources) else {
+                        continue 'again;
+                    };
+                    source_bytes += bytes;
                 }
-                let expanded: Vec<_> = level
+                // The moves are counted only after they are numbered, so expand a part of the level.
+                let part = &nodes[moves.len()..level_end.min(moves.len() + NODES_AT_ONCE)];
+                let expanded: Vec<_> = part
                     .par_iter()
                     .map(|&node| expand(self, node, &sources[&node.buffs].buffs))
                     .collect();
@@ -565,10 +588,25 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                     let found = found.into_iter();
                     let numbered =
                         found.map(|outcomes| outcomes.map(|(node, edge)| (number(node), edge)));
-                    moves.push(numbered.collect());
+                    let numbered = numbered.collect();
+                    move_bytes += vec_bytes(&numbered);
+                    moves.push(numbered);
                 }
+                counted.try_resize(
+                    vec_bytes(&nodes)
+                        + vec_bytes(&moves)
+                        + move_bytes
+                        + map_bytes::<State, u32>(nodes.len())
+                        + map_bytes::<Effects, Sources>(sources.len())
+                        + source_bytes,
+                )?;
             }
-            return Ok(Explored { nodes, moves });
+            counted.try_resize(vec_bytes(&nodes) + vec_bytes(&moves) + move_bytes)?;
+            return Ok(Explored {
+                nodes,
+                moves,
+                counted,
+            });
         }
     }
 
@@ -794,27 +832,32 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         setup: &'g Setup,
         view: V,
         budget_step: i32,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
         let mut explorer = Explorer::new(setup, view);
         let settings = &setup.settings;
-        let Explored { nodes, moves } =
-            explorer.explore(NODE_LIMIT, stop, |explorer, node, sources| {
-                explorer.moves(node, sources, budget_step)
-            })?;
-        let mut graph = Graph::from_moves(nodes, moves);
+        let Explored {
+            nodes,
+            moves,
+            counted,
+        } = explorer.explore(NODE_LIMIT, memory, stop, |explorer, node, sources| {
+            explorer.moves(node, sources, budget_step)
+        })?;
+        let mut graph = Graph::from_moves(nodes, moves, memory)?;
+        drop(counted);
         // Only nodes that differ in their loss are often equal.
         if settings.adversarial {
-            graph = graph.merge_equal();
+            graph = graph.merge_equal()?;
         }
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
         let [pooled_cp, progress, _] = numbers(view(&start));
         let pooled_cp =
             u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
-            .reach_group(|state| state.buffs.strip_quality_effects())
-            .node_order(|state| (state.loss, state.buffs.into_bits()));
+            .reach_group(|state| state.buffs.strip_quality_effects())?
+            .node_order(|state| (state.loss, state.buffs.into_bits()))?;
         Ok(Self {
             explorer,
             budget_step,
@@ -853,7 +896,8 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
         for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared);
-            if cells.estimate().peak_bytes > bytes {
+            let estimate = cells.estimate();
+            if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }
@@ -863,6 +907,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
                 weights,
                 size,
                 cells,
+                estimate,
             };
             if let Some(accepted) = accepted(accept(planned), refusals)? {
                 return Ok(Some(accepted));
@@ -905,6 +950,8 @@ pub struct Planned<V> {
     weights: Weights,
     size: Steps,
     cells: Plan<State, Capped>,
+    /// The estimate of `cells`.
+    estimate: Estimate,
 }
 
 impl<V: Fn(&Craft) -> View> Planned<V> {
@@ -919,16 +966,12 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
             weights: self.weights,
             size: self.size,
             cells: self.cells,
+            estimate: self.estimate,
         }
     }
 
     pub fn estimate(&self) -> Estimate {
-        self.cells.estimate()
-    }
-
-    /// The most memory while the table is filled.
-    pub fn peak_bytes(&self) -> usize {
-        self.estimate().peak_bytes + self.cells.node_map().bytes()
+        self.estimate
     }
 
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
@@ -965,10 +1008,6 @@ pub struct Frozen<'t, V> {
 pub const NO_WALK: i32 = -1;
 
 impl<V: Fn(&Craft) -> View> Table<V> {
-    pub fn bytes(&self) -> usize {
-        self.cells.own_bytes() + self.cells.shared_bytes() + self.cells.node_map().bytes()
-    }
-
     /// Return `None` if the table has no crafts with these buffs.
     pub fn freeze(&self, effects: Effects) -> Option<Frozen<'_, V>> {
         let settings = &self.setup.settings;
@@ -1175,11 +1214,17 @@ mod tests {
             };
             let terms = Terms::new(&settings, axis);
             let mut explorer = Explorer::new(&setup, |craft| terms.view(craft));
+            let memory = MemoryBudget::unlimited();
             let explored = explorer
-                .explore(NODE_LIMIT, &AtomicFlag::new(), |explorer, node, sources| {
-                    assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
-                    explorer.moves(node, sources, 1)
-                })
+                .explore(
+                    NODE_LIMIT,
+                    &memory,
+                    &AtomicFlag::new(),
+                    |explorer, node, sources| {
+                        assert_eq!(sources, [Terms::source(node.buffs, explorer.initial)]);
+                        explorer.moves(node, sources, 1)
+                    },
+                )
                 .unwrap();
             views += explored.nodes.len();
         }

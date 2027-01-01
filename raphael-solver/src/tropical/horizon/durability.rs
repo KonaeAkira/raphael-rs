@@ -7,7 +7,7 @@ use super::*;
 use crate::tropical::TABLE_BYTES;
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
-    one,
+    memory::MemoryBudget, one,
 };
 use raphael_sim::{Effects, Settings, SpecialQualityState, TricksOfTheTrade};
 
@@ -105,14 +105,18 @@ pub(super) struct DurabilityGraph {
 }
 
 impl DurabilityGraph {
-    pub(super) fn explore(craft: CraftSettings, stop: &AtomicFlag) -> Result<Self, BuildError> {
+    pub(super) fn explore(
+        craft: CraftSettings,
+        memory: &MemoryBudget,
+        stop: &AtomicFlag,
+    ) -> Result<Self, BuildError> {
         const CP: u16 = 2000;
         let root = Node::new(SimulationState::new(&craft.simulator_settings));
         let mut settings = **craft;
         settings.simulator_settings.max_progress = u16::MAX;
         // The simulator limits CP to `max_cp`, so leave room for the CP that Tricks restores.
         settings.simulator_settings.max_cp = CP + TricksOfTheTrade::CP_RESTORE;
-        let graph = Graph::explore(root, NODE_LIMIT, stop, |node, out| {
+        let graph = Graph::explore(root, NODE_LIMIT, memory, stop, |node, out| {
             if node == Node::END {
                 return;
             }
@@ -147,10 +151,6 @@ impl DurabilityGraph {
         })
     }
 
-    pub(super) fn bytes(&self) -> usize {
-        self.graph.bytes() + self.graph.node_map().bytes()
-    }
-
     /// `Excluded` if no macro of any length finishes the craft, at any quality.
     pub(super) fn check_progress(
         &self,
@@ -160,7 +160,7 @@ impl DurabilityGraph {
         let Self { settings, graph } = self;
         let craft = CpTerms::craft(&settings.simulator_settings);
         let scratch = Scratch {
-            bytes: TABLE_BYTES.0,
+            bytes: TABLE_BYTES,
             stop,
         };
         let answer = graph.may_have_walk(craft, &scratch, |_, edge, _| CpTerms::action(edge))?;
@@ -203,7 +203,7 @@ impl ProgressInSteps {
                     })
             })?
             .layout(&Scratch {
-                bytes: TABLE_BYTES.0,
+                bytes: TABLE_BYTES,
                 stop,
             })?
             .earns(FourPoints, |edge| terms.score(edge))?
@@ -215,11 +215,6 @@ impl ProgressInSteps {
             terms,
             table,
         })
-    }
-
-    pub(super) fn bytes(&self) -> usize {
-        let table = &self.table;
-        table.own_bytes() + table.shared_bytes() + table.node_map().bytes()
     }
 
     /// One upper bound for each price, or `None` if the table does not cover the state.
@@ -248,14 +243,16 @@ mod tests {
     fn table(settings: SolverSettings) -> ProgressInSteps {
         let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
-        let graph = DurabilityGraph::explore(craft, &stop).unwrap();
+        let memory = MemoryBudget::unlimited();
+        let graph = DurabilityGraph::explore(craft, &memory, &stop).unwrap();
         ProgressInSteps::build(&graph, &stop, &mut Statistics::default()).unwrap()
     }
 
     fn verdict(settings: SolverSettings) -> Verdict {
         let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
-        let graph = DurabilityGraph::explore(craft, &stop).unwrap();
+        let memory = MemoryBudget::unlimited();
+        let graph = DurabilityGraph::explore(craft, &memory, &stop).unwrap();
         let verdict = graph.check_progress(&stop, &mut Statistics::default());
         verdict.unwrap()
     }

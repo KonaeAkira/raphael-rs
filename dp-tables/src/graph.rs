@@ -1,7 +1,7 @@
 //! Nodes, and the moves between them, in the solver's own types.
 use crate::{
     AtomicFlag, BuildError, Refusal,
-    memory::{map_bytes, vec_bytes},
+    memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
     stages::{split, split_by_children},
 };
 use rustc_hash::FxHashMap;
@@ -55,9 +55,27 @@ pub struct NodeMap<N> {
     ids: Map<N, NodeId>,
     /// A different number for every graph.
     graph: u32,
+    /// The memory of `ids`.
+    counted: Reservation,
 }
 
 impl<N: Node> NodeMap<N> {
+    /// `nodes` must have the number of its nodes.
+    fn collect(
+        memory: &MemoryBudget,
+        nodes: impl ExactSizeIterator<Item = (N, NodeId)>,
+    ) -> Result<Arc<Self>, OutOfMemory> {
+        let counted = memory.reserve(map_bytes::<N, NodeId>(nodes.len()))?;
+        let mut ids = Map::default();
+        ids.try_reserve(nodes.len())?;
+        ids.extend(nodes);
+        Ok(Arc::new(Self {
+            ids,
+            graph: unique_number(),
+            counted,
+        }))
+    }
+
     /// `None` if the graph does not have the node. This hashes the node.
     pub fn find(&self, node: &N) -> Option<KnownNode> {
         let id = *self.ids.get(node)?;
@@ -67,7 +85,7 @@ impl<N: Node> NodeMap<N> {
 
     /// At least the memory of the map, without what the nodes allocate.
     pub fn bytes(&self) -> usize {
-        map_bytes(&self.ids)
+        self.counted.bytes()
     }
 
     /// The number of `node` in the graph.
@@ -145,35 +163,43 @@ pub struct Graph<N, E> {
 
 pub(crate) struct Parts<N, E> {
     /// The root is the first one.
-    pub nodes: Vec<N>,
+    pub nodes: Buffer<N>,
     pub node_map: Arc<NodeMap<N>>,
-    pub edges: Vec<E>,
+    pub edges: Buffer<E>,
     pub moves: NodeMoves,
+    /// The graph and everything that is made from it use this memory.
+    pub memory: MemoryBudget,
 }
 
 /// The moves of each node, one node after the other.
 pub(crate) struct NodeMoves {
-    all: Vec<Outcomes<(NodeId, EdgeId)>>,
+    all: Buffer<Outcomes<(NodeId, EdgeId)>>,
     /// Where the moves of each node end in `all`. The first entry is for the moves before the root.
-    ends: Vec<usize>,
+    ends: Buffer<usize>,
 }
 
 impl NodeMoves {
-    fn new() -> Self {
-        Self {
-            all: Vec::new(),
-            ends: vec![0],
-        }
+    /// The lists have memory for this many nodes and moves. They grow if there are more.
+    fn new(memory: &MemoryBudget, nodes: usize, moves: usize) -> Result<Self, OutOfMemory> {
+        let mut ends = memory.buffer(nodes + 1)?;
+        ends.push(0);
+        Ok(Self {
+            all: memory.buffer(moves)?,
+            ends,
+        })
     }
 
     /// Add the moves of the next node.
-    fn push(&mut self, moves: impl Iterator<Item = Outcomes<(NodeId, EdgeId)>>) {
-        self.all.extend(moves);
-        self.finish_node();
+    fn push(
+        &mut self,
+        mut moves: impl Iterator<Item = Outcomes<(NodeId, EdgeId)>>,
+    ) -> Result<(), OutOfMemory> {
+        moves.try_for_each(|outcomes| self.all.push_or_grow(outcomes))?;
+        self.finish_node()
     }
 
-    fn finish_node(&mut self) {
-        self.ends.push(self.all.len());
+    fn finish_node(&mut self) -> Result<(), OutOfMemory> {
+        self.ends.push_or_grow(self.all.len())
     }
 
     /// The number of nodes.
@@ -196,7 +222,7 @@ impl NodeMoves {
     }
 
     fn bytes(&self) -> usize {
-        vec_bytes(&self.all) + vec_bytes(&self.ends)
+        self.all.bytes() + self.ends.bytes()
     }
 }
 
@@ -210,9 +236,10 @@ fn next_id(len: usize) -> Result<u32, Refusal> {
 
 /// The nodes in discovery order double as the queue of nodes left to expand.
 struct GraphBuilder<N, E> {
-    nodes: Vec<N>,
-    ids: Map<N, NodeId>,
-    edges: Vec<E>,
+    memory: MemoryBudget,
+    nodes: Buffer<N>,
+    node_map: NodeMap<N>,
+    edges: Buffer<E>,
     moves: NodeMoves,
     // Consecutive outcomes often lead to the same node. Skip the second lookup.
     last: (N, NodeId),
@@ -220,16 +247,22 @@ struct GraphBuilder<N, E> {
 }
 
 impl<N: Node, E> GraphBuilder<N, E> {
-    fn new(root: N, limit: usize) -> Result<Self, Refusal> {
+    fn new(root: N, limit: usize, memory: &MemoryBudget) -> Result<Self, Refusal> {
         if limit == 0 {
             return Err(Refusal::TooManyNodes);
         }
         let first = (root, NodeId(0));
-        Ok(Self {
-            nodes: vec![root],
+        let node_map = NodeMap {
             ids: Map::from_iter([first]),
-            edges: Vec::new(),
-            moves: NodeMoves::new(),
+            graph: unique_number(),
+            counted: memory.reserve(map_bytes::<N, NodeId>(1))?,
+        };
+        Ok(Self {
+            memory: memory.clone(),
+            nodes: memory.collect([root].into_iter())?,
+            node_map,
+            edges: memory.buffer(0)?,
+            moves: NodeMoves::new(memory, 0, 0)?,
             last: first,
             limit,
         })
@@ -242,14 +275,18 @@ impl<N: Node, E> GraphBuilder<N, E> {
     #[inline]
     fn add_edge(&mut self, (to, edge): (N, E)) -> Result<(NodeId, EdgeId), Refusal> {
         if self.last.0 != to {
-            let id = match self.ids.entry(to) {
+            let ids = &self.node_map.ids;
+            if ids.len() == ids.capacity() && !ids.contains_key(&to) {
+                self.grow_node_map()?;
+            }
+            let id = match self.node_map.ids.entry(to) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
                     if self.nodes.len() >= self.limit {
                         return Err(Refusal::TooManyNodes);
                     }
                     let id = NodeId(next_id(self.nodes.len())?);
-                    self.nodes.push(to);
+                    self.nodes.push_or_grow(to)?;
                     entry.insert(id);
                     id
                 }
@@ -257,8 +294,18 @@ impl<N: Node, E> GraphBuilder<N, E> {
             self.last = (to, id);
         }
         let id = EdgeId(next_id(self.edges.len())?);
-        self.edges.push(edge);
+        self.edges.push_or_grow(edge)?;
         Ok((self.last.1, id))
+    }
+
+    #[cold]
+    fn grow_node_map(&mut self) -> Result<(), OutOfMemory> {
+        let NodeMap { ids, counted, .. } = &mut self.node_map;
+        // The map moves its entries to a new allocation and then frees the old one.
+        let larger = (self.memory).reserve(map_bytes::<N, NodeId>(ids.capacity() + 1))?;
+        ids.try_reserve(ids.capacity() + 1 - ids.len())?;
+        *counted = larger;
+        Ok(())
     }
 
     fn push_row(&mut self, row: impl Iterator<Item = Outcomes<(N, E)>>) -> Result<(), Refusal> {
@@ -267,25 +314,21 @@ impl<N: Node, E> GraphBuilder<N, E> {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
                 Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
             };
-            self.moves.all.push(numbered);
+            self.moves.all.push_or_grow(numbered)?;
         }
-        self.moves.finish_node();
-        Ok(())
+        Ok(self.moves.finish_node()?)
     }
 
     fn finish(mut self) -> Graph<N, E> {
         self.nodes.shrink_to_fit();
         self.edges.shrink_to_fit();
         self.moves.shrink_to_fit();
-        let node_map = NodeMap {
-            ids: self.ids,
-            graph: unique_number(),
-        };
         let parts = Parts {
             nodes: self.nodes,
-            node_map: Arc::new(node_map),
+            node_map: Arc::new(self.node_map),
             edges: self.edges,
             moves: self.moves,
+            memory: self.memory,
         };
         Graph {
             parts: Arc::new(parts),
@@ -317,6 +360,9 @@ impl<N: Node, E> Graph<N, E> {
     /// the closures of the later stages read, because moves with equal edges get equal costs, covers
     /// and scores.
     ///
+    /// The graph keeps a clone of `memory`. The later stages and the tables take their memory from it
+    /// too. It does not count what a node or an edge allocates.
+    ///
     /// # Errors
     ///
     /// Returns [`BuildError::Interrupted`] if `stop` is set before exploration or after any node.
@@ -326,6 +372,7 @@ impl<N: Node, E> Graph<N, E> {
     pub fn explore(
         root: N,
         limit: usize,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         mut expand: impl FnMut(N, &mut Moves<N, E>),
     ) -> Result<Self, BuildError>
@@ -333,7 +380,7 @@ impl<N: Node, E> Graph<N, E> {
         E: PartialEq,
     {
         check_stop(stop)?;
-        let mut graph = GraphBuilder::new(root, limit)?;
+        let mut graph = GraphBuilder::new(root, limit, memory)?;
         let mut found = Moves(Vec::new());
         while let Some(&node) = graph.pending().first() {
             expand(node, &mut found);
@@ -356,20 +403,17 @@ impl<N: Node, E> Graph<N, E> {
     pub fn explore_levels<R: Send, I: Iterator<Item = Outcomes<(N, E)>>>(
         root: N,
         limit: usize,
+        memory: &MemoryBudget,
         stop: &AtomicFlag,
         expand: impl Fn(N) -> R + Sync,
         mut append: impl FnMut(R) -> I,
     ) -> Result<Self, BuildError> {
         use rayon::prelude::*;
         check_stop(stop)?;
-        let mut graph = GraphBuilder::new(root, limit)?;
-        let mut level = Vec::new();
+        let mut graph = GraphBuilder::new(root, limit, memory)?;
         while !graph.pending().is_empty() {
-            graph
-                .pending()
-                .par_iter()
-                .map(|&node| expand(node))
-                .collect_into_vec(&mut level);
+            let mut level = memory.buffer(graph.pending().len())?;
+            level.par_extend(graph.pending().par_iter().map(|&node| expand(node)));
             check_stop(stop)?;
             for row in level.drain(..) {
                 let result = graph.push_row(append(row));
@@ -382,33 +426,35 @@ impl<N: Node, E> Graph<N, E> {
 
     /// A graph that the solver has explored itself, for example with several threads. The first node is
     /// the root. A move leads to the node with its number. The moves of a node must all be different.
-    pub fn from_moves(nodes: Vec<N>, all: Vec<Vec<Outcomes<(u32, E)>>>) -> Self {
+    pub fn from_moves(
+        nodes: Vec<N>,
+        all: Vec<Vec<Outcomes<(u32, E)>>>,
+        memory: &MemoryBudget,
+    ) -> Result<Self, OutOfMemory> {
         assert_eq!(nodes.len(), all.len());
         let outcomes = all.iter().flatten().flat_map(Outcomes::as_slice);
-        let mut edges = Vec::with_capacity(outcomes.count());
+        let mut edges = memory.buffer(outcomes.count())?;
         let mut add = |(to, edge)| {
             assert!((to as usize) < nodes.len(), "a move leads to no node");
             edges.push(edge);
             (NodeId(to), EdgeId(edges.len() as u32 - 1))
         };
-        let mut moves = NodeMoves::new();
+        let count = all.iter().map(Vec::len).sum();
+        let mut moves = NodeMoves::new(memory, nodes.len(), count)?;
         for of_node in all {
-            moves.push(of_node.into_iter().map(|outcomes| outcomes.map(&mut add)));
+            moves.push(of_node.into_iter().map(|outcomes| outcomes.map(&mut add)))?;
         }
-        moves.shrink_to_fit();
-        let node_map = NodeMap {
-            ids: nodes.iter().copied().zip((0..).map(NodeId)).collect(),
-            graph: unique_number(),
-        };
+        let ids = (0..nodes.len() as u32).map(NodeId);
         let parts = Parts {
-            nodes,
-            node_map: Arc::new(node_map),
+            node_map: NodeMap::collect(memory, nodes.iter().copied().zip(ids))?,
+            nodes: memory.collect(nodes.into_iter())?,
             edges,
             moves,
+            memory: memory.clone(),
         };
-        Self {
+        Ok(Self {
             parts: Arc::new(parts),
-        }
+        })
     }
 
     /// Lever, speed and memory only. Nodes with equal edges to equal nodes become one node. The graph
@@ -416,8 +462,7 @@ impl<N: Node, E> Graph<N, E> {
     ///
     /// `E` must have everything that the rule and the later stages read, because a rule sees only one of
     /// the equal nodes.
-    #[must_use]
-    pub fn merge_equal(&self) -> Self
+    pub fn merge_equal(&self) -> Result<Self, OutOfMemory>
     where
         N: Send + Sync,
         E: Clone + Eq + Hash + Send + Sync,
@@ -427,6 +472,7 @@ impl<N: Node, E> Graph<N, E> {
             node_map,
             edges: _,
             moves,
+            memory,
         } = &*self.parts;
         let moves_of = |node: usize| moves.of(NodeId(node as u32)).iter();
         // Split the nodes by everything except the nodes that their moves lead to.
@@ -436,18 +482,21 @@ impl<N: Node, E> Graph<N, E> {
             let outcomes = moves_of(node).flat_map(Outcomes::as_slice);
             outcomes.map(|&(to, _)| to)
         };
-        let classes = split(nodes.len(), edges, |_, _| true);
-        let (classes, count) = split_by_children(classes, children);
+        let classes = split(memory, nodes.len(), edges, |_, _| true)?;
+        let (classes, count) = split_by_children(memory, classes, children)?;
         // The number of a class is the number of classes before its first node.
-        let mut firsts: Vec<usize> = Vec::with_capacity(count as usize);
+        let mut firsts = memory.buffer::<usize>(count as usize)?;
         for (node, &class) in classes.iter().enumerate() {
             if class as usize == firsts.len() {
                 firsts.push(node);
             }
         }
-        let mut edges = Vec::new();
+        let outcomes = firsts.iter().flat_map(|&node| moves_of(node));
+        let mut edges = memory.buffer(outcomes.flat_map(Outcomes::as_slice).count())?;
         let mut found = Moves(Vec::new());
-        let mut merged = NodeMoves::new();
+        // Equal moves become one, so this can be more than needed.
+        let count = firsts.iter().map(|&node| moves_of(node).len()).sum();
+        let mut merged = NodeMoves::new(memory, firsts.len(), count)?;
         for &node in &firsts {
             for &outcomes in moves_of(node) {
                 found.push(outcomes.map(|(NodeId(to), edge)| {
@@ -459,24 +508,22 @@ impl<N: Node, E> Graph<N, E> {
                 (to, EdgeId(edges.len() as u32 - 1))
             };
             let found = found.0.drain(..);
-            merged.push(found.map(|outcomes| outcomes.map(&mut add)));
+            merged.push(found.map(|outcomes| outcomes.map(&mut add)))?;
         }
+        edges.shrink_to_fit();
         merged.shrink_to_fit();
         let ids = node_map.ids.iter();
         let ids = ids.map(|(&node, &NodeId(id))| (node, NodeId(classes[id as usize])));
-        let node_map = NodeMap {
-            ids: ids.collect(),
-            graph: unique_number(),
-        };
         let parts = Parts {
-            nodes: firsts.iter().map(|&node| nodes[node]).collect(),
-            node_map: Arc::new(node_map),
+            nodes: memory.collect(firsts.iter().map(|&node| nodes[node]))?,
+            node_map: NodeMap::collect(memory, ids)?,
             edges,
             moves: merged,
+            memory: memory.clone(),
         };
-        Self {
+        Ok(Self {
             parts: Arc::new(parts),
-        }
+        })
     }
 
     /// See `NodeMap::find`.
@@ -531,20 +578,22 @@ impl<N: Node, E> Graph<N, E> {
             node_map: _,
             edges,
             moves,
+            memory: _,
         } = &*self.parts;
-        vec_bytes(nodes) + vec_bytes(edges) + moves.bytes()
+        nodes.bytes() + edges.bytes() + moves.bytes()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{EdgeId, GraphBuilder, NodeId, Refusal};
+    use super::{EdgeId, GraphBuilder, MemoryBudget, NodeId, Refusal};
 
     #[test]
     fn the_edge_count_must_fit_after_insertion() {
-        let mut graph = GraphBuilder::new((), 1).unwrap();
+        let memory = MemoryBudget::new(1 << 10);
+        let mut graph = GraphBuilder::new((), 1, &memory).unwrap();
         // Unit edges let us exercise the actual limit without allocating storage for them.
-        graph.edges = vec![(); u32::MAX as usize - 1];
+        graph.edges = memory.zeroed(u32::MAX as usize - 1).unwrap();
         let edge = ((), ());
         assert_eq!(graph.add_edge(edge), Ok((NodeId(0), EdgeId(u32::MAX - 1))));
         assert_eq!(graph.add_edge(edge), Err(Refusal::TooLarge));

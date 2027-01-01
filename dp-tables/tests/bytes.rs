@@ -1,6 +1,8 @@
 //! The numbers of bytes are what the allocator counts. It counts each thread separately, because the
 //! test harness and rayon can allocate at any time in other threads.
-use dp_tables::{AtomicFlag, Graph, MoveStorage, Points, Scratch, all, one_if};
+use dp_tables::{
+    AtomicFlag, Graph, MoveStorage, Points, Scratch, all, memory::MemoryBudget, one_if,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -40,12 +42,18 @@ fn allocated<T>(f: impl FnOnce() -> T) -> (T, usize) {
 fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
     let stop = AtomicFlag::new();
     let (graph, with_map) = allocated(|| {
-        let graph = Graph::explore(0, 1 << 20, &stop, |node: u32, out| {
-            for step in 1..=node % 5 + 1 {
-                out.to((node + step) % nodes, step);
-            }
-            out.worst_of([((node * 7 + 3) % nodes, 1), (0, 2)]);
-        });
+        let graph = Graph::explore(
+            0,
+            1 << 20,
+            &MemoryBudget::unlimited(),
+            &stop,
+            |node: u32, out| {
+                for step in 1..=node % 5 + 1 {
+                    out.to((node + step) % nodes, step);
+                }
+                out.worst_of([((node * 7 + 3) % nodes, 1), (0, 2)]);
+            },
+        );
         graph.unwrap()
     });
     assert_eq!(graph.node_count(), nodes as usize);
@@ -68,13 +76,13 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
                     })
                 });
         let shape = recurrence.unwrap().layout(&scratch);
-        shape.unwrap().move_storage(storage)
+        shape.unwrap().move_storage(storage).unwrap()
     });
-    let (free, free_bytes) = allocated(|| exact.stand_in(|&node| node));
+    let (free, free_bytes) = allocated(|| exact.stand_in(|&node| node).unwrap());
     let table = |shape: &dp_tables::Shape<u32, u32>| {
         let (table, bytes) = allocated(|| {
             let plan = shape.earns(Points, |&step| step as i32).unwrap();
-            let mut table = plan.into_growing();
+            let mut table = plan.into_growing().unwrap();
             table.extend_to(20, &stop).unwrap();
             table.shorten_to(15);
             table
@@ -120,7 +128,7 @@ fn numbers_match_the_allocator() {
             let large = uncounted(20_000, storage);
             println!("{storage:?}: {small:?}");
             assert_eq!(small, large);
-            assert!(small.iter().all(|&bytes| bytes < 300), "{small:?}");
+            assert!(small.iter().all(|&bytes| bytes < 400), "{small:?}");
         }
     });
 }

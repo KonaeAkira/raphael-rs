@@ -6,9 +6,17 @@ use super::{
     state_block::{StateBlock, States},
     trace::Recorded,
 };
+use crate::actions::FULL_SEARCH_ACTIONS;
+use dp_tables::memory::OutOfMemory;
 use raphael_sim::Effects;
-use std::{collections::TryReserveError, num::NonZeroU8};
+use std::num::NonZeroU8;
 use wide::{CmpLt, i32x8};
+
+/// The most bytes that the children of `labels` labels take. A `Vec` that grows gets up to twice the
+/// memory that it needs.
+pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
+    2 * labels * FULL_SEARCH_ACTIONS.len() * size_of::<L>()
+}
 
 pub(super) trait BoundTable: Copy {
     type Frozen: FrozenBound;
@@ -48,7 +56,7 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     table: T,
     min_upper: i32,
     child: impl Fn(&L, u32, &SharedAction<T::Frozen>, Option<i32>) -> Option<L>,
-) -> Result<Vec<L>, TryReserveError> {
+) -> Result<Vec<L>, OutOfMemory> {
     let mut out = Vec::new();
     let mut parent = labels.first();
     let mut actions = Vec::new();

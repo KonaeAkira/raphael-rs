@@ -3,7 +3,7 @@ use crate::{
     BLOCK, Complete, Encoding, Node, Outcomes, Plan,
     graph::EdgeId,
     layout::Strip,
-    memory::vec_bytes,
+    memory::{Buffer, MemoryBudget, OutOfMemory},
     stages::{Move, Packed},
 };
 use rayon::prelude::*;
@@ -21,49 +21,53 @@ pub(crate) enum Moves<W> {
     Shared {
         list: Arc<MoveList<()>>,
         /// The weights of `MoveList::singles`.
-        singles: Vec<W>,
+        singles: Buffer<W>,
         /// The weights of `MoveList::pairs`.
-        pairs: Vec<[W; 2]>,
+        pairs: Buffer<[W; 2]>,
     },
 }
 
 /// The moves of all rows. The edges are in lists of their own, because the fill does not read them.
 pub(crate) struct MoveList<W> {
-    singles: Vec<Packed<W>>,
-    single_edges: Vec<EdgeId>,
-    pairs: Vec<[Packed<W>; 2]>,
-    pair_edges: Vec<[EdgeId; 2]>,
+    singles: Buffer<Packed<W>>,
+    single_edges: Buffer<EdgeId>,
+    pairs: Buffer<[Packed<W>; 2]>,
+    pair_edges: Buffer<[EdgeId; 2]>,
     /// Where the moves of each row end in `singles` and `pairs`. The first entry is for the moves
     /// before row 0.
-    ends: Vec<[usize; 2]>,
+    ends: Buffer<[usize; 2]>,
     /// The highest cost of a move.
     most_cost: usize,
 }
 
 impl<W> MoveList<W> {
-    pub fn new(rows: impl Iterator<Item: IntoIterator<Item = Move<W>>>) -> Self {
+    pub fn new(
+        memory: &MemoryBudget,
+        rows: impl Iterator<Item: IntoIterator<Item = Move<W>>>,
+    ) -> Result<Self, OutOfMemory> {
         let mut all = Self {
-            singles: Vec::new(),
-            single_edges: Vec::new(),
-            pairs: Vec::new(),
-            pair_edges: Vec::new(),
-            ends: vec![[0; 2]],
+            singles: memory.buffer(0)?,
+            single_edges: memory.buffer(0)?,
+            pairs: memory.buffer(0)?,
+            pair_edges: memory.buffer(0)?,
+            ends: memory.collect([[0; 2]].into_iter())?,
             most_cost: 0,
         };
         for moves in rows {
             for outcomes in moves {
                 match outcomes {
                     Outcomes::Single((packed, edge)) => {
-                        all.singles.push(packed);
-                        all.single_edges.push(edge);
+                        all.singles.push_or_grow(packed)?;
+                        all.single_edges.push_or_grow(edge)?;
                     }
                     Outcomes::Worst([(a, edge_a), (b, edge_b)]) => {
-                        all.pairs.push([a, b]);
-                        all.pair_edges.push([edge_a, edge_b]);
+                        all.pairs.push_or_grow([a, b])?;
+                        all.pair_edges.push_or_grow([edge_a, edge_b])?;
                     }
                 }
             }
-            all.ends.push([all.singles.len(), all.pairs.len()]);
+            let ends = [all.singles.len(), all.pairs.len()];
+            all.ends.push_or_grow(ends)?;
         }
         let packed = all.singles.iter().chain(all.pairs.iter().flatten());
         all.most_cost = packed.map(|m| m.cost.into()).max().unwrap_or(0);
@@ -72,7 +76,7 @@ impl<W> MoveList<W> {
         all.pairs.shrink_to_fit();
         all.pair_edges.shrink_to_fit();
         all.ends.shrink_to_fit();
-        all
+        Ok(all)
     }
 
     /// Where the moves of `row` are in `singles` and in `pairs`.
@@ -90,24 +94,24 @@ impl<W> MoveList<W> {
             ends,
             most_cost: _,
         } = self;
-        vec_bytes(singles)
-            + vec_bytes(single_edges)
-            + vec_bytes(pairs)
-            + vec_bytes(pair_edges)
-            + vec_bytes(ends)
+        singles.bytes() + single_edges.bytes() + pairs.bytes() + pair_edges.bytes() + ends.bytes()
     }
 }
 
 impl<W: Copy> Moves<W> {
     /// The moves of `list` with the weights that `weight` gives to their edges.
-    pub fn shared(list: &Arc<MoveList<()>>, weight: impl Fn(EdgeId) -> W) -> Self {
+    pub fn shared(
+        memory: &MemoryBudget,
+        list: &Arc<MoveList<()>>,
+        weight: impl Fn(EdgeId) -> W,
+    ) -> Result<Self, OutOfMemory> {
         let singles = list.single_edges.iter().map(|&edge| weight(edge));
         let pairs = list.pair_edges.iter().map(|pair| pair.map(&weight));
-        Self::Shared {
-            singles: singles.collect(),
-            pairs: pairs.collect(),
+        Ok(Self::Shared {
+            singles: memory.collect(singles)?,
+            pairs: memory.collect(pairs)?,
             list: Arc::clone(list),
-        }
+        })
     }
 
     /// The moves of `row` with their edges, first those with one outcome and then those with two.
@@ -165,7 +169,7 @@ impl<W: Copy> Moves<W> {
     pub fn own_bytes(&self) -> usize {
         match self {
             Self::Own(list) => list.bytes(),
-            Self::Shared { singles, pairs, .. } => vec_bytes(singles) + vec_bytes(pairs),
+            Self::Shared { singles, pairs, .. } => singles.bytes() + pairs.bytes(),
         }
     }
 }
@@ -314,8 +318,8 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         &self,
         t: usize,
         rows: usize,
-        earlier: impl Iterator<Item = &'a Vec<C::Cell>>,
-        layer: &mut Vec<C::Cell>,
+        earlier: impl Iterator<Item = &'a Buffer<C::Cell>>,
+        layer: &mut Buffer<C::Cell>,
     ) where
         C: 'a,
     {
@@ -333,8 +337,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         });
         let earlier: Vec<_> = earlier.collect();
         let size = rows * to.width();
-        layer.truncate(size);
-        let old = layer.len();
+        let old = layer.len().min(size);
         layer.resize(size, self.nothing());
         let cells = Cells {
             t,
@@ -390,7 +393,7 @@ impl<N: Node, C: Encoding> Plan<N, C> {
         };
         cells
             .par_chunks_exact_mut(width)
-            .zip(&self.rows.last)
+            .zip(&self.rows.last[..])
             .enumerate()
             .with_min_len(self.rows_per_task(width))
             // No move from a needed cell leads to the rows that are left out.

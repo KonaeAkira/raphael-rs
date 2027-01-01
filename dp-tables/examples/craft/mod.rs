@@ -1,7 +1,7 @@
 //! A small version of the game for the examples. The numbers only look like the real ones. It has no
 //! action that restores durability.
 #![allow(dead_code)]
-use dp_tables::{AtomicFlag, BuildError, End, Graph, X8};
+use dp_tables::{AtomicFlag, BuildError, End, Graph, X8, memory::MemoryBudget};
 
 /// What a macro has to reach, and what the crafter starts with.
 pub struct Settings {
@@ -145,8 +145,11 @@ pub fn actions(from: Effects) -> Vec<(Effects, Action)> {
     actions
 }
 
-pub fn graph(stop: &AtomicFlag) -> Result<Graph<Effects, Action>, BuildError> {
-    Graph::explore(Effects::START, 10_000, stop, |effects, out| {
+pub fn graph(
+    memory: &MemoryBudget,
+    stop: &AtomicFlag,
+) -> Result<Graph<Effects, Action>, BuildError> {
+    Graph::explore(Effects::START, 10_000, memory, stop, |effects, out| {
         for (next, action) in actions(effects) {
             out.to(next, action);
         }

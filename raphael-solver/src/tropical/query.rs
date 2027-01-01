@@ -12,7 +12,7 @@ use super::{
     view::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use dp_tables::memory::SearchMemory;
+use dp_tables::memory::MemoryBudget;
 
 /// Settings that `check_supported` accepted. The bounds rely on these limits.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,6 +108,8 @@ impl<'a> ProgressReporter<'a> {
 /// other modules cannot combine the bound with other settings.
 pub(super) struct Query<'a> {
     settings: CraftSettings,
+    /// Both searches and all of their tables share it.
+    memory: MemoryBudget,
     stop: &'a AtomicFlag,
     progress: ProgressReporter<'a>,
     reward: RewardRule,
@@ -143,6 +145,7 @@ impl<'a> Query<'a> {
         }
         Ok(Self {
             settings: CraftSettings(CheckedSettings::new(settings)?),
+            memory: MemoryBudget::new(MEMORY),
             stop,
             progress,
             reward,
@@ -160,6 +163,10 @@ impl<'a> Query<'a> {
         self.settings
     }
 
+    pub(super) fn memory(&self) -> &MemoryBudget {
+        &self.memory
+    }
+
     pub(super) fn stop(&self) -> &AtomicFlag {
         self.stop
     }
@@ -168,31 +175,11 @@ impl<'a> Query<'a> {
         self.progress.report(processed);
     }
 
-    /// See `MemoryBudget::make_room`. The shared bound counts too.
-    pub(super) fn make_room(
-        &self,
-        other: usize,
-        memory: &mut impl SearchMemory,
-    ) -> Result<(), SolverException> {
-        let bound = self
-            .cached_quality_bound()
-            .map_or(0, PooledQualityBound::bytes);
-        Ok(MEMORY.make_room(other.saturating_add(bound), memory)?)
-    }
-
-    /// Make room for the shared bound, which is not built yet, and build it.
-    pub(super) fn build_quality_bound(
-        &self,
-        other: usize,
-        memory: &mut impl SearchMemory,
-        stats: &mut Statistics,
-    ) -> Result<&PooledQualityBound, SolverException> {
-        debug_assert!(self.cached_quality_bound().is_none());
+    /// See `PlannedBound::fill_bytes`.
+    pub(super) fn quality_bound_bytes(&self) -> Result<usize, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let needed = self.read_plan(|planned| planned.bytes())?;
-        self.make_room(other.saturating_add(needed), memory)?;
-        self.quality_with_cp_and_durability(stats)
+        self.read_plan(|planned| planned.fill_bytes())
     }
 
     pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
@@ -202,7 +189,7 @@ impl<'a> Query<'a> {
     fn take_plan(&self) -> Result<PlannedBound, SolverException> {
         match self.planned.take() {
             Some(planned) => Ok(planned),
-            None => PlannedBound::new(self.settings, self.quality, self.stop),
+            None => PlannedBound::new(self.settings, self.quality, &self.memory, self.stop),
         }
     }
 

@@ -2,6 +2,7 @@
 mod craft;
 
 use craft::{Action, Effects, SETTINGS};
+use dp_tables::memory::MemoryBudget;
 use dp_tables::{
     AtomicFlag, Bound, BuildError, Cost, Cover, FourPoints, Graph, MayHaveWalk, Position, Scratch,
     Table, Transition, one,
@@ -22,22 +23,29 @@ const START: Node = Node {
 type Durability = Graph<Node, Action>;
 
 fn explore(stop: &AtomicFlag) -> Result<Durability, BuildError> {
-    Graph::explore(START, 24_000, stop, |from, out| {
-        // A craft without durability is over.
-        if from.durability <= 0 {
-            return;
-        }
-        for (effects, action) in craft::actions(from.effects) {
-            let to = Node {
-                durability: (from.durability - action.durability).clamp(0, SETTINGS.max_durability),
-                effects: Effects {
-                    innovation: 0,
-                    ..effects
-                },
-            };
-            out.to(to, action);
-        }
-    })
+    Graph::explore(
+        START,
+        24_000,
+        &MemoryBudget::unlimited(),
+        stop,
+        |from, out| {
+            // A craft without durability is over.
+            if from.durability <= 0 {
+                return;
+            }
+            for (effects, action) in craft::actions(from.effects) {
+                let to = Node {
+                    durability: (from.durability - action.durability)
+                        .clamp(0, SETTINGS.max_durability),
+                    effects: Effects {
+                        innovation: 0,
+                        ..effects
+                    },
+                };
+                out.to(to, action);
+            }
+        },
+    )
 }
 
 /// Whether a macro of any length may finish the craft.

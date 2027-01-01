@@ -7,7 +7,7 @@ use crate::{
     AtomicFlag, actions::FULL_SEARCH_ACTIONS, tropical::repair::Repair,
     utils::maximum_muscle_memory_utilization,
 };
-use dp_tables::{BLOCK, BuildError, Refusal};
+use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::{Settings, TricksOfTheTrade};
 use std::num::NonZeroUsize;
 
@@ -174,6 +174,7 @@ fn setup(settings: &Settings) -> Setup {
 pub fn select<T>(
     settings: &Settings,
     bytes: usize,
+    memory: &MemoryBudget,
     stop: &AtomicFlag,
     quality: QualityRule,
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
@@ -183,7 +184,14 @@ pub fn select<T>(
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
     let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
-    let merged = Merged::new(&setup, view, BUDGET_STEP * repair.per, stop, quality);
+    let merged = Merged::new(
+        &setup,
+        view,
+        BUDGET_STEP * repair.per,
+        memory,
+        stop,
+        quality,
+    );
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
@@ -242,6 +250,7 @@ mod tests {
             let table = select(
                 &settings,
                 usize::MAX,
+                &MemoryBudget::unlimited(),
                 &stop,
                 quality_with_cp_and_durability,
                 |planned| planned.table.fill(&stop),
@@ -288,6 +297,7 @@ mod tests {
         let selection = select(
             &settings,
             usize::MAX,
+            &MemoryBudget::unlimited(),
             &AtomicFlag::new(),
             quality_with_cp_and_durability,
             |planned| {
@@ -313,6 +323,7 @@ mod tests {
         let selection = select(
             &settings,
             1,
+            &MemoryBudget::unlimited(),
             &AtomicFlag::new(),
             quality_with_cp_and_durability,
             Ok,

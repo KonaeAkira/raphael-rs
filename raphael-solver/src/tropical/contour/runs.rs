@@ -1,10 +1,12 @@
 //! Compare the new labels of one group with each other and with older labels.
-use std::{collections::TryReserveError, ops::Range};
+use std::ops::Range;
 
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
 use tropical_algebra::skyline::{Kept, Skyline};
 
 use super::{Label, Steps, layers::Sorted, quality_bound::Ceiling};
 use crate::tropical::{
+    label_list::LabelList,
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
 };
@@ -22,26 +24,37 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     &labels[near.partition_point(|a| a.key() < key)..]
 }
 
-/// The part of `Sorted` that was not returned yet. The keys that are asked for must increase.
-struct Rest<'a>(&'a [Label]);
+/// Sorted labels, of which those before `start` were returned already. The keys that are asked for
+/// must increase.
+struct Rest<'a> {
+    labels: &'a [Label],
+    start: usize,
+}
 
 impl<'a> Rest<'a> {
     fn new(labels: Sorted<'a>) -> Self {
-        Self(labels.as_slice())
+        Self {
+            labels: labels.as_slice(),
+            start: 0,
+        }
     }
 
-    fn below(&mut self, key: Key) -> &'a [Label] {
-        let rest = skip_below(self.0, key);
-        let below = &self.0[..self.0.len() - rest.len()];
-        self.0 = rest;
-        below
+    /// Return the indices of the labels before `end`.
+    fn until(&mut self, end: usize) -> Range<u32> {
+        let start = std::mem::replace(&mut self.start, end);
+        start as u32..end as u32
+    }
+
+    fn below(&mut self, key: Key) -> Range<u32> {
+        let rest = skip_below(&self.labels[self.start..], key);
+        self.until(self.labels.len() - rest.len())
     }
 
     fn run(&mut self, key: Key) -> &'a [Label] {
         self.below(key);
-        let end = self.0.iter().take_while(|a| a.key() == key).count();
-        let run;
-        (run, self.0) = self.0.split_at(end);
+        let rest = &self.labels[self.start..];
+        let run = &rest[..rest.iter().take_while(|a| a.key() == key).count()];
+        self.start += run.len();
         run
     }
 }
@@ -51,20 +64,21 @@ impl<'a> Rest<'a> {
 /// which is valid for all of them.
 struct Runs {
     /// The progress, CP, durability and quality of a label as one number, and its index.
-    order: Vec<(u64, u32)>,
+    order: Buffer<(u64, u32)>,
     /// The part of `order` for each `EffectsKey`.
     effects: Vec<(EffectsKey, Range<usize>)>,
 }
 
 impl Runs {
-    fn new(labels: &[Label]) -> Result<Self, TryReserveError> {
-        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, |label, i| {
+    fn new(labels: &LabelList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
+        let entry = |label: &Label, i| {
             let fields = [label.cp, label.durability, label.quality].map(reversed);
             let [cp, durability, quality] = fields;
             (sort_key([label.progress, cp, durability, quality]), i)
-        })?;
+        };
+        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, entry, memory)?;
         let rest = |i: u32| {
-            let label = &labels[i as usize];
+            let label = labels.get(i as usize);
             let best = reversed(label.quality.saturating_add(label.unreliable_quality));
             (
                 sort_key([label.duration, best, label.upper, 0]),
@@ -100,29 +114,29 @@ pub(super) struct Older<'a> {
 }
 
 /// Remove the labels of `new` that a label of any list covers, and the labels of `older.waiting`
-/// that a label of `new` covers. Return the others of these two lists, sorted by `Label::key`.
+/// that a label of `new` covers. Return the indices of the others of these two lists, sorted by
+/// `Label::key`. The indices of `new` start after those of `older.waiting`.
 pub(super) fn join(
-    new: &[Label],
+    new: &LabelList<Label>,
     older: Older<'_>,
     ceiling: Ceiling,
-) -> Result<Vec<Label>, TryReserveError> {
+    memory: &MemoryBudget,
+) -> Result<Buffer<u32>, OutOfMemory> {
     let steps = Steps::Same(ceiling);
     let mut waiting = Rest::new(older.waiting);
     let mut same = Rest::new(older.same);
     let mut shorter = Rest::new(older.shorter);
-    let mut left = Vec::new();
-    left.try_reserve_exact(new.len() + waiting.0.len())?;
+    let new_start = waiting.labels.len() as u32;
+    let runs = Runs::new(new, memory)?;
+    let mut left = memory.buffer::<u32>(new.count() + waiting.labels.len())?;
     let mut kept = Kept::new();
-    for (key, run) in Runs::new(new)?.iter() {
-        left.extend_from_slice(waiting.below(key));
+    for (key, run) in runs.iter() {
+        left.extend(waiting.below(key));
         let (old, shorter, same) = (waiting.run(key), shorter.run(key), same.run(key));
         if run.len() == 1 && old.is_empty() && shorter.is_empty() && same.is_empty() {
-            left.push(new[run[0].1 as usize]);
+            left.push(new_start + run[0].1);
             continue;
         }
-        let first_old = left.len();
-        left.extend_from_slice(old);
-        let first_new = left.len();
         kept.clear();
         for label in shorter {
             kept.push(label.term(Steps::Fewer));
@@ -130,31 +144,34 @@ pub(super) fn join(
         for label in same.iter().chain(old) {
             kept.push(label.term(steps));
         }
+        let term = |i: u32| new.get(i as usize).term(steps);
+        let first_old = left.len();
+        let old_end = waiting.start as u32;
+        left.extend(old_end - old.len() as u32..old_end);
+        let first_new = left.len();
         for &(_, i) in run {
-            let label = new[i as usize];
-            let term = label.term(steps);
+            let term = term(i);
             if !kept.covers(term) {
                 kept.push(term);
-                left.push(label);
+                left.push(new_start + i);
             }
         }
         if !old.is_empty() && first_new < left.len() {
             kept.clear();
-            for label in &left[first_new..] {
-                kept.push(label.term(steps));
+            for &i in &left[first_new..] {
+                kept.push(term(i - new_start));
             }
             let mut end = first_old;
             for i in first_old..left.len() {
-                let label = left[i];
-                if i >= first_new || !kept.covers(label.term(steps)) {
-                    left[end] = label;
+                if i >= first_new || !kept.covers(old[i - first_old].term(steps)) {
+                    left[end] = left[i];
                     end += 1;
                 }
             }
             left.truncate(end);
         }
     }
-    left.extend_from_slice(waiting.0);
+    left.extend(waiting.until(waiting.labels.len()));
     Ok(left)
 }
 
@@ -165,6 +182,7 @@ fn join_removes_exactly_the_covered_labels() {
     use rand::{Rng, SeedableRng};
     use raphael_sim::{Action, SimulationState};
 
+    let memory = MemoryBudget::unlimited();
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let mut parent = 0;
@@ -237,7 +255,11 @@ fn join_removes_exactly_the_covered_labels() {
             same: Sorted::new(&same),
             shorter: Sorted::new(&shorter),
         };
-        let actual = join(&new, older, ceiling).unwrap();
+        let mut list = LabelList::new(&memory);
+        new.iter().for_each(|&label| list.push_or_grow(label));
+        let both = [waiting.as_slice(), &new].concat();
+        let actual = join(&list, older, ceiling, &memory).unwrap();
+        let actual: Vec<Label> = actual.iter().map(|&i| both[i as usize]).collect();
         assert!(actual.is_sorted_by_key(Label::key));
         assert_eq!(parents(&actual), parents(&expected));
     }
