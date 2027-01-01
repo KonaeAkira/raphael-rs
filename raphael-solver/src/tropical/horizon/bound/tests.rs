@@ -42,7 +42,6 @@ impl Bound {
     }
 }
 
-/// A table for all lengths up to `end`.
 fn build(g: &PriceGraph, price: Prices, end: u8) -> PriceTable {
     let mut table = PriceTable::new(g, price).unwrap();
     let mut stats = Statistics::default();
@@ -75,7 +74,6 @@ fn values(g: &PriceGraph, table: &PriceTable, k: u8) -> Vec<i32> {
     nodes.flatten().collect()
 }
 
-/// The number of lengths that the table has.
 fn length_count(g: &PriceGraph, table: &PriceTable) -> usize {
     table.table.filled_cells() / g.for_prices(table.price).cells_per_budget()
 }

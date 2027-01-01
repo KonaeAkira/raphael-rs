@@ -1,8 +1,6 @@
-//! Exact fixed-length search for macros that reach the quality cap.
-//!
-//! For each length the real simulator determines legality. Relaxed remaining
-//! rewards can reject a prefix, but only an exhausted layer can win.
-//! If Horizon gives up at a length, Contour solves the whole craft from the start.
+//! Exact fixed-length search for macros that reach the quality cap. The simulator decides which
+//! actions are legal, and the bounds can only rule out macros. If Horizon gives up at a length,
+//! Contour solves the whole craft from the start.
 mod bound;
 mod durability;
 mod length;
@@ -210,7 +208,6 @@ struct Timers {
     stellar_steady_hand: u8,
 }
 
-/// Return the effects without the timers, and the timers.
 fn split_timers(effects: Effects) -> (Effects, Timers) {
     let timers = Timers {
         manipulation: effects.manipulation(),
@@ -410,13 +407,11 @@ impl Packed {
 }
 
 /// Remove the index of each label that differs from another one of `kept` only in durability and
-/// timers and is covered by it. The same actions in another order often lead to such labels.
+/// timers and is covered by it. Comparing labels with different CP or quality too would take much
+/// longer and remove few more. If there is no memory, `kept` does not change.
 ///
-/// Labels with different CP or quality are not compared, because that takes many more comparisons
-/// and removes few more labels. If there is no memory, `kept` does not change.
-///
-/// The labels of `kept` must be different, and sorted by effects and then by durability. Labels with more
-/// turns have greater effects, so only a later label can cover an earlier one.
+/// The labels of `kept` must be different, and sorted by effects and then by durability. Labels
+/// with more turns have greater effects, so only a later label can cover an earlier one.
 fn remove_shorter_timers(
     labels: &ChunkList<Label>,
     kept: &mut Buffer<u32>,
@@ -640,7 +635,8 @@ fn quality_bound_is_due(
     if work <= Updates::for_labels(small as u64) {
         return Ok(false);
     }
-    // If no table fits then the bound costs nothing, and `search` stops once its work slows.
+    // If no table fits then the bound costs nothing, and `should_switch_to_contour` returns true
+    // once the search stalls.
     Ok(match query.quality_bound_cost()? {
         TableCost::NoTable => true,
         TableCost::Fill(table_work) => work >= table_work,
@@ -674,11 +670,8 @@ impl LabelCounts {
         self.expanded + self.two_fewer <= 2 * self.one_fewer
     }
 
-    // Scheduling only. If the last failed length took b expansions, and its
-    // bounds allow a of them with one step fewer, continuing the growth rate
-    // predicts b*b/a next.
-    // The alphabet cap limits an unstable forecast when a was tiny.
-    // Neither the extrapolation nor its cap is a bound on live labels.
+    // This estimates the labels of the next length, and it is not a bound. It continues the growth
+    // from `one_fewer` to `expanded`. The number of actions limits it if `one_fewer` is tiny.
     fn forecast(self) -> u64 {
         let n = self.expanded as u64;
         (n * n / self.one_fewer.max(1) as u64).min(n * FULL_SEARCH_ACTIONS.len() as u64)
@@ -821,9 +814,9 @@ impl<'a> HorizonSolver<'a> {
         Ok(graph)
     }
 
-    // Schedule only after enough work to justify the extra
-    // projection. The two admissible bounds intersect in any order.
-    // Charging a layer per price is a performance choice.
+    // Build the table only if the expanded labels and the `incoming` ones are more than four times
+    // `layer_size`, which is one layer for each CP price of the table. This limit affects only the
+    // speed.
     fn durability_bound<'b>(
         query: &Query<'_>,
         bound: LayerBound<'_>,

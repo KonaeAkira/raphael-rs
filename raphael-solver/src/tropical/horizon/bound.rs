@@ -1,12 +1,7 @@
-//! An upper bound on what a craft can still reach in a number of steps.
-//!
-//! The graph keeps the exact number of steps and the last action that adds progress. CP, spent
-//! durability and the opportunity cost of a repair get separate prices instead of limits. So does each
-//! use of Heart and Soul, which the graph allows repeatedly.
-//!
-//! Any legal suffix maps to a walk that covers both deficits. The minimum over all prices tightens the
-//! bound. Only an evaluated price can rule out a suffix. The model and the tolerance below determine
-//! whether another table is worth its time.
+//! An upper bound on what a craft can still reach in a number of steps. CP, spent durability, the
+//! opportunity cost of a repair and each use of Heart and Soul have prices instead of limits. Any
+//! legal suffix maps to a walk that covers both deficits, so its value at any prices is an upper
+//! bound.
 mod classes;
 
 use super::{
@@ -377,7 +372,6 @@ impl PriceGraph {
     }
 }
 
-/// Where the tables have a node.
 #[derive(Clone, Copy)]
 struct Places {
     exact: Place,
@@ -426,7 +420,6 @@ impl Prices {
 }
 
 impl Prices {
-    /// What a way earns.
     fn worth(self, way: Way) -> i32 {
         self.value(way.term()).0
     }
@@ -620,7 +613,6 @@ impl PriceTables {
         self.tables.len() >= self.limit(end)
     }
 
-    /// Whether a table excludes the macros of length `k`.
     fn excludes(&self, k: u8) -> bool {
         (self.tables.iter()).any(|table| self.root.upper(table, k) < self.root.target)
     }
@@ -828,7 +820,6 @@ impl PriceTable {
         self.price.value(resources.term()) * MaxPlus(N::splat(common))
     }
 
-    /// The bounds of a node in a walk of `k` steps.
     #[inline]
     fn bounds(&self, k: u8, places: Places) -> Bounds<'_, Points> {
         let place = places.for_prices(self.price);
@@ -1016,11 +1007,9 @@ impl Bound {
         })
     }
 
-    /// Check whether a macro of `steps` steps can reach the cap.
-    ///
-    /// Add tables with the best prices for length `steps`, because the best prices depend on the
-    /// length. Once there are `LARGE_SEARCH_PRICES` tables, each new table replaces an old one.
-    /// Filling the new tables up to the lengths at which they are added takes at most
+    /// Check whether a macro of `steps` steps can reach the cap, and add tables with the best
+    /// prices for this length. Once there are `LARGE_SEARCH_PRICES` tables, each new one replaces
+    /// an old one. Filling the new tables up to the lengths at which they are added takes at most
     /// `search_work` in the whole search.
     pub(super) fn choose_prices(
         &mut self,
@@ -1091,10 +1080,9 @@ impl RemainingLayers<'_> {
         self.bound.free_least_useful()
     }
 
-    /// `written_bytes` is the size of the labels of the earlier layers. If the tables take
-    /// fewer bytes, free the part that this layer and the later ones do not read. If this search
-    /// fails, the search for the next length fills that part again, which writes fewer than
-    /// `written_bytes`.
+    /// `written_bytes` is the size of the labels of the earlier layers. If the tables take fewer
+    /// bytes, free the part that this layer and the later ones do not read. If the next length
+    /// needs that part again, filling it writes fewer than `written_bytes`.
     pub(super) fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
         self.remaining = self.remaining.checked_sub(1)?;
         if written_bytes > self.bound.prices.bytes() {
@@ -1121,14 +1109,12 @@ pub(super) struct LayerBound<'a> {
     remaining: NonZeroU8,
 }
 
-/// A child of a label that a `LayerBound` is for.
 pub(super) enum Child<'a> {
     /// No steps are left after this child.
     Last,
     Unfinished(ChildBound<'a>),
 }
 
-/// The bound for a child with steps left.
 #[derive(Clone, Copy)]
 pub(super) struct ChildBound<'a> {
     bound: &'a Bound,

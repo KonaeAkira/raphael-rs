@@ -122,7 +122,6 @@ pub struct PlannedContour {
     pub table: Planned<BoxedView>,
 }
 
-/// The width of the progress columns of a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColumnWidth {
     /// One of `WIDTHS`.

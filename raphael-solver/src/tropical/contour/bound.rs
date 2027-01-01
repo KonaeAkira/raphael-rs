@@ -50,10 +50,9 @@ impl PlannedBound {
     }
 
     /// Estimate the cell updates that fill the first table that `select` tries, without a plan.
-    ///
-    /// `moves` is the number of moves in Horizon's graph. That graph has a similar size, but it merges
-    /// the nodes that differ only in their unused charges, so this multiplies by the charges. There are
-    /// only some of these nodes before a charge is used, so those do not count.
+    /// `moves` is the number of moves in Horizon's graph, which has a similar size but merges the
+    /// nodes that differ only in their unused charges. So this multiplies by the charges. The few
+    /// nodes from before a charge is used do not count.
     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> Updates {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);

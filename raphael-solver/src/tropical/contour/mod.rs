@@ -233,7 +233,6 @@ impl Skyline<4> for Label {
     }
 }
 
-/// The fields of a label that `Label::term` uses.
 struct TermFields {
     cp: u16,
     durability: u16,

@@ -40,7 +40,6 @@ impl<'a> Rest<'a> {
         }
     }
 
-    /// Return the indices from `start` to `end`, and move `start` to `end`.
     fn until(&mut self, end: usize) -> Range<u32> {
         let start = std::mem::replace(&mut self.start, end);
         start as u32..end as u32

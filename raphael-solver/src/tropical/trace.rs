@@ -80,7 +80,6 @@ impl Trace {
         }
     }
 
-    /// The bytes that `record` allocates.
     pub const fn record_bytes(labels: usize) -> usize {
         labels * size_of::<Entry>()
     }

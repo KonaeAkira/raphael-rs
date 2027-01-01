@@ -1,8 +1,5 @@
-//! Bounds on the progress of a craft with exact durability and effects.
-//!
-//! The graph leaves out quality, which only removes constraints. `check_progress` asks whether any
-//! macro finishes the craft with its CP. `ProgressInSteps` limits the steps instead and has prices for
-//! CP.
+//! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
+//! quality, which only removes constraints.
 use super::*;
 use crate::tropical::{TABLE_BYTES, polyfill};
 use dp_tables::{

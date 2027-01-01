@@ -61,7 +61,6 @@ impl SortedLabels {
         &self.groups
     }
 
-    /// Copy all groups, in order, to one list.
     pub fn join(&self, memory: &MemoryBudget) -> Result<Buffer<Label>, OutOfMemory> {
         let mut joined = memory.buffer(self.len())?;
         for group in &self.groups {

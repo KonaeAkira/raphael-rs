@@ -54,8 +54,6 @@ impl Repair {
             })
         };
         let turns = u16::from(Manipulation::EFFECT_SET_MASK.manipulation());
-        // `view::contour::Durability` has a price and a credit from these numbers. Horizon and
-        // `Classes` use them for the constraints on their prices.
         [
             repair(
                 sim.is_action_allowed::<MasterMend>(),

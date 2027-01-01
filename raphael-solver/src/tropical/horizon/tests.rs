@@ -268,7 +268,6 @@ fn cp_sweep_matches_pairwise_dominance() {
     }
 }
 
-/// Settings with random actions, level, and base values.
 fn random_settings(rng: &mut StdRng) -> Settings {
     let mut allowed_actions = ActionMask::all();
     for _ in 0..rng.random_range(0..6) {

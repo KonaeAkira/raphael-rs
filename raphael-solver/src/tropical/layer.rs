@@ -19,7 +19,6 @@ fn groups_at_once() -> usize {
     rayon::current_num_threads().min(GROUPS)
 }
 
-/// The threads that work on the groups of a layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Threads {
     One,
@@ -83,7 +82,6 @@ impl<'a, L> SameDepth<'a, L> {
     }
 }
 
-/// Call `f` with the item of each group.
 pub(super) fn for_each_group<T>(
     mut groups: impl Iterator<Item = T> + Send,
     threads: Threads,
@@ -129,7 +127,6 @@ impl EffectsKey {
         Self(effects.into_bits().wrapping_mul(KEY_FACTOR))
     }
 
-    /// The highest bits of the key.
     pub fn group(self) -> usize {
         (self.0 >> (u64::BITS - GROUPS.ilog2())) as usize
     }
@@ -139,10 +136,8 @@ impl EffectsKey {
 pub(super) type ByEffects<E, K> = (Buffer<E>, Vec<(K, Range<usize>)>);
 
 /// Create an entry from each label and its index. Group the entries by the effects of the labels,
-/// in the order of `key`, which must differ for different effects.
-///
-/// The number of different effects is much lower than the number of labels, so a hash table groups
-/// the labels faster than a sort does. `memory` does not count what grows only with the effects.
+/// in the order of `key`, which must differ for different effects. There are few different effects,
+/// so a hash table is faster than a sort. `memory` does not count what grows only with the effects.
 pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
     labels: &ChunkList<L>,
     key: impl Fn(Effects) -> K,
@@ -186,10 +181,8 @@ pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord
 }
 
 /// The labels of one depth. Other modules add labels only through `Pending::push`, so that a layer
-/// does not mix depths.
-///
-/// Labels with the same effects are in the same group. If each group is sorted by
-/// `EffectsKey`, the groups joined in order are sorted too.
+/// does not mix depths. If each group is sorted by `EffectsKey`, the groups joined in order are
+/// sorted too.
 pub(super) struct Layer<L> {
     groups: [ChunkList<L>; GROUPS],
 }
@@ -246,7 +239,6 @@ impl<L: PendingLabel + Send> Layer<L> {
         }
     }
 
-    /// The number of labels for which each group has memory.
     fn capacities(&self) -> [usize; GROUPS] {
         self.groups.each_ref().map(ChunkList::capacity)
     }
@@ -284,7 +276,6 @@ impl<L: PendingLabel + Send> Layer<L> {
         Ok(())
     }
 
-    /// Call `map` with each group and its item of `with`.
     pub fn map_groups<T: Send, R: Default + Send>(
         &mut self,
         with: [T; GROUPS],

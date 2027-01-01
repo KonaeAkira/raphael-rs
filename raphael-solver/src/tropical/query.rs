@@ -29,7 +29,6 @@ impl CheckedSettings {
         Ok(Self(settings))
     }
 
-    /// The least quality that a solution must have.
     pub(super) fn required_quality(&self) -> u16 {
         if self.allow_non_max_quality_solutions {
             0
@@ -271,7 +270,6 @@ impl<'a> Query<'a> {
         self
     }
 
-    /// A query whose table has wide columns.
     #[cfg(test)]
     pub(super) fn with_wide_columns(self) -> Self {
         let planned = self.take_plan().unwrap().with_wide_columns(self.stop);

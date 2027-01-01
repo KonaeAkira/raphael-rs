@@ -1,10 +1,7 @@
-//! An upper bound on the quality of any macro, from a table that holds for all crafts.
-//!
-//! Every resource has a price in quarters of a CP, and each amount of progress has a least cost. Only
-//! the rest of the budget can go into quality. `tests` computes the most quality for each budget from
-//! the simulator and chooses two lines that are never below it.
-//!
-//! In adversarial mode a touch gains at most as much as with Normal, so the bound holds there too.
+//! An upper bound on the quality of any macro, from a table that holds for all crafts. Every
+//! resource has a price in quarters of a CP, and each amount of progress has a least cost. Only the
+//! rest of the budget can go into quality. `tests` computes the table from the simulator. In
+//! adversarial mode a touch gains at most as much as with Normal, so the bound holds there too.
 mod table;
 
 use super::{CraftSettings, bound::Verdict};

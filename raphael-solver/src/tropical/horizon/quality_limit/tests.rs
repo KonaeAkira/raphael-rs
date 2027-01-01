@@ -1,8 +1,6 @@
-//! Compute `table.rs` from the simulator.
-//!
-//! A macro splits into moves for progress and moves for quality. The moves for progress cost at least
-//! `Prices::progress` for what they gain. The moves for quality are walks in a graph of the effects that
-//! matter for quality. Their most quality for each budget is a staircase, and `fit` puts two lines above it.
+//! Compute `table.rs` from the simulator. The moves of a macro for progress cost at least
+//! `Prices::progress` for what they gain. The moves for quality are walks in a graph of the effects
+//! that matter for quality. `fit` puts two lines above their most quality for each budget.
 use super::*;
 use crate::{AtomicFlag, SolverException, SolverSettings, TropicalSolver};
 use raphael_sim::*;
@@ -54,7 +52,6 @@ fn units_used(sim: &Settings, after: &SimulationState) -> u32 {
     u32::from(sim.max_durability - after.durability).div_ceil(5)
 }
 
-/// The price of one turn of a buff.
 fn turn_price(sim: &Settings, buff: Action, turns: fn(&Effects) -> u8) -> Option<u32> {
     let after = step(sim, plain(), buff)?;
     Some(cp_cost(sim, &after) / u32::from(turns(&after.effects)))

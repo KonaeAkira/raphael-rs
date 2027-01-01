@@ -268,7 +268,6 @@ pub(super) struct Explorer<'g, V> {
 
 /// How the function uses a buff in this craft.
 struct BuffUse {
-    /// The values that the buff can have.
     values: Vec<u8>,
     /// How much more the view of the start has for each value than without the buff.
     credits: Vec<[i32; 3]>,
@@ -399,7 +398,6 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// The node of the start of the craft.
     pub(super) fn root(&self) -> State {
         State {
             buffs: self.constant(self.initial).buffs,
@@ -428,18 +426,16 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         State { buffs, loss }
     }
 
-    /// The sets of buffs that stand for all sets with the view `node`.
-    ///
-    /// These are all values of the buffs that the view leaves out. For some buffs fewer are enough:
-    /// - A craft that can still use Heart and Soul, Quick Innovation, Trained Perfection or more charges
-    ///   of Stellar Steady Hand has every move of one that cannot.
+    /// The sets of buffs that stand for all sets with the view `node`. These are all values of the
+    /// buffs that the view leaves out, but for some buffs fewer are enough:
+    /// - A craft that can still use Heart and Soul, Quick Innovation, Trained Perfection or more
+    ///   charges has every move of one that cannot. This does not hold for Quick Innovation with
+    ///   `backload_progress`, see `BuffUse::fewer`.
     /// - More turns of Muscle Memory or Great Strides are never worse.
-    /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the view
-    ///   never has them.
+    /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the
+    ///   view never has them.
     ///
-    /// The first rule does not hold for Quick Innovation with `backload_progress`, see `BuffUse::fewer`.
-    ///
-    /// This needs a function that treats the buff the same everywhere. `explore` starts again if it finds another one.
+    /// `explore` starts again if the function does not treat a buff the same everywhere.
     fn sources(&self, node: Effects, memory: &MemoryBudget) -> Result<Sources, OutOfMemory> {
         // One place where the function is uneven is enough.
         let mut found = self.buffs.each_ref().map(|buff| Found {
@@ -547,7 +543,6 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    /// Adds the sources of `nodes`.
     fn find_sources(
         &mut self,
         nodes: &[State],
@@ -939,7 +934,6 @@ pub struct Planned<V> {
     weights: Weights,
     size: Steps,
     cells: Plan<State, Capped>,
-    /// The estimate of `cells`.
     estimate: Estimate,
 }
 
@@ -974,7 +968,6 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
     }
 }
 
-/// A filled table and what a lookup needs.
 pub struct Table<V> {
     setup: Setup,
     view: V,

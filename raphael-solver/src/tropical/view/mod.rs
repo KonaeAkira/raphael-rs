@@ -227,7 +227,6 @@ impl Losses {
         count: 1,
     };
 
-    /// No loss and any loss.
     pub const NONE_AND_ANY: Self = Self {
         values: [0, u16::MAX, u16::MAX, u16::MAX, u16::MAX],
         count: 2,

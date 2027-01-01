@@ -38,18 +38,15 @@ pub(super) trait FrozenBound {
     fn upper(&self, states: States) -> i32x8;
 }
 
-/// What to do with a child that finishes the craft.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Finished {
     Keep,
     Drop,
 }
 
-/// Call `child` for each label and each action that the table does not exclude. The table excludes
-/// an unfinished child if its upper bound is below `min_upper`, which has the unit of the table.
-/// `T::Frozen::FINISHED` decides what happens to a finished child. The arguments of `child` are
-/// the label, the index of the label in the trace, the action, and the upper bound if the table
-/// has one.
+/// Call `child` for each label and each action that the table does not exclude, with the label, its
+/// index in the trace, the action, and the upper bound if the table has one. The table excludes an
+/// unfinished child if its upper bound is below `min_upper`, which has the unit of the table.
 pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     settings: &CheckedSettings,
     labels: &Recorded<'_, L>,

@@ -1,12 +1,10 @@
 //! An upper bound on the reward over all lengths, from prices alone.
 //!
-//! States that differ only in the turns left of Waste Not, Innovation or Veneration form a class.
-//! In adversarial mode every touch counts as Normal. States after a Poor touch are then never
-//! reached, and states that differ only in whether Poor can hit are in the same class.
-//! The monomial of a state counts the resources that it still holds. The term of a move is the
-//! monomial after it divided by the monomial before it. A class has the moves of all its states,
-//! so every legal macro is a walk through the classes, apart from repairs. Unused resources have
-//! nonnegative value, so the value at any prices is an upper bound.
+//! States that differ only in the turns left of Waste Not, Innovation or Veneration, or only in
+//! whether Poor can hit, form a class. A class has the moves of all its states, so every legal
+//! macro is a walk through the classes, apart from repairs. The term of a move is what a state
+//! holds after it divided by what it held before. Unused resources have nonnegative value, so the
+//! value at any prices is an upper bound.
 use super::{PriceGraph, Way, budget};
 use crate::{
     AtomicFlag,
@@ -124,11 +122,9 @@ impl<'a> Partition<'a> {
         }
     }
 
-    /// The moves of all nodes of each class.
-    ///
-    /// A touch that Poor can hit is worth the smaller of its two outcomes. The move for Normal alone
-    /// therefore gives an upper bound. Only Poor leads to the nodes with a possible loss, so
-    /// their moves are left out. This needs `LOSSES` with only two losses: with more, both outcomes can
+    /// The moves of each class. A touch that Poor can hit is worth the smaller of its two outcomes,
+    /// so the move for Normal alone gives an upper bound. Only Poor leads to the nodes with a
+    /// possible loss, so their moves are left out. With more than two `LOSSES`, both outcomes could
     /// have a possible loss.
     fn moves(&self) -> Vec<impl Iterator<Item = Move> + Send> {
         let mut nodes: Vec<_> = self.keys.iter().map(|_| Vec::new()).collect();
