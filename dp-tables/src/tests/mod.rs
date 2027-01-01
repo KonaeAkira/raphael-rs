@@ -862,6 +862,50 @@ fn stand_in_from_root_panics() {
 }
 
 #[test]
+fn keys_with_equal_hashes_get_different_classes() {
+    #[derive(PartialEq, Eq)]
+    struct Key(u32);
+    impl std::hash::Hash for Key {
+        fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+    }
+    let memory = MemoryBudget::unlimited();
+    let keys = [3, 1, 3, 2, 1, 2, 3, 3];
+    let split = |is_alone: fn(usize) -> bool| {
+        let key = |node| std::iter::once(Key(keys[node]));
+        let (classes, count) = stages::split(&memory, keys.len(), is_alone, key).unwrap();
+        (classes.to_vec(), count)
+    };
+    assert_eq!(split(|_| false), (vec![0, 1, 0, 2, 1, 2, 0, 0], 3));
+    assert_eq!(split(|node| node == 2), (vec![0, 1, 2, 3, 1, 3, 0, 0], 4));
+}
+
+/// Nodes 1 and 2 are equal, so the two moves of the root become one.
+#[test]
+fn merge_equal_joins_equal_moves_of_a_node() {
+    let (memory, stop) = (MemoryBudget::unlimited(), AtomicFlag::new());
+    let graph = Graph::explore(0_u32, 10, &memory, &stop, |node, out| match node {
+        0 => {
+            out.to(1, 'a');
+            out.to(2, 'a');
+            out.to(2, 'b');
+            out.worst_of([(2, 'a'), (3, 'c')]);
+        }
+        1 | 2 => out.to(3, 'd'),
+        _ => {}
+    });
+    let merged = graph.unwrap().merge_equal().unwrap();
+    let moves = |(&node, moves): (&u32, _)| (node, Iterator::collect::<Vec<_>>(moves));
+    let single = Outcomes::Single;
+    let root = vec![
+        single((&1, &'a')),
+        single((&1, &'b')),
+        Outcomes::Worst([(&1, &'a'), (&3, &'c')]),
+    ];
+    let expected = vec![(0, root), (1, vec![single((&3, &'d'))]), (3, vec![])];
+    assert_eq!(merged.nodes().map(moves).collect::<Vec<_>>(), expected);
+}
+
+#[test]
 fn merge_equal_changes_no_value() {
     let stop = AtomicFlag::new();
     let mut rng = StdRng::seed_from_u64(8);

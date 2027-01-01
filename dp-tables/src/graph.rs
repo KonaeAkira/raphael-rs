@@ -4,6 +4,7 @@ use crate::{
     memory::{Buffer, MemoryBudget, OutOfMemory, Reservation, map_bytes},
     stages::{split, split_by_children},
 };
+use rayon::{iter::repeat_n, prelude::*};
 use rustc_hash::FxHashMap;
 use std::{
     hash::Hash,
@@ -190,15 +191,7 @@ impl NodeMoves {
         })
     }
 
-    /// Add the moves of the next node.
-    fn push(
-        &mut self,
-        mut moves: impl Iterator<Item = Outcomes<(NodeId, EdgeId)>>,
-    ) -> Result<(), OutOfMemory> {
-        moves.try_for_each(|outcomes| self.all.push_or_grow(outcomes))?;
-        self.finish_node()
-    }
-
+    /// The moves of the next node are all in `all`.
     fn finish_node(&mut self) -> Result<(), OutOfMemory> {
         self.ends.push_or_grow(self.all.len())
     }
@@ -225,7 +218,7 @@ impl NodeMoves {
     }
 
     /// The nodes in groups for parallel work.
-    pub fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone {
+    pub fn groups(&self) -> impl Iterator<Item = Range<usize>> + Clone + use<> {
         let nodes = self.len();
         let starts = (0..nodes).step_by(GROUP);
         starts.map(move |start| start..nodes.min(start + GROUP))
@@ -345,7 +338,6 @@ impl<N: Node, E> Batch<'_, '_, N, E> {
         expand: impl Fn(N) -> R + Sync,
         mut append: impl FnMut(R) -> Result<M, BuildError>,
     ) -> Result<(), BuildError> {
-        use rayon::prelude::*;
         self.graph.poisoned = true;
         check_stop(self.graph.stop)?;
         let nodes = self.nodes();
@@ -568,7 +560,7 @@ impl<N: Node, E> Graph<N, E> {
             let outcomes = moves_of(node).flat_map(Outcomes::as_slice);
             outcomes.map(|&(to, _)| to)
         };
-        let classes = split(memory, nodes.len(), edges, |_, _| true)?;
+        let classes = split(memory, nodes.len(), |_| false, edges)?;
         let (classes, count) = split_by_children(memory, classes, children)?;
         // The number of a class is the number of classes before its first node.
         let mut firsts = memory.buffer::<usize>(count as usize)?;
@@ -577,27 +569,69 @@ impl<N: Node, E> Graph<N, E> {
                 firsts.push(node);
             }
         }
-        let outcomes = firsts.iter().flat_map(|&node| moves_of(node));
-        let mut edges = memory.buffer(outcomes.flat_map(Outcomes::as_slice).count())?;
-        let mut found = Moves(Vec::new());
-        // Equal moves become one, so this can be more than needed.
-        let count = firsts.iter().map(|&node| moves_of(node).len()).sum();
-        let mut merged = NodeMoves::new(memory, firsts.len(), count)?;
-        for &node in &firsts {
+        // Equal moves become one.
+        let find_moves = |node: usize, found: &mut Moves<_, _>| {
             for &outcomes in moves_of(node) {
-                found.push(outcomes.map(|(NodeId(to), edge)| {
-                    (NodeId(classes[to as usize]), self.edge(edge).clone())
-                }));
+                found.push(
+                    outcomes
+                        .map(|(NodeId(to), edge)| (NodeId(classes[to as usize]), self.edge(edge))),
+                );
             }
-            let mut add = |(to, edge)| {
-                edges.push(edge);
-                (to, EdgeId(edges.len() as u32 - 1))
-            };
-            let found = found.0.drain(..);
-            merged.push(found.map(|outcomes| outcomes.map(&mut add)))?;
+        };
+        // Where the moves and the edges of each node end. The first entry is for what is before the root.
+        let mut ends = memory.buffer::<[usize; 2]>(firsts.len() + 1)?;
+        ends.push([0; 2]);
+        let none = || Moves(Vec::new());
+        ends.par_extend(firsts.par_iter().map_init(none, |found, &node| {
+            find_moves(node, found);
+            let count = found.0.len();
+            let outcomes = found.0.drain(..);
+            [count, outcomes.map(|moves| moves.as_slice().len()).sum()]
+        }));
+        for i in 1..ends.len() {
+            let [moves, edges] = ends[i - 1];
+            ends[i][0] += moves;
+            ends[i][1] += edges;
         }
-        edges.shrink_to_fit();
-        merged.shrink_to_fit();
+        let [move_count, edge_count] = ends[firsts.len()];
+        let mut edges = memory.buffer(edge_count)?;
+        if let Some(edge) = self.parts.edges.first() {
+            edges.par_extend(repeat_n(edge.clone(), edge_count));
+        }
+        let mut merged = NodeMoves {
+            all: memory.buffer(move_count)?,
+            ends: memory.collect(ends.iter().map(|&[moves, _]| moves))?,
+        };
+        let unset = Outcomes::Single((NodeId(0), EdgeId(0)));
+        merged.all.par_extend(repeat_n(unset, move_count));
+        let groups = merged.groups();
+        let group_ends = groups.clone().map(|nodes| ends[nodes.end]);
+        let groups: Vec<_> = groups
+            .zip(split_at_ends(
+                &mut merged.all,
+                group_ends.clone().map(|[moves, _]| moves),
+            ))
+            .zip(split_at_ends(
+                &mut edges,
+                group_ends.map(|[_, edges]| edges),
+            ))
+            .collect();
+        groups
+            .into_par_iter()
+            .for_each_init(none, |found, ((nodes, moves), edges)| {
+                let mut moves = moves.iter_mut();
+                let mut edges = edges.iter_mut().zip(ends[nodes.start][1] as u32..);
+                for &node in &firsts[nodes] {
+                    find_moves(node, found);
+                    for (outcomes, new) in found.0.drain(..).zip(&mut moves) {
+                        *new = outcomes.map(|(to, edge)| {
+                            let (new, id) = edges.next().expect("every edge was counted");
+                            new.clone_from(edge);
+                            (to, EdgeId(id))
+                        });
+                    }
+                }
+            });
         let ids = node_map.ids.iter();
         let ids = ids.map(|(&node, &NodeId(id))| (node, NodeId(classes[id as usize])));
         let parts = Parts {

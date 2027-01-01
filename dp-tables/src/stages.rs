@@ -892,40 +892,61 @@ impl<N: Node, E: Send + Sync> Packing<N, E> {
     }
 }
 
-/// The class of each node and the number of classes. The nodes of a class have equal keys, and
-/// `is_equal` holds for them.
+/// The class of each node and the number of classes. The number of a class is the number of classes
+/// before its first node. The nodes of a class have equal keys. Each node with `is_alone` gets its own
+/// class, and its key is not read.
 pub(crate) fn split<I: Iterator<Item: Eq + Hash>>(
     memory: &MemoryBudget,
     nodes: usize,
+    is_alone: impl Fn(usize) -> bool + Sync,
     key: impl Fn(usize) -> I + Sync,
-    is_equal: impl Fn(usize, usize) -> bool,
 ) -> Result<(Buffer<u32>, u32), OutOfMemory> {
     let mut hashes = memory.buffer(nodes)?;
     hashes.par_extend((0..nodes).into_par_iter().map(|node| {
         let mut hasher = FxHasher::default();
-        key(node).for_each(|part| part.hash(&mut hasher));
+        if !is_alone(node) {
+            key(node).for_each(|part| part.hash(&mut hasher));
+        }
         hasher.finish()
     }));
-    let _counted = memory.reserve(map_bytes::<u64, (u32, usize)>(nodes))?;
-    let mut found: Map<u64, (u32, usize)> = Map::default();
-    found.try_reserve(nodes)?;
-    let mut count = 0;
-    let classes = hashes.iter().enumerate().map(|(node, &hash)| {
-        let mut hash = hash;
-        loop {
-            let &mut (class, other) = found.entry(hash).or_insert((count, node));
-            if other == node {
-                count += 1;
-                return class;
-            }
-            if key(node).eq(key(other)) && is_equal(node, other) {
-                return class;
-            }
-            // Different keys can have the same hash.
-            hash = hash.wrapping_add(1);
+    let others = (0..nodes).filter(|&node| !is_alone(node));
+    // The nodes that do not have their class yet.
+    let mut open = memory.buffer(others.clone().count())?;
+    others.for_each(|node| open.push(node));
+    let _counted = memory.reserve(map_bytes::<u64, usize>(open.len()))?;
+    let mut found: Map<u64, usize> = Map::default();
+    found.try_reserve(open.len())?;
+    // The first node of the class of each node.
+    let mut firsts = memory.collect(0..nodes)?;
+    while !open.is_empty() {
+        for &node in &open {
+            firsts[node] = *found.entry(hashes[node]).or_insert(node);
         }
-    });
-    let classes = memory.collect(classes)?;
+        let mut differs = memory.buffer(open.len())?;
+        differs.par_extend(open.par_iter().map(|&node| {
+            let first = firsts[node];
+            first != node && !key(node).eq(key(first))
+        }));
+        // Different keys can have the same hash.
+        let mut differs = differs.iter();
+        open.retain(|&node| {
+            let differs = differs.next() == Some(&true);
+            if differs {
+                hashes[node] = hashes[node].wrapping_add(1);
+            }
+            differs
+        });
+    }
+    let mut count = 0;
+    let mut classes = memory.buffer(nodes)?;
+    for (node, &first) in firsts.iter().enumerate() {
+        if first == node {
+            classes.push(count);
+            count += 1;
+        } else {
+            classes.push(classes[first]);
+        }
+    }
     Ok((classes, count))
 }
 
@@ -937,11 +958,17 @@ pub(crate) fn split_by_children<I: Iterator<Item = NodeId>>(
     children: impl Fn(usize) -> I + Sync,
 ) -> Result<(Buffer<u32>, u32), OutOfMemory> {
     loop {
+        let mut sizes = memory.zeroed::<u32>(count as usize)?;
+        for &class in &classes {
+            sizes[class as usize] += 1;
+        }
+        // A class with one node cannot be split.
+        let is_alone = |node: usize| sizes[classes[node] as usize] == 1;
         let key = |node| {
             let children = children(node).map(|NodeId(to)| classes[to as usize]);
             once(classes[node]).chain(children)
         };
-        let (next, next_count) = split(memory, classes.len(), key, |_, _| true)?;
+        let (next, next_count) = split(memory, classes.len(), is_alone, key)?;
         let is_stable = next_count == count;
         (classes, count) = (next, next_count);
         if is_stable {
