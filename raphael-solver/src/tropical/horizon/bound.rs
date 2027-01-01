@@ -8,14 +8,14 @@ use super::{
     CapExcluded, CheckedSettings, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, NODE_LIMIT,
     Statistics,
 };
-pub(super) use crate::tropical::view::horizon::Axis;
+pub(super) use crate::tropical::template_graph::horizon::Axis;
 use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
     contour::PlannedBound,
     polyfill::{PERFECTION_UNITS, Repair},
     state_block::States,
-    view::{self, Change, Counted, Craft, Edge, Losses, Setup, State, horizon::Terms},
+    template_graph::{self, Change, Counted, Craft, Edge, Losses, Setup, Template, horizon::Terms},
 };
 use crate::{AtomicFlag, SolverException, actions::FULL_SEARCH_ACTIONS};
 pub(super) use classes::Excluded;
@@ -116,7 +116,7 @@ impl Model {
     }
 }
 
-/// What a step changes besides the view.
+/// What a step changes besides the reduced state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Way {
     reward: i32,
@@ -129,7 +129,7 @@ pub(super) struct Way {
     charges: i16,
 }
 
-impl view::Way for Way {
+impl template_graph::Way for Way {
     const WAIT: Self = Self {
         reward: 0,
         cp: 0,
@@ -251,14 +251,14 @@ fn budget(state: SimulationState, k: u8) -> Term {
 /// The graph of a craft, and what the tables with all prices have in common.
 pub(super) struct PriceGraph {
     model: Model,
-    pub(super) graph: Graph<State, Edge>,
+    pub(super) graph: Graph<Template, Edge>,
     /// See `Edge::ways`.
     ways: Buffer<Way>,
-    exact: Shape<State, Edge>,
+    exact: Shape<Template, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
     /// bound for both.
-    free_durability: Shape<State, Edge>,
+    free_durability: Shape<Template, Edge>,
     /// The memory of these fields without the `NodeMap`.
     bytes: usize,
 }
@@ -301,7 +301,7 @@ impl PriceGraph {
             NODE_LIMIT,
             memory,
             stop,
-            |craft| model.terms.view(craft),
+            |craft| model.terms.reduce(craft),
             &|buffs| Terms::source(buffs, initial),
             |change| Way::new(&change, model.terms),
         )?;
@@ -312,7 +312,7 @@ impl PriceGraph {
         let exact = reward_in_exact_steps(&graph, target)?
             .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape)?;
-        let free_durability = exact.stand_in(|node| State {
+        let free_durability = exact.stand_in(|node| Template {
             buffs: node.buffs.with_waste_not(0),
             ..*node
         })?;
@@ -330,7 +330,7 @@ impl PriceGraph {
         })
     }
 
-    pub(super) fn for_prices(&self, price: Prices) -> &Shape<State, Edge> {
+    pub(super) fn for_prices(&self, price: Prices) -> &Shape<Template, Edge> {
         if price.dur == 0 {
             &self.free_durability
         } else {
@@ -338,7 +338,7 @@ impl PriceGraph {
         }
     }
 
-    fn root(&self) -> State {
+    fn root(&self) -> Template {
         let (&root, _) = self.graph.nodes().next().expect("a graph has a root");
         root
     }
@@ -361,8 +361,8 @@ impl PriceGraph {
     fn find(&self, effects: Effects, loss: u8) -> Option<Places> {
         // `budget` counts the turns of Manipulation.
         let craft = Craft::empty(effects.with_manipulation(0));
-        let node = self.graph.find(&State {
-            buffs: self.model.terms.view(&craft).buffs,
+        let node = self.graph.find(&Template {
+            buffs: self.model.terms.reduce(&craft).buffs,
             loss,
         })?;
         Some(Places {
@@ -514,7 +514,7 @@ impl PricePlan {
     }
 
     /// The plan for tables with the values of `shape` for each length.
-    fn for_shape(shape: &Shape<State, Edge>) -> Option<Self> {
+    fn for_shape(shape: &Shape<Template, Edge>) -> Option<Self> {
         let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
         Self::new(TABLE_BYTES / bytes)
     }
@@ -769,7 +769,7 @@ pub(super) struct PriceTable {
     pub(super) price: Prices,
     /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
-    pub(super) table: Growing<State, Points>,
+    pub(super) table: Growing<Template, Points>,
     /// The length of the last call of `cuts`, and its result.
     last_cuts: Option<(u8, Vec<Term>)>,
 }

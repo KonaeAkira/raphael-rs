@@ -10,7 +10,7 @@ use crate::{
     AtomicFlag,
     tropical::{
         polyfill::{PERFECTION_UNITS, Repair},
-        view::State,
+        template_graph::Template,
     },
 };
 use dp_tables::Outcomes;
@@ -51,7 +51,7 @@ struct Key {
 }
 
 impl Key {
-    fn new(node: &State) -> Self {
+    fn new(node: &Template) -> Self {
         let mut e = node.buffs;
         let bit = |turns, i| u8::from(turns > 0) << i;
         // The guard only decides whether Poor can hit.
@@ -81,7 +81,7 @@ impl Key {
 struct Member {
     class: usize,
     turns: Holdings,
-    /// See `State::loss`.
+    /// See `Template::loss`.
     loss: u8,
 }
 

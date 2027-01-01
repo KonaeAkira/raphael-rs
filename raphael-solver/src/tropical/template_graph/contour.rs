@@ -1,6 +1,6 @@
 //! The function of Contour's table.
 use super::{
-    Craft, Losses, View,
+    Craft, Losses, ReducedState,
     explore::{BoxedView, Merged, Planned, QualityRule, Setup, Table, accepted},
 };
 use crate::{
@@ -68,7 +68,7 @@ impl Durability {
     }
 }
 
-pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
+pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> ReducedState {
     let mut buffs = craft.buffs;
     let mut durability = craft.durability;
     let mut progress_left = craft.progress_left;
@@ -107,7 +107,7 @@ pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> View {
     }
 
     let half_cp = UNITS_PER_CP * craft.cp + repair.price * durability + credit;
-    View {
+    ReducedState {
         buffs,
         budget: repair.per * half_cp + repair.extra * (craft.cp + tricks),
         needs: 1000 * progress_left,
@@ -188,11 +188,11 @@ pub fn select<T>(
     let setup = setup(settings);
     let repair = Durability::new(settings);
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
-    let view = move |craft: &Craft| contour(craft, repair, muscle_memory);
+    let reduce = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
     let merged = Merged::new(
         &setup,
-        view,
+        reduce,
         BUDGET_STEP * repair.per,
         memory,
         stop,

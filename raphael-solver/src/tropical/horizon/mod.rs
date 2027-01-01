@@ -17,8 +17,8 @@ use super::{
     shared_action::SharedAction,
     sort_key,
     state_block::{StateBlock, States},
+    template_graph::{Edge, Template},
     trace::{Entry, Recorded, Trace},
-    view::{Edge, State},
 };
 use crate::{
     AtomicFlag, SolverException,
@@ -68,7 +68,7 @@ enum AtLength {
 }
 
 pub(super) type RewardRule =
-    fn(&Graph<State, Edge>, u16) -> Result<Recurrence<State, Edge>, BuildError>;
+    fn(&Graph<Template, Edge>, u16) -> Result<Recurrence<Template, Edge>, BuildError>;
 
 struct HorizonSolver<'a> {
     query: &'a Query<'a>,
@@ -83,9 +83,9 @@ struct HorizonSolver<'a> {
 /// Bound quality for the remaining progress, or progress for the remaining quality.
 /// Charge each action for the CP and durability it spends.
 pub(super) fn reward_in_exact_steps(
-    graph: &Graph<State, Edge>,
+    graph: &Graph<Template, Edge>,
     target: u16,
-) -> Result<Recurrence<State, Edge>, BuildError> {
+) -> Result<Recurrence<Template, Edge>, BuildError> {
     dp_tables::all(graph)
         .budget(MAX_HORIZON.into())
         .demand(target)

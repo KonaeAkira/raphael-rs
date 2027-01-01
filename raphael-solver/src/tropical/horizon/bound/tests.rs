@@ -93,7 +93,7 @@ fn a_wait_covers_repairs_and_active_great_strides() {
 #[test]
 fn each_row_reads_its_own_ways() {
     use Action::{BasicSynthesis, CarefulSynthesis, MuscleMemory};
-    use view::Way as _;
+    use template_graph::Way as _;
 
     // On the quality axis the three syntheses share an edge. Only the first row
     // can use Muscle Memory. Its CP cost distinguishes it from Careful Synthesis.
@@ -441,11 +441,12 @@ fn credit_counts_only_effects_that_the_state_has() {
 /// Compute every value again from the ways of each move.
 fn scalar_check(table: &PriceTable, g: &PriceGraph) {
     let width = craft_root(g).demand as usize + 1;
-    let ids: FxHashMap<State, usize> = (g.graph.nodes().map(|(&node, _)| node)).zip(0..).collect();
+    let ids: FxHashMap<Template, usize> =
+        (g.graph.nodes().map(|(&node, _)| node)).zip(0..).collect();
     let lengths: Vec<_> = (0..=6).map(|k| values(g, table, k)).collect();
     let x = table.price;
     for (k, demand) in (0..=6_usize).flat_map(|k| (0..width).map(move |demand| (k, demand))) {
-        let after = |(child, edge): (&State, &Edge)| {
+        let after = |(child, edge): (&Template, &Edge)| {
             let steps = usize::from(edge.steps);
             let rest = k.checked_sub(steps)?;
             let demand = demand.saturating_sub(edge.toward_target.into());

@@ -1,7 +1,7 @@
 //! A graph for tables that count steps. What a step is worth can differ from table to table, so each
 //! edge keeps all ways to take it.
 use super::{
-    Amounts, Craft, Source, State, View,
+    Amounts, Craft, ReducedState, Source, Template,
     explore::{self, Explorer, MergedStep, Setup, SourceBuffs},
     round_up,
 };
@@ -37,7 +37,7 @@ impl Edge {
     }
 }
 
-/// What a step changes. It has all buffs, also those that the view leaves out.
+/// What a step changes. It has all buffs, also those that the reduced state leaves out.
 pub struct Change {
     pub before: Effects,
     pub after: Effects,
@@ -57,7 +57,7 @@ pub trait Way: Copy + PartialEq + Send + Sync {
 }
 
 pub struct Counted<W> {
-    pub graph: Graph<State, Edge>,
+    pub graph: Graph<Template, Edge>,
     pub ways: Buffer<W>,
 }
 
@@ -65,13 +65,13 @@ pub struct Counted<W> {
 type WaysOfMoves<W> = Vec<(u32, W)>;
 
 /// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
-fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
+fn moves<W: Way, V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
-    node: State,
+    node: Template,
     sources: &[SourceBuffs],
     way: &impl Fn(Change) -> W,
-) -> (Vec<Outcomes<(State, Edge)>>, WaysOfMoves<W>) {
+) -> (Vec<Outcomes<(Template, Edge)>>, WaysOfMoves<W>) {
     let waited = explorer.wait(node, sources[0].buffs);
     let wait_edge = Edge {
         ways: 0,
@@ -89,7 +89,7 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
     ways.push((0, W::WAIT));
     explorer.each_step(node, sources, |step: &MergedStep| {
         let seen = explorer.edges(step);
-        let to = step.losses.map(|loss| State {
+        let to = step.losses.map(|loss| Template {
             buffs: step.to.buffs,
             loss,
         });
@@ -161,18 +161,18 @@ fn moves<W: Way, V: Fn(&Craft) -> View + Sync>(
 impl<W: Way> Counted<W> {
     /// The budget of the function must be the steps. `way` gets every step.
     #[expect(clippy::too_many_arguments)]
-    pub fn explore<V: Fn(&Craft) -> View + Sync>(
+    pub fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
         setup: &Setup,
         needs_step: i32,
         node_limit: usize,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
-        view: V,
+        reduce: V,
         source: Source<'_>,
         way: impl Fn(Change) -> W + Sync,
     ) -> Result<Self, BuildError> {
-        let explorer = Explorer::new(setup, view);
-        let expand = |node: State| {
+        let explorer = Explorer::new(setup, reduce);
+        let expand = |node: Template| {
             let sources = [explorer.source(source(node.buffs))];
             moves(&explorer, needs_step, node, &sources, &way)
         };
@@ -184,7 +184,7 @@ impl<W: Way> Counted<W> {
                 for (_, way) in of_node {
                     ways.push_or_grow(way)?;
                 }
-                let numbered = move |(to, edge): (State, Edge)| {
+                let numbered = move |(to, edge): (Template, Edge)| {
                     let ways = first + edge.ways;
                     (to, Edge { ways, ..edge })
                 };

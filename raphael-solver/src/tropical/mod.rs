@@ -8,8 +8,8 @@ mod polyfill;
 mod query;
 mod shared_action;
 mod state_block;
+mod template_graph;
 mod trace;
-mod view;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use horizon::HorizonResult;

@@ -4,7 +4,7 @@ use super::{
     bound::{BuiltBound, PlannedBound},
 };
 use crate::tropical::bound_table::BoundTable;
-use crate::tropical::view::{BoxedView, Frozen};
+use crate::tropical::template_graph::{BoxedView, Frozen};
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
 use dp_tables::Refusal;
@@ -101,7 +101,7 @@ impl PooledQualityBound {
     }
 
     #[cfg(test)]
-    pub(super) fn table(&self) -> &crate::tropical::view::ContourTable {
+    pub(super) fn table(&self) -> &crate::tropical::template_graph::ContourTable {
         match &self.bound {
             BuiltBound::Table(table) => table,
             BuiltBound::SearchWithoutTable => panic!("test requires a pooled table"),

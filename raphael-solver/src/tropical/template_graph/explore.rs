@@ -1,7 +1,7 @@
-//! Explores each view once instead of each set of buffs.
+//! Explores each reduced state once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, State, Steps, View, Weights, numbers,
-    play, round_up, weigh, weights_at,
+    Amounts, CP, Craft, DURABILITY, Losses, MOST_LOSSES, ReducedState, Steps, Template, Weights,
+    numbers, play, round_up, weigh, weights_at,
 };
 use crate::{
     tropical::{
@@ -32,7 +32,7 @@ pub struct Setup {
     pub losses: Losses,
 }
 
-/// Which values of a buff are enough if the view leaves it out. See `Explorer::sources`.
+/// Which values of a buff are enough if the reduced state leaves it out. See `Explorer::sources`.
 enum Enough {
     All,
     Last,
@@ -40,7 +40,7 @@ enum Enough {
     Perfection,
     /// None, and the most turns.
     MostTurns,
-    /// The same, but only if the view leaves out all values.
+    /// The same, but only if the reduced state leaves out all values.
     MostTurnsIfHidden,
 }
 
@@ -151,7 +151,7 @@ const BUFFS: [Buff; 15] = {
     ]
 };
 
-/// A step in the units of the view, before rounding.
+/// A step in the units of the reduced state, before rounding.
 #[derive(Clone, Copy)]
 pub(super) struct Edge {
     pub cost: i32,
@@ -210,10 +210,10 @@ impl Move {
         buffs.into_bits() | u64::from(a) << LOSS_BITS | u64::from(b) << (LOSS_BITS + 8)
     }
 
-    fn outcomes(self) -> Outcomes<(State, PooledEdge)> {
+    fn outcomes(self) -> Outcomes<(Template, PooledEdge)> {
         let buffs = Effects::from_bits(self.key & ((1 << LOSS_BITS) - 1));
         let [a, b] = [LOSS_BITS, LOSS_BITS + 8].map(|bits| (self.key >> bits) as u8);
-        let to = |loss| State { buffs, loss };
+        let to = |loss| Template { buffs, loss };
         if a == b {
             Outcomes::Single((to(a), self.edges[0]))
         } else {
@@ -258,7 +258,7 @@ fn remove_beaten(moves: &mut Vec<Move>) {
 
 pub(super) struct Explorer<'g, V> {
     pub(super) setup: &'g Setup,
-    view: V,
+    reduce: V,
     initial: Effects,
     weights: Weights,
     roomy: Settings,
@@ -269,14 +269,14 @@ pub(super) struct Explorer<'g, V> {
 /// How the function uses a buff in this craft.
 struct BuffUse {
     values: Vec<u8>,
-    /// How much more the view of the start has for each value than without the buff.
+    /// How much more the reduced state of the start has for each value than without the buff.
     credits: Vec<[i32; 3]>,
     /// Whether `sources` can leave out values.
     fewer: bool,
-    /// Whether the view already gives at least what one step can gain with the buff. A craft without
-    /// it then has steps that are at least as good.
+    /// Whether the reduced state already gives at least what one step can gain with the buff. A
+    /// craft without it then has steps that are at least as good.
     paid: bool,
-    /// What `sources` found in all views so far.
+    /// What `sources` found in all reduced states so far.
     found: Found,
 }
 
@@ -288,46 +288,46 @@ struct Found {
     uneven: bool,
 }
 
-fn credit(with: View, without: View) -> [i32; 3] {
+fn credit(with: ReducedState, without: ReducedState) -> [i32; 3] {
     let [with, without] = [with, without].map(numbers);
     std::array::from_fn(|k| with[k] - without[k])
 }
 
-/// Whether a craft with `credit` more in its view is at least as good as one with `gain` more.
+/// Whether a craft with `credit` more in its reduced state is at least as good as one with `gain` more.
 fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
     credit[0] >= gain[0] && credit[1] <= gain[1] && credit[2] >= gain[2]
 }
 
-/// A set of buffs that stands for others with the same view, see `Explorer::sources`.
+/// A set of buffs that stands for others with the same reduced state, see `Explorer::sources`.
 #[derive(Clone, Copy)]
 pub(super) struct SourceBuffs {
     pub buffs: Effects,
-    /// The view of a craft that has only these buffs.
-    view: View,
+    /// The reduced state of a craft that has only these buffs.
+    reduced: ReducedState,
 }
 
-/// What `Explorer::sources` found for one view.
+/// What `Explorer::sources` found for one reduced state.
 struct Sources {
     list: Buffer<SourceBuffs>,
     /// In the order of `BUFFS`.
     found: [Found; BUFFS.len()],
 }
 
-/// The sources of all views that an exploration has found.
+/// The sources of all reduced states that an exploration has found.
 struct KnownSources {
-    of_views: CountedMap<Effects, Buffer<SourceBuffs>>,
+    of_nodes: CountedMap<Effects, Buffer<SourceBuffs>>,
 }
 
 impl KnownSources {
     fn new(memory: &MemoryBudget) -> Self {
         Self {
-            of_views: CountedMap::new(memory),
+            of_nodes: CountedMap::new(memory),
         }
     }
 
     /// The sources of `node`, which `find_sources` must have added.
-    fn of(&self, node: State) -> &[SourceBuffs] {
-        let sources = self.of_views.get(&node.buffs);
+    fn of(&self, node: Template) -> &[SourceBuffs] {
+        let sources = self.of_nodes.get(&node.buffs);
         sources.expect("the sources of every new node are known")
     }
 }
@@ -339,16 +339,18 @@ enum Prepared {
     NeedsMoreValues,
 }
 
-impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
-    pub(super) fn new(setup: &'g Setup, view: V) -> Self {
+impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
+    pub(super) fn new(setup: &'g Setup, reduce: V) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
         let mut buffs = BUFFS.each_ref().map(|buff| {
-            let view = |value| view(&Craft::empty((buff.with)(initial, value)));
-            let none = view(0);
+            let reduce = |value| reduce(&Craft::empty((buff.with)(initial, value)));
+            let none = reduce(0);
             let uses = !matches!(buff.enough, Enough::All | Enough::MostTurnsIfHidden);
             let most = if uses { buff.most } else { 0 };
-            let credits: Vec<_> = (0..=most).map(|value| credit(view(value), none)).collect();
+            let credits: Vec<_> = (0..=most)
+                .map(|value| credit(reduce(value), none))
+                .collect();
             // With `backload_progress`, the first progress takes these buffs away. A craft
             // without them then loses less, if the function values them.
             let one = (buff.with)(Effects::new(), 1);
@@ -363,7 +365,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 found: Found::default(),
             }
         });
-        let weights = weights_at(&view, initial);
+        let weights = weights_at(&reduce, initial);
         buffs[MUSCLE_MEMORY].paid = {
             let gain = i32::from(maximum_muscle_memory_utilization(settings));
             let gain = weights.progress_left.map(|weight| -weight * gain);
@@ -383,7 +385,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             setup,
             initial,
             weights,
-            view,
+            reduce,
             // There is room for every cost. A repair cannot restore more than the real maximum allows,
             // see `polyfill::most_restored_units`.
             roomy: Settings {
@@ -398,24 +400,24 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    pub(super) fn root(&self) -> State {
-        State {
+    pub(super) fn root(&self) -> Template {
+        Template {
             buffs: self.constant(self.initial).buffs,
             loss: 0,
         }
     }
 
-    fn constant(&self, buffs: Effects) -> View {
-        (self.view)(&Craft::empty(buffs))
+    fn constant(&self, buffs: Effects) -> ReducedState {
+        (self.reduce)(&Craft::empty(buffs))
     }
 
     pub(super) fn source(&self, buffs: Effects) -> SourceBuffs {
-        let view = self.constant(buffs);
-        SourceBuffs { buffs, view }
+        let reduced = self.constant(buffs);
+        SourceBuffs { buffs, reduced }
     }
 
     /// The node after a step without an action.
-    pub(super) fn wait(&self, node: State, buffs: Effects) -> State {
+    pub(super) fn wait(&self, node: Template, buffs: Effects) -> Template {
         let after = buffs.tick_down().with_combo(Combo::None);
         let loss = if buffs.adversarial_guard_active() {
             node.loss
@@ -423,17 +425,17 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             0
         };
         let buffs = self.constant(after).buffs;
-        State { buffs, loss }
+        Template { buffs, loss }
     }
 
-    /// The sets of buffs that stand for all sets with the view `node`. These are all values of the
-    /// buffs that the view leaves out, but for some buffs fewer are enough:
+    /// The sets of buffs that stand for all sets with the reduced state `node`. These are all
+    /// values of the buffs that the reduced state leaves out, but for some buffs fewer are enough:
     /// - A craft that can still use Heart and Soul, Quick Innovation, Trained Perfection or more
     ///   charges has every move of one that cannot. This does not hold for Quick Innovation with
     ///   `backload_progress`, see `BuffUse::fewer`.
     /// - More turns of Muscle Memory or Great Strides are never worse.
     /// - The last turn of Waste Not, Innovation or Veneration is the same as any other one if the
-    ///   view never has them.
+    ///   reduced state never has them.
     ///
     /// `explore` starts again if the function does not treat a buff the same everywhere.
     fn sources(&self, node: Effects, memory: &MemoryBudget) -> Result<Sources, OutOfMemory> {
@@ -488,7 +490,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         // The function can leave out a buff only together with another one.
         let mut list = memory.buffer(sources.len())?;
         list.extend(sources.into_iter().map(|buffs| self.source(buffs)));
-        list.retain(|source| source.view.buffs == node);
+        list.retain(|source| source.reduced.buffs == node);
         self.note_uneven(&list, &mut found);
         Ok(Sources { list, found })
     }
@@ -502,14 +504,14 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
             if found.uneven || matches!(buff.enough, Enough::All) {
                 continue;
             }
-            let view = |buffs, value| self.constant((buff.with)(buffs, value));
+            let reduce = |buffs, value| self.constant((buff.with)(buffs, value));
             // The value of this buff in a source does not matter.
             others.clear();
             others.extend(sources.iter().map(|source| (buff.with)(source.buffs, 0)));
             others.sort_unstable_by_key(|buffs| buffs.into_bits());
             others.dedup();
             let same = others.iter().all(|&buffs| {
-                let none = view(buffs, 0);
+                let none = reduce(buffs, 0);
                 match buff.enough {
                     Enough::All => true,
                     Enough::Last | Enough::Perfection => of_buff
@@ -517,13 +519,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                         .iter()
                         .filter(|&&value| value > 0)
                         .all(|&value| {
-                            let here = view(buffs, value);
+                            let here = reduce(buffs, value);
                             here.buffs == none.buffs
                                 && credit(here, none) == of_buff.credits[usize::from(value)]
                         }),
                     Enough::MostTurns | Enough::MostTurnsIfHidden => {
-                        let most = view(buffs, buff.most);
-                        (1..buff.most).all(|value| view(buffs, value) == most)
+                        let most = reduce(buffs, buff.most);
+                        (1..buff.most).all(|value| reduce(buffs, value) == most)
                             && (!of_buff.paid
                                 || credit(most, none) == of_buff.credits[usize::from(buff.most)])
                             && if most.buffs == none.buffs {
@@ -545,12 +547,12 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     fn find_sources(
         &mut self,
-        nodes: &[State],
+        nodes: &[Template],
         known: &mut KnownSources,
         memory: &MemoryBudget,
     ) -> Result<Prepared, OutOfMemory> {
         let mut new: Vec<_> = nodes.iter().map(|node| node.buffs).collect();
-        new.retain(|buffs| known.of_views.get(buffs).is_none());
+        new.retain(|buffs| known.of_nodes.get(buffs).is_none());
         new.sort_unstable_by_key(|buffs| buffs.into_bits());
         new.dedup();
         if new.is_empty() {
@@ -558,9 +560,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
         let sources = new.par_iter().map(|&buffs| self.sources(buffs, memory));
         let sources: Vec<_> = sources.collect::<Result<_, _>>()?;
-        for (view, of_view) in new.into_iter().zip(sources) {
-            known.of_views.insert(view, of_view.list)?;
-            for (buff, found) in self.buffs.iter_mut().zip(of_view.found) {
+        for (buffs, found) in new.into_iter().zip(sources) {
+            known.of_nodes.insert(buffs, found.list)?;
+            for (buff, found) in self.buffs.iter_mut().zip(found.found) {
                 buff.found.uneven |= found.uneven;
                 buff.found.used_fewer |= found.used_fewer;
             }
@@ -577,13 +579,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
     /// node.
-    pub(super) fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(State, E)>>>(
+    pub(super) fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(Template, E)>>>(
         &mut self,
         node_limit: usize,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, State, &[SourceBuffs]) -> R + Sync,
-    ) -> Result<Graph<State, E>, BuildError> {
+        expand: impl Fn(&Self, Template, &[SourceBuffs]) -> R + Sync,
+    ) -> Result<Graph<Template, E>, BuildError> {
         'again: loop {
             let mut sources = KnownSources::new(memory);
             let mut graph = GraphBuilder::new(self.root(), node_limit, memory, stop)?;
@@ -610,7 +612,13 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         }
     }
 
-    fn edge(&self, from: View, to: View, change: &Amounts<i32>, can_end: bool) -> Edge {
+    fn edge(
+        &self,
+        from: ReducedState,
+        to: ReducedState,
+        change: &Amounts<i32>,
+        can_end: bool,
+    ) -> Edge {
         let weighed = weigh(&self.weights, *change);
         let [from, to] = [from, to].map(numbers);
         let [budget, needs, earns] = std::array::from_fn(|k| to[k] - from[k] + weighed[k]);
@@ -625,18 +633,18 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
     /// The moves of `node` that no other one beats, with their budgets in steps of `budget_step`.
     fn moves(
         &self,
-        node: State,
+        node: Template,
         sources: &[SourceBuffs],
         budget_step: i32,
-    ) -> impl Iterator<Item = Outcomes<(State, PooledEdge)>> + use<'g, V> {
+    ) -> impl Iterator<Item = Outcomes<(Template, PooledEdge)>> + use<'g, V> {
         let live = self.least_live(node.buffs, sources);
         let stays = Move::key(node.buffs, [node.loss; 2]);
         let mut moves = Vec::with_capacity(self.setup.actions.len());
         self.each_step(node, sources, |step| {
             let edges = self.edges(step).map(|edge| edge.pool(budget_step, live));
             let key = Move::key(step.to.buffs, step.losses);
-            // A repair can cost nothing. If it also changes nothing that the view shows then a walk does
-            // not need it.
+            // A repair can cost nothing. If it also changes nothing that the reduced state shows
+            // then a walk does not need it.
             let first = edges[0];
             if key != stays || first.cost < 0 || first.progress > 0 || first.quality > 0 {
                 moves.push(Move { key, edges });
@@ -647,11 +655,11 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         moves.into_iter().map(Move::outcomes)
     }
 
-    /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that are the
-    /// same as a step of the first source.
+    /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that
+    /// are the same as a step of the first source.
     pub(super) fn each_step(
         &self,
-        node: State,
+        node: Template,
         sources: &[SourceBuffs],
         mut add: impl FnMut(&MergedStep),
     ) {
@@ -670,7 +678,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
         for combo in &self.setup.actions {
             // Whether the combo reads Trained Perfection and Muscle Memory.
             let mut reads = [true; 2];
-            for (i, &SourceBuffs { buffs, view }) in sources.iter().enumerate() {
+            for (i, &SourceBuffs { buffs, reduced }) in sources.iter().enumerate() {
                 if i > 0
                     && like_first(buffs)
                     && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
@@ -678,7 +686,7 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
                 {
                     continue;
                 }
-                let after = self.play(node, buffs, view, combo, &mut add);
+                let after = self.play(node, buffs, reduced, combo, &mut add);
                 if let (0, Some(after)) = (i, after)
                     && sources.len() > 1
                 {
@@ -701,9 +709,9 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 
     fn play(
         &self,
-        node: State,
+        node: Template,
         buffs: Effects,
-        from: View,
+        from: ReducedState,
         combo: &[Action],
         mut add: impl FnMut(&MergedStep),
     ) -> Option<SimulationState> {
@@ -765,8 +773,8 @@ impl<'g, V: Fn(&Craft) -> View + Sync> Explorer<'g, V> {
 #[derive(Clone, Copy)]
 pub(super) struct MergedStep {
     pub(super) before: Effects,
-    from: View,
-    pub(super) to: View,
+    from: ReducedState,
+    pub(super) to: ReducedState,
     pub(super) after: Effects,
     pub(super) losses: [u8; 2],
     pub(super) changes: [Amounts<i32>; 2],
@@ -780,13 +788,17 @@ impl MergedStep {
 }
 
 pub(in crate::tropical) type QualityRule =
-    fn(&Graph<State, PooledEdge>, u16, i32) -> Result<Recurrence<State, PooledEdge>, BuildError>;
+    fn(
+        &Graph<Template, PooledEdge>,
+        u16,
+        i32,
+    ) -> Result<Recurrence<Template, PooledEdge>, BuildError>;
 
 /// The graph with its budgets. The tables of all progress steps use the same one.
 pub struct Merged<'g, V> {
     explorer: Explorer<'g, V>,
     budget_step: i32,
-    quality: Recurrence<State, PooledEdge>,
+    quality: Recurrence<Template, PooledEdge>,
 }
 
 const NOTHING: SimulationState = SimulationState {
@@ -816,16 +828,16 @@ fn craft(settings: &Settings, state: &SimulationState, steps_left: i32) -> Craft
     }
 }
 
-impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
+impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
     pub fn new(
         setup: &'g Setup,
-        view: V,
+        reduce: V,
         budget_step: i32,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, view);
+        let mut explorer = Explorer::new(setup, reduce);
         let settings = &setup.settings;
         let explored = explorer.explore(NODE_LIMIT, memory, stop, |explorer, node, sources| {
             explorer.moves(node, sources, budget_step)
@@ -836,7 +848,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             graph = graph.merge_equal()?;
         }
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let [pooled_cp, progress, _] = numbers(view(&start));
+        let [pooled_cp, progress, _] = numbers(reduce(&start));
         let pooled_cp =
             u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
@@ -863,7 +875,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
     ) -> Result<Option<T>, BuildError> {
         let Explorer {
             setup,
-            view,
+            reduce,
             weights,
             ..
         } = self.explorer;
@@ -887,7 +899,7 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
             }
             let planned = Planned {
                 setup: setup.clone(),
-                view,
+                reduce,
                 weights,
                 size,
                 cells,
@@ -901,10 +913,10 @@ impl<'g, V: Fn(&Craft) -> View + Copy + Sync> Merged<'g, V> {
     }
 }
 
-impl<V: Fn(&Craft) -> View + Sync> Explorer<'_, V> {
+impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
     /// The least budget of a craft that can go on: 5 durability, and 5 that the last action overdraws.
     fn least_live(&self, node: Effects, sources: &[SourceBuffs]) -> i32 {
-        let budgets = sources.iter().map(|source| source.view.budget);
+        let budgets = sources.iter().map(|source| source.reduced.budget);
         let least = budgets.fold(self.constant(node).budget, i32::min);
         least + 2 * self.weights.durability[0]
     }
@@ -925,19 +937,19 @@ pub fn accepted<T>(
     }
 }
 
-pub type BoxedView = Box<dyn Fn(&Craft) -> View + Send + Sync>;
+pub type BoxedView = Box<dyn Fn(&Craft) -> ReducedState + Send + Sync>;
 
 /// `Table` before it is filled.
 pub struct Planned<V> {
     setup: Setup,
-    view: V,
+    reduce: V,
     weights: Weights,
     size: Steps,
-    cells: Plan<State, Capped>,
+    cells: Plan<Template, Capped>,
     estimate: Estimate,
 }
 
-impl<V: Fn(&Craft) -> View> Planned<V> {
+impl<V: Fn(&Craft) -> ReducedState> Planned<V> {
     /// The same plan with a type that has a name.
     pub fn boxed(self) -> Planned<BoxedView>
     where
@@ -945,7 +957,7 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
     {
         Planned {
             setup: self.setup,
-            view: Box::new(self.view),
+            reduce: Box::new(self.reduce),
             weights: self.weights,
             size: self.size,
             cells: self.cells,
@@ -960,7 +972,7 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
     pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
         Ok(Table {
             setup: self.setup,
-            view: self.view,
+            reduce: self.reduce,
             weights: self.weights,
             size: self.size,
             cells: self.cells.reserve()?.fill(stop)?,
@@ -970,16 +982,16 @@ impl<V: Fn(&Craft) -> View> Planned<V> {
 
 pub struct Table<V> {
     setup: Setup,
-    view: V,
+    reduce: V,
     weights: Weights,
     size: Steps,
-    cells: Filled<State, Capped>,
+    cells: Filled<Template, Capped>,
 }
 
 /// A table with everything that is the same for all crafts with some buffs.
 pub struct Frozen<'t, V> {
     table: &'t Table<V>,
-    /// The view of a craft that has only the buffs.
+    /// The reduced state of a craft that has only the buffs.
     constants: [i32; 3],
     /// The place of each of `Setup::losses`, or `None` if the table does not have it.
     places: [Option<Place>; MOST_LOSSES],
@@ -989,24 +1001,24 @@ pub struct Frozen<'t, V> {
 /// Less than every bound.
 pub const NO_WALK: i32 = -1;
 
-impl<V: Fn(&Craft) -> View> Table<V> {
+impl<V: Fn(&Craft) -> ReducedState> Table<V> {
     /// Return `None` if the table has no crafts with these buffs.
     pub fn freeze(&self, effects: Effects) -> Option<Frozen<'_, V>> {
         let settings = &self.setup.settings;
         // `craft` adds the turns of Manipulation to the durability.
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
-        let view = (self.view)(&craft);
-        let buffs = view.buffs;
+        let reduced = (self.reduce)(&craft);
+        let buffs = reduced.buffs;
         let node_map = self.cells.node_map();
         let losses = self.setup.losses;
         let mut places = [None; MOST_LOSSES];
         for (loss, place) in (0..losses.count as u8).zip(&mut places) {
             *place =
-                (node_map.find(&State { buffs, loss })).and_then(|node| self.cells.place(node));
+                (node_map.find(&Template { buffs, loss })).and_then(|node| self.cells.place(node));
         }
         places.iter().any(Option::is_some).then(|| Frozen {
             table: self,
-            constants: numbers(view),
+            constants: numbers(reduced),
             places,
             losses,
         })
@@ -1017,18 +1029,18 @@ impl<V: Fn(&Craft) -> View> Table<V> {
         let Setup {
             settings, losses, ..
         } = &self.setup;
-        let View {
+        let ReducedState {
             buffs,
             budget,
             needs,
             value,
-        } = (self.view)(&craft(settings, &state, UNCOUNTED));
+        } = (self.reduce)(&craft(settings, &state, UNCOUNTED));
         let budget = budget.div_euclid(self.size.budget);
         let demand = round_up(needs, self.size.needs);
         let [a, b] = losses.cases(state.unreliable_quality);
         let read = |(loss, more): (u8, i32)| {
             let most = i32::from(settings.max_quality);
-            let node = self.cells.find(&State { buffs, loss });
+            let node = self.cells.find(&Template { buffs, loss });
             let Some(place) = node.and_then(|node| self.cells.place(node)) else {
                 return most;
             };
@@ -1050,7 +1062,7 @@ impl<V: Fn(&Craft) -> View> Table<V> {
     }
 }
 
-impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
+impl<V: Fn(&Craft) -> ReducedState> FrozenBound for Frozen<'_, V> {
     const FINISHED: Finished = Finished::Keep;
 
     /// `Table::upper` for crafts with the buffs.
@@ -1064,7 +1076,7 @@ impl<V: Fn(&Craft) -> View> FrozenBound for Frozen<'_, V> {
             ..
         } = self.table;
         let most = i32::from(setup.settings.max_quality);
-        // The view is linear in these amounts, and `constants` has the rest.
+        // The reduced state is linear in these amounts, and `constants` has the rest.
         let amounts = Amounts {
             cp: states.cp,
             // This is negative for a craft that cannot pay, and its bound is not used.
@@ -1135,14 +1147,15 @@ mod tests {
                 actions: Vec::new(),
                 losses: Losses::NONE_AND_ANY,
             };
-            let view = |craft: &Craft| View {
+            let reduce = |craft: &Craft| ReducedState {
                 buffs: craft.buffs,
                 budget: craft.durability,
                 needs: 0,
                 value: 0,
             };
-            let explorer = Explorer::new(&setup, view);
-            let units = |state: &SimulationState| view(&craft(&settings, state, UNCOUNTED)).budget;
+            let explorer = Explorer::new(&setup, reduce);
+            let units =
+                |state: &SimulationState| reduce(&craft(&settings, state, UNCOUNTED)).budget;
             for durability in (1..=max_durability).take(40) {
                 let mut state = SimulationState::new(&settings);
                 state.durability = durability;
@@ -1165,7 +1178,7 @@ mod tests {
     fn the_source_of_horizon_is_the_only_one() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::view::horizon::{Axis, Terms},
+            tropical::template_graph::horizon::{Axis, Terms},
         };
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
         let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
@@ -1194,7 +1207,7 @@ mod tests {
                 losses: Losses::NONE_AND_ANY,
             };
             let terms = Terms::new(&settings, axis);
-            let mut explorer = Explorer::new(&setup, |craft| terms.view(craft));
+            let mut explorer = Explorer::new(&setup, |craft| terms.reduce(craft));
             let memory = MemoryBudget::unlimited();
             let explored = explorer
                 .explore(
@@ -1213,13 +1226,14 @@ mod tests {
         assert!(views > 10_000, "{views}");
     }
 
-    /// The view hides Great Strides. The number of its turns matters only with 10 Inner Quiet, which the
-    /// first batches do not have, so the exploration starts again. The graph must be the same as if it had all sources from the start.
+    /// The reduced state hides Great Strides. The number of its turns matters only with 10 Inner
+    /// Quiet, which the first batches do not have, so the exploration starts again. The graph must
+    /// be the same as if it had all sources from the start.
     #[test]
     fn exploring_starts_again_if_the_sources_are_not_enough() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::view::horizon::{Axis, Terms},
+            tropical::template_graph::horizon::{Axis, Terms},
         };
         const GREAT_STRIDES: usize = 4;
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -1230,23 +1244,23 @@ mod tests {
             losses: Losses::NONE_AND_ANY,
         };
         let terms = Terms::new(&settings, Axis::Quality);
-        let view = |craft: &Craft| {
+        let reduce = |craft: &Craft| {
             let turns = craft.buffs.great_strides();
-            let view = terms.view(craft);
+            let reduced = terms.reduce(craft);
             let credit = if craft.buffs.inner_quiet() < 10 {
                 turns.min(1)
             } else {
                 turns
             };
-            View {
-                buffs: view.buffs.with_great_strides(0),
-                value: view.value + i32::from(credit),
-                ..view
+            ReducedState {
+                buffs: reduced.buffs.with_great_strides(0),
+                value: reduced.value + i32::from(credit),
+                ..reduced
             }
         };
         let memory = MemoryBudget::new(1 << 30);
         let graph = |fewer| {
-            let mut explorer = Explorer::new(&setup, view);
+            let mut explorer = Explorer::new(&setup, reduce);
             assert!(explorer.buffs[GREAT_STRIDES].fewer);
             explorer.buffs[GREAT_STRIDES].fewer = fewer;
             let stop = AtomicFlag::new();
@@ -1257,7 +1271,7 @@ mod tests {
             assert!(!explorer.buffs[GREAT_STRIDES].fewer);
             explored.unwrap()
         };
-        let rows = |graph: &Graph<State, PooledEdge>| -> Vec<_> {
+        let rows = |graph: &Graph<Template, PooledEdge>| -> Vec<_> {
             let rows = graph.nodes().map(|(&node, moves)| {
                 let moves = moves.map(|both| both.map(|(&to, &edge)| (to, edge)));
                 (node, moves.collect::<Vec<_>>())

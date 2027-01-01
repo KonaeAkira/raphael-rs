@@ -10,7 +10,7 @@ use super::{
     contour::{ColumnWidth, PlannedBound, PooledQualityBound},
     horizon::RewardRule,
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
-    view::QualityRule,
+    template_graph::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::MemoryBudget;

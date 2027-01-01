@@ -1,5 +1,5 @@
-//! The function of Horizon's tables, and the parts of it that a lookup needs without a view.
-use super::{Craft, View};
+//! The function of Horizon's tables, and the parts of it that a lookup needs without a reduced state.
+use super::{Craft, ReducedState};
 use crate::utils::maximum_muscle_memory_utilization;
 use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings};
 use tropical_algebra::number::Number;
@@ -16,7 +16,7 @@ pub enum Axis {
 #[derive(Clone, Copy)]
 pub struct Terms {
     pub axis: Axis,
-    /// The needs of a view that are one unit of demand.
+    /// The needs of a reduced state that are one unit of demand.
     pub base: i32,
     /// The most progress that Muscle Memory can add.
     muscle_memory: i32,
@@ -37,7 +37,7 @@ impl Terms {
 
     /// CP, durability and unused actions have prices, which differ from table to table. A lookup adds
     /// what they are worth, so the value here is only the quality or the progress.
-    pub fn view(self, craft: &Craft) -> View {
+    pub fn reduce(self, craft: &Craft) -> ReducedState {
         let mut buffs = craft.buffs;
         let progress_left = craft.progress_left - self.muscle_memory(buffs);
         buffs = buffs
@@ -52,7 +52,7 @@ impl Terms {
             buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
         }
         let (needs, reward) = self.needs_and_reward(progress_left, craft.quality_left);
-        View {
+        ReducedState {
             buffs,
             budget: craft.steps_left,
             needs,
@@ -60,9 +60,9 @@ impl Terms {
         }
     }
 
-    /// The `Source` of `view` for a craft that starts with `initial`. A craft that can still use Heart
-    /// and Soul, Quick Innovation and all charges has every move of one that cannot. The view already
-    /// pays for Muscle Memory, and Trained Perfection must not be allowed.
+    /// The `Source` of `reduce` for a craft that starts with `initial`. A craft that can still use
+    /// Heart and Soul, Quick Innovation and all charges has every move of one that cannot. The
+    /// reduced state already pays for Muscle Memory, and Trained Perfection must not be allowed.
     pub fn source(buffs: Effects, initial: Effects) -> Effects {
         buffs
             .with_heart_and_soul_available(initial.heart_and_soul_available())
@@ -70,7 +70,7 @@ impl Terms {
             .with_stellar_steady_hand_charges(initial.stellar_steady_hand_charges())
     }
 
-    /// The needs of a view and the reward for an amount of progress and quality.
+    /// The needs of a reduced state and the reward for an amount of progress and quality.
     #[inline]
     pub fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
         let (amount, reward) = match self.axis {

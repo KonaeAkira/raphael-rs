@@ -1,7 +1,7 @@
-//! An upper bound for every finishing suffix, over all lengths. `view::contour` pools CP and
+//! An upper bound for every finishing suffix, over all lengths. `template_graph::contour` pools CP and
 //! durability in one budget and rounds progress to a grid.
 //! If no table fits, the quality cap is the upper bound of every state.
-use crate::tropical::view::{
+use crate::tropical::template_graph::{
     self, ContourTable, PlannedContour, QualityRule, Selection,
     contour::{CP_STEP, most_columns},
 };
@@ -11,7 +11,7 @@ use crate::{AtomicFlag, SolverException};
 use dp_tables::{BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
 
-pub(in crate::tropical) use view::ColumnWidth;
+pub(in crate::tropical) use template_graph::ColumnWidth;
 
 /// The first table that fits, before it is filled.
 pub(in crate::tropical) struct PlannedBound {
@@ -110,7 +110,7 @@ impl PlannedBound {
     }
 }
 
-/// See `view::select`.
+/// See `template_graph::select`.
 fn select<T>(
     settings: CraftSettings,
     quality: QualityRule,
@@ -118,7 +118,7 @@ fn select<T>(
     stop: &AtomicFlag,
     accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, SolverException> {
-    view::select(
+    template_graph::select(
         &settings.simulator_settings,
         TABLE_BYTES,
         memory,

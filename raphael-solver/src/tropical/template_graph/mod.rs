@@ -1,5 +1,5 @@
 //! A table of bounds from one function, which says what the table sees when it looks at a craft.
-//! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal views
+//! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal reduced states
 //! and builds the graph.
 pub(super) mod contour;
 mod counted;
@@ -21,7 +21,7 @@ use tropical_algebra::number::Number;
 /// The function can use `if` on the buffs. The other quantities of a craft can only be added with
 /// weights that are the same for all crafts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct View {
+pub struct ReducedState {
     /// Crafts with equal `buffs` share their cells.
     pub buffs: Effects,
     /// What the craft can still spend.
@@ -33,7 +33,7 @@ pub struct View {
     pub value: i32,
 }
 
-/// The one set of buffs that represents a view in `Counted::explore`. Choosing the wrong set
+/// The one set of buffs that represents a reduced state in `Counted::explore`. Choosing the wrong set
 /// can invalidate the bounds. Contour searches for its own sources.
 pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
@@ -47,8 +47,8 @@ pub struct Steps {
 /// The weights of each quantity in the budget, the needs and the value.
 type Weights = Amounts<[i32; 3]>;
 
-fn numbers(view: View) -> [i32; 3] {
-    [view.budget, view.needs, view.value]
+fn numbers(reduced: ReducedState) -> [i32; 3] {
+    [reduced.budget, reduced.needs, reduced.value]
 }
 
 /// What the amounts add to the budget, the needs and the value.
@@ -64,12 +64,12 @@ fn weigh<N: Number>(weights: &Weights, amounts: Amounts<N>) -> [N; 3] {
     })
 }
 
-fn weights_at(view: &impl Fn(&Craft) -> View, buffs: Effects) -> Weights {
-    let constant = numbers(view(&Craft::empty(buffs)));
+fn weights_at(reduce: &impl Fn(&Craft) -> ReducedState, buffs: Effects) -> Weights {
+    let constant = numbers(reduce(&Craft::empty(buffs)));
     Amounts::from_array(std::array::from_fn(|i| {
         let mut amounts = [0; 6];
         amounts[i] = 1;
-        let one = numbers(view(&Craft::new(buffs, Amounts::from_array(amounts))));
+        let one = numbers(reduce(&Craft::new(buffs, Amounts::from_array(amounts))));
         std::array::from_fn(|k| one[k] - constant[k])
     }))
 }
@@ -176,12 +176,12 @@ impl Craft {
 /// The buffs, and how much quality the craft lacks if its last touch was Poor. This is an index into
 /// `Setup::losses`. A table takes the worse one of the two losses next to that of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct State {
+pub struct Template {
     pub buffs: Effects,
     pub loss: u8,
 }
 
-impl State {
+impl Template {
     /// A move that costs nothing or gives budget back uses up a turn, a
     /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
     /// turns that it gives.

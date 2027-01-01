@@ -9,7 +9,7 @@ use crate::tropical::{
     bound_table,
     layer::PendingLabel,
     shared_action::SharedAction,
-    view::{BoxedView, Frozen},
+    template_graph::{BoxedView, Frozen},
 };
 
 use dp_tables::memory::OutOfMemory;

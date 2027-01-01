@@ -28,8 +28,8 @@ use crate::{
         Candidate, CheckedSettings, Query, Score, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
+        template_graph::{PooledEdge, Template},
         trace::{Entry, Recorded, Trace},
-        view::{PooledEdge, State},
     },
     utils::ScopedTimer,
 };
@@ -50,10 +50,10 @@ const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 /// The most quality a macro can still earn while finishing progress.
 /// The table spends CP, durability and the value of certain buffs from one pool.
 pub(super) fn quality_with_cp_and_durability(
-    graph: &Graph<State, PooledEdge>,
+    graph: &Graph<Template, PooledEdge>,
     pooled_cp: u16,
     progress: i32,
-) -> Result<Recurrence<State, PooledEdge>, BuildError> {
+) -> Result<Recurrence<Template, PooledEdge>, BuildError> {
     dp_tables::from_root(graph)
         .budget(pooled_cp)
         // For a refund, turns_left must fall by more than the CP returned.
@@ -357,7 +357,7 @@ mod feasibility {
 #[cfg(test)]
 mod stellar {
     use super::{independent::Rank, *};
-    use crate::tropical::{ProgressReporter, view::ContourTable};
+    use crate::tropical::{ProgressReporter, template_graph::ContourTable};
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
