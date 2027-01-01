@@ -4,9 +4,8 @@ use std::num::TryFromIntError;
 
 /// The least `level` such that some nonnegative prices satisfy all constraints added so far.
 ///
-/// The variables are `level`, the prices and the slack of each constraint. All are nonnegative.
-/// The free variables are zero at the current solution, and the others are affine functions of
-/// them. All numbers are integers over one common denominator.
+/// The variables are `level`, the prices and the slack of each constraint. All are nonnegative. The
+/// free variables are zero at the current solution, and the others are affine functions of them.
 #[derive(Clone, Debug)]
 pub struct Simplex<const N: usize> {
     denominator: i64,
@@ -24,7 +23,6 @@ pub struct Solution<const N: usize> {
 }
 
 impl<const N: usize> Solution<N> {
-    /// The value of `term` at these prices.
     fn value(&self, term: Monomial<N>) -> i128 {
         let prices = self.prices.map(i128::from);
         term.widen::<i128>().eval(prices, self.denominator.into()).0

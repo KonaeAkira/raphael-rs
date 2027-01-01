@@ -1,10 +1,6 @@
-//! Max-plus weights. A product concatenates walks, adding their rewards and
-//! signed balances. A sum takes the better reward.
-//! The graph fixes transition order. Only the weights commute.
-//!
-//! At prices `[x, y, ..] / m`, `q C^c D^d ..` has integer numerator
-//! `m*q + c*x + d*y + ..`. Evaluating before the recurrence keeps one score
-//! per cell. Reconstruct a maximizing term only when a price cut needs it.
+//! Max-plus weights. A product concatenates walks, adding their rewards and signed balances. A sum
+//! takes the better reward. At prices `[x, y, ..] / m`, `q C^c D^d ..` has integer numerator
+//! `m*q + c*x + d*y + ..`.
 pub mod number;
 pub mod simplex;
 pub mod skyline;
@@ -26,9 +22,8 @@ impl<T: Add<Output = T>> Mul for MaxPlus<T> {
     }
 }
 
-// Each SIMD lane holds an independent score. The coordinate-wise maximum
-// of (1, 4) and (3, 2) is (3, 4). Ord::max would pick one whole vector.
-// Generate Add for each type to avoid defining a trait just for max.
+// Each SIMD lane holds an independent score, so `+` takes the maximum of each lane. `Ord::max`
+// would pick one whole vector.
 macro_rules! max_impl {
     ($ty:ty) => {
         impl Add for MaxPlus<$ty> {
@@ -118,7 +113,6 @@ impl<const N: usize> Monomial<N> {
         )
     }
 
-    /// `self * rhs`, or `None` if a number does not fit.
     pub fn checked_mul(self, rhs: Self) -> Option<Self> {
         let mut product = self;
         product.coefficient = self.coefficient.checked_add(rhs.coefficient)?;
