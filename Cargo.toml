@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "dp-tables",
     "raphael-sim",
     "raphael-solver",
     "raphael-data",
@@ -7,6 +8,7 @@ members = [
     "raphael-cli",
     "raphael-translations",
     "raphael-gui",
+    "tropical-algebra",
 ]
 resolver = "2"
 
@@ -23,15 +25,19 @@ clippy.redundant_closure_for_method_calls = "warn"
 clippy.use_self = "warn"
 
 [workspace.dependencies]
+dp-tables = { path = "dp-tables" }
 raphael-sim = { path = "raphael-sim" }
 raphael-solver = { path = "raphael-solver" }
 raphael-data = { path = "raphael-data" }
 raphael-translations = { path = "raphael-translations" }
+tropical-algebra = { path = "tropical-algebra" }
+bytemuck = "1.25.0"
 rayon = "1.11"
 serde = { version = "1.0", features = ["derive"] }
 toml_edit = "0.23"
 log = { version = "0.4", features = ["std"] }
 web-time = "1.1.0"
+wide = "0.8.2"
 
 [profile.release]
 opt-level = 3

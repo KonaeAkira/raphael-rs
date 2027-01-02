@@ -1,0 +1,127 @@
+//! Whether a position may have a complete walk, without a table.
+use crate::{
+    BuildError, Cost, Cover, Graph, NoWalk, Node, Outcomes, Position, Refusal, Scratch,
+    graph::{EdgeId, NodeId, Parts, read_edges},
+    most_cover::{self, Merged},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MayHaveWalk {
+    /// This proves nothing.
+    Yes,
+    No(NoWalk),
+}
+
+impl<N: Node, E> Graph<N, E> {
+    /// Whether `from` may have a complete walk, without a table. Cycles that cost nothing are
+    /// allowed.
+    ///
+    /// `Yes` can be wrong, because this takes both outcomes of a move for moves of their own, lets
+    /// a walk end with every move, and does not look for a walk if the demand is 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::CheapCycle`] if a cycle gives budget back, and [`Refusal::TooLarge`] if the
+    /// budget and what a walk can get back are more than `u16::MAX` together.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the graph does not have the node.
+    pub fn may_have_walk(
+        &self,
+        from: Position<N>,
+        scratch: &Scratch<'_>,
+        read: impl Fn(&N, &E, &N) -> (Cost, Cover),
+    ) -> Result<MayHaveWalk, BuildError> {
+        let start = self.find(&from.node).expect("the graph has the node");
+        let NodeId(start) = self.parts.node_map.id(start);
+        let start = start as usize;
+        let Parts { memory, moves, .. } = &*self.parts;
+        let edges = read_edges(self, read)?;
+        let counted = memory.reserve(moves.len() * size_of::<Option<i64>>())?;
+        let spent = least_spent(self, &edges, start).ok_or(Refusal::CheapCycle)?;
+        if from.budget < 0 {
+            return Ok(MayHaveWalk::No(NoWalk(())));
+        }
+        // `Merged` does not allow a move that gives budget back. Shift the budget of each node by what
+        // a walk to it spends at least. No move gives back more than the difference of two shifts. The
+        // shift of `start` is the most that a walk from there gets back, so no shift is negative.
+        let refund = -spent
+            .iter()
+            .flatten()
+            .min()
+            .expect("a walk reaches `start`");
+        let shift = |NodeId(node): NodeId| spent[node as usize].map(|spent| spent + refund);
+        let highest = u16::try_from(i64::from(from.budget) + refund);
+        let highest = highest.map_err(|_| Refusal::TooLarge)?;
+        let shifted = |node, (to, EdgeId(edge)): (NodeId, EdgeId)| {
+            let (cost, cover) = edges[edge as usize];
+            let [before, after] = [shift(node)?, shift(to)?];
+            let needs = i64::from(cost.needs) + before;
+            // No walk has the budget for a move that is left out here.
+            // The cost of the others is at least 0 and at most `needs`, so both numbers fit.
+            (needs <= highest.into()).then(|| most_cover::Move {
+                child: most_cover::RowId(to.0 as usize),
+                cover: cover.demand.clamp(0, u16::MAX.into()) as u16,
+                cost: (i64::from(cost.spends) + before - after) as u16,
+                needs: needs as u16,
+            })
+        };
+        let moves_of = |most_cover::RowId(node)| {
+            let node = NodeId(node as u32);
+            let outcomes = moves.of(node).iter().flat_map(Outcomes::as_slice);
+            let shifted = &shifted;
+            outcomes.filter_map(move |&outcome| shifted(node, outcome))
+        };
+        // `Merged` answers for the first row.
+        let mut order = memory.collect(0..moves.len())?;
+        order.swap(0, start);
+        let rows = order.iter().map(|&node| (most_cover::RowId(node), node));
+        let merged = Merged::new(memory, rows, edges.len(), moves_of)?;
+        // The tables of `reaches` are the peak of this function.
+        drop((edges, spent, counted));
+        let demand = from.demand.max(0) as usize;
+        let reaches = scratch.run(memory, |memory| {
+            merged.reaches(demand, highest.into(), memory, scratch.stop)
+        })?;
+        Ok(if reaches {
+            MayHaveWalk::Yes
+        } else {
+            MayHaveWalk::No(NoWalk(()))
+        })
+    }
+}
+
+/// The least that a walk from `start` to each node spends, or `None` if a cycle gives budget back. A
+/// node that no walk reaches has no number. This also counts walks that the budget does not allow.
+fn least_spent<N, E>(
+    graph: &Graph<N, E>,
+    edges: &[(Cost, Cover)],
+    start: usize,
+) -> Option<Vec<Option<i64>>> {
+    let mut spent = vec![None; graph.parts.moves.len()];
+    spent[start] = Some(0);
+    // Without such a cycle, the cheapest walk to a node visits no node twice.
+    for _ in 0..spent.len() {
+        let mut changed = false;
+        for (from, moves) in graph.parts.moves.iter().enumerate() {
+            let Some(before) = spent[from] else {
+                continue;
+            };
+            for &outcomes in moves {
+                outcomes.map(|(NodeId(to), EdgeId(edge))| {
+                    let after = before + i64::from(edges[edge as usize].0.spends);
+                    let least = &mut spent[to as usize];
+                    if least.is_none_or(|least| after < least) {
+                        *least = Some(after);
+                        changed = true;
+                    }
+                });
+            }
+        }
+        if !changed {
+            return Some(spent);
+        }
+    }
+    None
+}

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{QualitySource, RecipeConfiguration, RecipeSource},
-    context::{AppContext, SolverConfig},
+    context::{AppContext, Solver, SolverConfig},
     solve::{RunningSolveInfo, SolveParameters},
 };
 
@@ -100,7 +100,7 @@ impl Rotation {
         let name = raphael_data::get_item_name(recipe_config.recipe().item_id, false, locale)
             .unwrap_or(t!(locale, "Unknown item").to_owned());
         let solver_params = format!(
-            "Raphael v{}{}{}",
+            "Raphael v{}{}{}{}",
             env!("CARGO_PKG_VERSION"),
             match solver_config.backload_progress {
                 true => " +backload",
@@ -109,6 +109,10 @@ impl Rotation {
             match solver_config.adversarial {
                 true => " +adversarial",
                 false => "",
+            },
+            match solver_config.solver {
+                Solver::Stock => "",
+                Solver::Tropical => " +tropical",
             },
         );
         Self {
@@ -261,8 +265,11 @@ impl SavedRotationsData {
 }
 
 impl Rotation {
-    pub fn duration(&self) -> u8 {
-        self.actions.iter().map(|action| action.time_cost()).sum()
+    pub fn duration(&self) -> u16 {
+        self.actions
+            .iter()
+            .map(|action| u16::from(action.time_cost()))
+            .sum()
     }
 
     pub fn recipe(&self) -> Option<&Recipe> {
@@ -326,5 +333,55 @@ impl AppContext {
                 .find(|potion| potion.item_id == item_id && potion.hq == hq)
                 .copied()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_only_reuses_the_selected_solver() {
+        let stats = CrafterStats::default();
+        let recipe_config = RecipeConfiguration::default();
+        let settings =
+            raphael_data::get_game_settings(*recipe_config.recipe(), None, stats, None, None);
+        let stock = SolverConfig {
+            backload_progress: true,
+            ..SolverConfig::default()
+        };
+        let tropical = SolverConfig {
+            solver: Solver::Tropical,
+            ..stock
+        };
+        let actions = vec![Action::BasicSynthesis];
+        for (saved, other) in [(stock, tropical), (tropical, stock)] {
+            let info = RunningSolveInfo {
+                recipe_config,
+                food: None,
+                potion: None,
+                stats,
+                solve_params: SolveParameters {
+                    settings,
+                    initial_quality: 0,
+                    solver_config: saved,
+                },
+                start_time: web_time::Instant::now(),
+                solver_progress: 0,
+            };
+            let mut data = SavedRotationsData::default();
+            data.solve_history
+                .push_front(Rotation::new(&info, actions.clone(), Locale::EN));
+            assert_eq!(
+                data.find_solved_rotation(&settings, 0, &saved),
+                Some(actions.clone()),
+                "saved with {saved:?}"
+            );
+            assert_eq!(
+                data.find_solved_rotation(&settings, 0, &other),
+                None,
+                "saved with {saved:?}"
+            );
+        }
     }
 }

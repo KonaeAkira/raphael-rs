@@ -1,0 +1,383 @@
+use std::{
+    cell::{Cell, OnceCell},
+    ops::Deref,
+};
+
+use raphael_sim::{Action, SimulationState, StellarSteadyHand};
+
+use super::{
+    MEMORY, Statistics, TableCost,
+    contour::quality_bound::{ColumnWidth, QualityBound, QualityBoundPlan, QualityRule},
+    horizon::RewardRule,
+    polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
+};
+use crate::{AtomicFlag, SolverException, SolverSettings};
+use dp_tables::memory::{MemoryBudget, OutOfMemory};
+
+#[derive(Clone, Copy)]
+pub(super) struct CheckedSettings(SolverSettings);
+
+impl CheckedSettings {
+    pub(super) fn new(mut settings: SolverSettings) -> Result<Self, SolverException> {
+        check_supported(settings)?;
+        let sim = &mut settings.simulator_settings;
+        if !sim.is_action_allowed::<StellarSteadyHand>() {
+            sim.stellar_steady_hand_charges = 0;
+        }
+        Ok(Self(settings))
+    }
+
+    pub(super) fn required_quality(&self) -> u16 {
+        if self.allow_non_max_quality_solutions {
+            0
+        } else {
+            self.max_quality()
+        }
+    }
+}
+
+/// The settings of the craft, with all of its CP and durability.
+#[derive(Clone, Copy)]
+pub(super) struct CraftSettings(CheckedSettings);
+
+impl CraftSettings {
+    #[cfg(test)]
+    pub(super) fn new(settings: SolverSettings) -> Result<Self, SolverException> {
+        CheckedSettings::new(settings).map(Self)
+    }
+
+    pub(super) fn for_steps(self, steps: u8) -> CheckedSettings {
+        let Self(mut settings) = self;
+        let sim = &mut settings.0.simulator_settings;
+        sim.max_cp = sim.max_cp.min(u16::from(steps) * MAX_STEP_CP);
+        sim.max_durability = (sim.max_durability).min((u16::from(steps) + 1) * MAX_STEP_DURABILITY);
+        settings
+    }
+}
+
+/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`.
+const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
+// The error message and the documentation give this number.
+const _: () = assert!(MAX_BASE_QUALITY == 14_316);
+
+impl Deref for CheckedSettings {
+    type Target = SolverSettings;
+
+    fn deref(&self) -> &SolverSettings {
+        &self.0
+    }
+}
+
+impl Deref for CraftSettings {
+    type Target = CheckedSettings;
+
+    fn deref(&self) -> &CheckedSettings {
+        &self.0
+    }
+}
+
+/// The caller's progress callback. It can set the stop flag, but it cannot change the search in any
+/// other way.
+///
+/// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
+/// opaque, so that it can translate `SolveContext`.
+pub(super) struct ProgressReporter<'a>(&'a ProgressCallback<'a>);
+
+impl<'a> ProgressReporter<'a> {
+    pub(super) fn new(callback: &'a ProgressCallback<'a>) -> Self {
+        Self(callback)
+    }
+
+    fn report(&self, processed: usize) {
+        (self.0)(processed);
+    }
+}
+
+/// The settings of one solve and the quality bound that both searches share.
+pub(super) struct SolveContext<'a> {
+    settings: CraftSettings,
+    memory: MemoryBudget,
+    stop: &'a AtomicFlag,
+    progress: ProgressReporter<'a>,
+    reward: RewardRule,
+    quality: QualityRule,
+    planned: Cell<Option<QualityBoundPlan>>,
+    quality_bound: OnceCell<QualityBound>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Score {
+    pub quality: u16,
+    pub steps: u16,
+    pub duration: u16,
+}
+
+impl Score {
+    pub fn improves(self, other: Self, max_quality: u16) -> bool {
+        let quality = self.quality.min(max_quality);
+        let current = other.quality.min(max_quality);
+        if quality != current {
+            quality > current
+        } else if self.steps != other.steps {
+            self.steps < other.steps
+        } else if self.duration != other.duration {
+            self.duration < other.duration
+        } else {
+            self.quality > other.quality
+        }
+    }
+}
+
+pub(super) struct Solution {
+    pub score: Score,
+    pub actions: Vec<Action>,
+}
+
+impl<'a> SolveContext<'a> {
+    pub(super) fn with_bounds(
+        settings: SolverSettings,
+        stop: &'a AtomicFlag,
+        progress: ProgressReporter<'a>,
+        reward: RewardRule,
+        quality: QualityRule,
+    ) -> Result<Self, SolverException> {
+        if stop.is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        Ok(Self {
+            settings: CraftSettings(CheckedSettings::new(settings)?),
+            memory: MemoryBudget::new(MEMORY),
+            stop,
+            progress,
+            reward,
+            quality,
+            planned: Cell::new(None),
+            quality_bound: OnceCell::new(),
+        })
+    }
+
+    pub(super) fn reward_rule(&self) -> RewardRule {
+        self.reward
+    }
+
+    pub(super) fn settings(&self) -> CraftSettings {
+        self.settings
+    }
+
+    pub(super) fn memory(&self) -> &MemoryBudget {
+        &self.memory
+    }
+
+    pub(super) fn stop(&self) -> &AtomicFlag {
+        self.stop
+    }
+
+    pub(super) fn report(&self, processed: usize) {
+        self.progress.report(processed);
+    }
+
+    pub(super) fn cached_quality_bound(&self) -> Option<&QualityBound> {
+        self.quality_bound.get()
+    }
+
+    fn take_plan(&self) -> Result<QualityBoundPlan, SolverException> {
+        match self.planned.take() {
+            Some(planned) => Ok(planned),
+            None => QualityBoundPlan::new(self.settings, self.quality, &self.memory, self.stop),
+        }
+    }
+
+    fn read_plan<T>(
+        &self,
+        read: impl FnOnce(&QualityBoundPlan) -> T,
+    ) -> Result<T, SolverException> {
+        let planned = self.take_plan()?;
+        let value = read(&planned);
+        self.planned.set(Some(planned));
+        Ok(value)
+    }
+
+    pub(super) fn quality_bound_cost(&self) -> Result<TableCost, SolverException> {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        self.read_plan(|planned| planned.cost())
+    }
+
+    pub(super) fn quality_bound_column_width(
+        &self,
+    ) -> Result<Option<ColumnWidth>, SolverException> {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        self.read_plan(|planned| planned.column_width())
+    }
+
+    pub(super) fn get_or_build_quality_bound(
+        &self,
+        stats: &mut Statistics,
+    ) -> Result<&QualityBound, SolverException> {
+        let quality_bound = match self.quality_bound.get() {
+            Some(quality_bound) => quality_bound,
+            None => {
+                let planned = self.take_plan()?;
+                let built = QualityBound::build(planned, self.stop, stats)?;
+                self.quality_bound.get_or_init(|| built)
+            }
+        };
+        if self.stop.is_set() {
+            return Err(SolverException::Interrupted);
+        }
+        Ok(quality_bound)
+    }
+
+    pub(super) fn build_quality_bound(
+        &self,
+        free: impl FnMut() -> Result<(), OutOfMemory>,
+        stats: &mut Statistics,
+    ) -> Result<&QualityBound, SolverException> {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let bytes = self.read_plan(|planned| planned.fill_bytes())?;
+        self.memory.make_room(bytes, free)?;
+        self.get_or_build_quality_bound(stats)
+    }
+
+    /// Let Contour retry a failed allocation once Horizon has released its tables.
+    pub(super) fn drop_bound_if_out_of_memory(&mut self) {
+        let planned = self.planned.get_mut();
+        if planned
+            .as_ref()
+            .is_some_and(QualityBoundPlan::ran_out_of_memory)
+        {
+            *planned = None;
+        }
+        let bound = self.quality_bound.get();
+        if bound.is_some_and(QualityBound::ran_out_of_memory) {
+            self.quality_bound.take();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn new(
+        settings: SolverSettings,
+        stop: &'a AtomicFlag,
+        progress: ProgressReporter<'a>,
+    ) -> Result<Self, SolverException> {
+        Self::with_bounds(
+            settings,
+            stop,
+            progress,
+            super::horizon::reward_in_exact_steps,
+            super::contour::quality_with_cp_and_durability,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_memory(self) -> Self {
+        let planned = self.take_plan().unwrap().without_memory();
+        self.planned.set(Some(planned));
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_wide_columns(self) -> Self {
+        let planned = self.take_plan().unwrap().with_wide_columns(self.stop);
+        self.planned.set(Some(planned));
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn without_table(self) -> Self {
+        assert!(
+            self.quality_bound
+                .set(QualityBound::unavailable(self.settings.max_quality()))
+                .is_ok()
+        );
+        self
+    }
+
+    pub(super) fn replay(&self, solution: Solution) -> Result<Vec<Action>, SolverException> {
+        if !replay_valid(self.settings, &solution) {
+            return Err(SolverException::InternalError(
+                "Winning trace failed replay".into(),
+            ));
+        }
+        Ok(solution.actions)
+    }
+}
+
+#[test]
+fn lowered_settings_give_the_same_macro_results() {
+    let mut settings = crate::tropical::tests::settings(&[]);
+    let sim = &mut settings.simulator_settings;
+    sim.allowed_actions = raphael_sim::ActionMask::all();
+    (sim.max_cp, sim.max_durability, sim.max_quality) = (u16::MAX, u16::MAX, u16::MAX);
+    let settings = CraftSettings::new(settings).unwrap();
+    for action in [Action::PreparatoryTouch, Action::ImmaculateMend] {
+        for steps in [1, 7, 60] {
+            let actions = vec![action; steps.into()];
+            let [before, after] = [*settings, settings.for_steps(steps)].map(|settings| {
+                let sim = &settings.simulator_settings;
+                let state = SimulationState::from_macro(sim, &actions).unwrap();
+                assert!(!state.is_final(sim));
+                (state.progress, state.quality, state.effects)
+            });
+            assert_eq!(before, after);
+        }
+    }
+}
+
+#[test]
+fn zero_target_matches_enumeration() {
+    use super::horizon::tests::{check_enumeration, enumeration_settings};
+    let stop = AtomicFlag::new();
+    for backload in [false, true] {
+        let mut settings = enumeration_settings();
+        settings.simulator_settings.max_quality = 0;
+        settings.simulator_settings.backload_progress = backload;
+        check_enumeration(
+            &SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap(),
+        );
+    }
+}
+
+pub(super) fn replay_valid(settings: CraftSettings, solution: &Solution) -> bool {
+    let actions: &[Action] = &solution.actions;
+    let score = solution.score;
+    if actions.len() != usize::from(score.steps) {
+        return false;
+    }
+    let mut duration = 0;
+    for action in actions {
+        duration += usize::from(action.time_cost());
+    }
+    if duration != usize::from(score.duration) {
+        return false;
+    }
+    let sim = &settings.simulator_settings;
+    let Ok(state) = SimulationState::from_macro(sim, actions) else {
+        return false;
+    };
+    state.progress >= sim.max_progress
+        && state.quality == score.quality
+        && score.quality >= settings.required_quality()
+}
+
+fn check_supported(settings: SolverSettings) -> Result<(), SolverException> {
+    let sim = &settings.simulator_settings;
+    let requirement = if sim.max_progress == 0 {
+        "a recipe that needs progress"
+    } else if !(1..=100).contains(&sim.job_level) {
+        "a job level from 1 to 100"
+    } else if sim.base_progress == 0 {
+        "a base progress of at least 1"
+    } else if !(1..=MAX_BASE_QUALITY).contains(&sim.base_quality) {
+        "a base quality from 1 to 14316"
+    } else if sim.max_durability == 0 {
+        "a durability of at least 1"
+    } else {
+        return Ok(());
+    };
+    Err(SolverException::UnsupportedSettings(format!(
+        "The Tropical solver requires {requirement}."
+    )))
+}
