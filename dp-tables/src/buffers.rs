@@ -4,7 +4,11 @@ use crate::{
     memory::{Buffer, MemoryBudget, OutOfMemory},
 };
 use rayon::prelude::*;
-use std::{cmp::Reverse, collections::VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::VecDeque,
+    sync::atomic::{AtomicU16, Ordering::Relaxed},
+};
 
 /// The number of earlier layers that should keep all rows, so that the buffers take the least memory.
 /// The layers before them keep only the rows that a more expensive move reads. `reads` has the
@@ -17,6 +21,26 @@ fn full_layers(reads: &[u16]) -> usize {
         reads.len() as u64 * (full as u64 + 1) + read_later as u64 * (longest - full) as u64
     };
     (0..=longest).min_by_key(|&full| rows(full)).unwrap_or(0)
+}
+
+/// The highest cost of the moves that read each row. `reads` has the row that each move of a row reads
+/// and the cost of the move.
+pub(crate) fn highest_costs<I: Iterator<Item = (u32, u16)>>(
+    rows: usize,
+    reads: impl Fn(usize) -> I + Sync,
+) -> Vec<u16> {
+    let highest: Vec<_> = (0..rows).map(|_| AtomicU16::new(0)).collect();
+    let parts = (0..rows).into_par_iter().with_min_len(1 << 12);
+    parts.for_each(|from| {
+        for (row, cost) in reads(from) {
+            let highest = &highest[row as usize];
+            // Most moves do not change the cost, and reading it is faster than writing.
+            if highest.load(Relaxed) < cost {
+                highest.fetch_max(cost, Relaxed);
+            }
+        }
+    });
+    highest.into_iter().map(AtomicU16::into_inner).collect()
 }
 
 /// Whether each row should be one of the first, so that the buffers take the least memory. `reads` has

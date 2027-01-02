@@ -7,11 +7,11 @@ use crate::{
     FourPoints, Graph, GraphBuilder, MayHaveWalk, MoveStorage, NoWalk, Node, Outcomes, Plan,
     Points, Position, Refusal, Scope, Scratch, Shape, Table, Time, all,
     buffers::Buffers,
-    graph::{EdgeId, NodeId},
+    graph::{EdgeId, NodeId, merge_equal::split, read_edges},
     memory::MemoryBudget,
     one,
-    stages::{self, read_edges},
-    table::FirstWrite,
+    packed_moves::Move,
+    plan::FirstWrite,
 };
 use brute_force::{Edge, Problem, Question};
 use costed::Costed;
@@ -891,7 +891,7 @@ fn keys_with_equal_hashes_get_different_classes() {
     let memory = MemoryBudget::unlimited();
     let split = |keys: &[u32], is_alone: fn(usize) -> bool| {
         let key = |node| std::iter::once(Key(keys[node]));
-        let classes = stages::split(&memory, keys.len(), is_alone, key).unwrap();
+        let classes = split(&memory, keys.len(), is_alone, key).unwrap();
         (classes.of_nodes.to_vec(), classes.firsts.to_vec())
     };
     let keys = [3, 1, 3, 2, 1, 2, 3, 3];
@@ -1077,7 +1077,7 @@ fn buffers_change_no_value() {
             let plan = shape.earns(Points, |edge| edge.scores[0]).unwrap();
             let window = plan.window();
             if window.old_rows < plan.rows.nodes.len() {
-                let is_old = |m: &&stages::Move<i32>| {
+                let is_old = |m: &&Move<i32>| {
                     let mut outcomes = m.as_slice().iter();
                     outcomes.any(|(packed, _)| usize::from(packed.cost) > window.full)
                 };

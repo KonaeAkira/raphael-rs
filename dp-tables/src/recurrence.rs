@@ -42,7 +42,7 @@ use crate::{
     BuildError, Complete, Cost, Cover, End, Graph, Node, Refusal, Scope, Scratch, Shape, Time,
     graph::{EdgeId, NodeId, Outcomes, Parts, split_at_ends},
     memory::{Buffer, OutOfMemory},
-    stages::Schedule,
+    schedule::Schedule,
 };
 use rayon::{iter::repeat_n, prelude::*};
 use std::{

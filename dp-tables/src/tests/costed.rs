@@ -2,9 +2,9 @@
 //! rule.
 use crate::{
     BuildError, Complete, Cost, Cover, End, Graph, Node, Scope, Scratch, Shape, Time,
-    graph::EdgeId,
+    graph::{EdgeId, read_edges},
     memory::Buffer,
-    stages::{Schedule, read_edges},
+    schedule::Schedule,
 };
 use std::{hash::Hash, sync::Arc};
 
