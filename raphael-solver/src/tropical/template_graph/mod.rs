@@ -1,12 +1,12 @@
 //! What the template graphs of Horizon and Contour share. A function reduces each craft to what a
-//! table sees of it. This module plays the actions and merges the crafts with equal reduced states.
+//! table sees of it. This module plays the actions and reduces the crafts before and after each step.
 mod actions;
-mod buffs;
 mod explore;
 
 use crate::actions::finish_combo;
 pub(super) use actions::MergedStep;
-pub(super) use buffs::Representative;
+#[cfg(test)]
+pub(super) use actions::tests::check_buffs_to_play;
 pub(super) use explore::{Explorer, Setup, UnroundedEdge};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,

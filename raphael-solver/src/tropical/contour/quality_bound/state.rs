@@ -4,7 +4,8 @@ use crate::tropical::{
     template_graph::{Craft, ReducedState},
 };
 use crate::utils::maximum_muscle_memory_utilization;
-use raphael_sim::{ActionImpl, GreatStrides, Settings};
+use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings};
+use std::iter;
 
 /// Half CP in one CP. Most actions spend durability in pairs of 5 points, and prices in half CP can
 /// make their costs whole.
@@ -122,6 +123,44 @@ impl PooledTerms {
             budget: repair.per * half_cp + repair.extra * (craft.cp + tricks),
             needs: 1000 * progress_left,
             value: craft.quality,
+        }
+    }
+
+    pub(super) fn buffs_to_play(
+        buffs: Effects,
+        settings: &Settings,
+    ) -> impl Iterator<Item = Effects> + use<> {
+        let initial = Effects::initial(settings);
+        let all_available = buffs
+            .with_heart_and_soul_available(initial.heart_and_soul_available())
+            .with_quick_innovation_available(initial.quick_innovation_available());
+        let quick_innovation_lost = all_available.with_quick_innovation_available(false);
+        let progress_removes_quick_innovation =
+            settings.backload_progress && initial.quick_innovation_available();
+        iter::once(all_available)
+            .chain(progress_removes_quick_innovation.then_some(quick_innovation_lost))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tropical::{template_graph::check_buffs_to_play, tests::settings};
+    use raphael_sim::ActionMask;
+
+    #[test]
+    fn buffs_to_play_have_the_best_steps() {
+        for backload_progress in [false, true] {
+            let mut sim = settings(&[]).simulator_settings;
+            sim.allowed_actions = ActionMask::all();
+            sim.stellar_steady_hand_charges = 1;
+            sim.backload_progress = backload_progress;
+            let terms = PooledTerms::new(&sim);
+            check_buffs_to_play(
+                sim,
+                |craft| terms.reduce(craft),
+                |buffs| PooledTerms::buffs_to_play(buffs, &sim),
+            );
         }
     }
 }

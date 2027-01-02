@@ -18,5 +18,3 @@ pub(super) use solver::tests::for_each_table;
 #[cfg(test)]
 pub(super) use table::Table;
 pub(in crate::tropical) use template_graph::PooledEdge;
-#[cfg(test)]
-pub(in crate::tropical) use template_graph::{NODE_LIMIT, moves};

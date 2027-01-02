@@ -2,13 +2,13 @@
 use super::state::PooledTerms;
 use crate::AtomicFlag;
 use crate::tropical::template_graph::{
-    Craft, Explorer, ReducedState, Representative, Setup, Template, UnroundedEdge, Weights,
+    Craft, Explorer, ReducedState, Setup, Template, UnroundedEdge, Weights,
 };
-use dp_tables::{BuildError, Graph, Outcomes, memory::MemoryBudget};
+use dp_tables::{BuildError, Graph, GraphBuilder, Outcomes, memory::MemoryBudget};
 use raphael_sim::Effects;
 
 /// A table with more nodes is not built.
-pub(in crate::tropical) const NODE_LIMIT: usize = 1 << 20;
+const NODE_LIMIT: usize = 1 << 20;
 
 /// A Contour action. Cost and minimum CP include the value of durability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -21,14 +21,14 @@ pub struct PooledEdge {
 }
 
 impl PooledEdge {
-    fn new(edge: UnroundedEdge, budget_step: i32, live: i32) -> Self {
+    fn new(edge: UnroundedEdge, budget_step: i32, least_budget: i32) -> Self {
         let cost = edge.cost.div_euclid(budget_step);
         Self {
             cost,
             progress: edge.cover,
             quality: edge.earns,
             can_end: edge.can_end,
-            min_cp: cost.max(live.div_euclid(budget_step)),
+            min_cp: cost.max(least_budget.div_euclid(budget_step)),
         }
     }
 
@@ -114,15 +114,12 @@ pub(super) fn explore(
     memory: &MemoryBudget,
     stop: &AtomicFlag,
 ) -> Result<(Graph<Template, PooledEdge>, Weights), BuildError> {
-    let budget_step = terms.budget_step();
-    let mut explorer = Explorer::new(setup, |craft| terms.reduce(craft));
-    let explored = explorer.explore(
-        NODE_LIMIT,
-        memory,
-        stop,
-        |explorer, node, representatives| moves(explorer, node, representatives, budget_step),
-    );
-    let mut graph = explored?;
+    let explorer = Explorer::new(setup, |craft| terms.reduce(craft));
+    let mut graph = GraphBuilder::new(explorer.root(), NODE_LIMIT, memory, stop)?;
+    while let Some(batch) = graph.next_batch() {
+        batch.expand(|node| moves(&explorer, terms, node))?;
+    }
+    let mut graph = graph.finish()?;
     // Only nodes that differ in their `unreliable_level` are often equal.
     if setup.settings.adversarial {
         graph = graph.merge_equal()?;
@@ -130,40 +127,30 @@ pub(super) fn explore(
     Ok((graph, explorer.weights))
 }
 
-/// The moves of `node` that no other one dominates, with their budgets in steps of `budget_step`.
-pub(in crate::tropical) fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
+fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
+    terms: PooledTerms,
     node: Template,
-    representatives: &[Representative],
-    budget_step: i32,
 ) -> impl Iterator<Item = Outcomes<(Template, PooledEdge)>> + use<V> {
-    let live = least_live(explorer, node.buffs, representatives);
+    let least_durability = explorer.weights.durability[0];
+    let overdraw = explorer.weights.durability[0];
+    let least_budget = explorer.constant(node.buffs).budget + least_durability + overdraw;
     let stays = Move::key(node.buffs, [node.unreliable_level; 2]);
     let mut moves = Vec::with_capacity(explorer.setup.actions.len());
-    explorer.each_step(node, representatives, |step| {
-        let edges = (explorer.edges(step)).map(|edge| PooledEdge::new(edge, budget_step, live));
-        let key = Move::key(step.to.buffs, step.unreliable_levels);
-        // A repair can cost nothing. If it also changes nothing that the reduced state shows then a
-        // walk does not need it.
-        let first = edges[0];
-        if key != stays || first.cost < 0 || first.progress > 0 || first.quality > 0 {
-            moves.push(Move { key, edges });
-        }
-    });
+    for buffs in PooledTerms::buffs_to_play(node.buffs, &explorer.setup.settings) {
+        explorer.each_step(node, buffs, |step| {
+            let edges = (explorer.edges(step))
+                .map(|edge| PooledEdge::new(edge, terms.budget_step(), least_budget));
+            let key = Move::key(step.to.buffs, step.unreliable_levels);
+            let first = edges[0];
+            let changes_nothing =
+                key == stays && first.cost >= 0 && first.progress <= 0 && first.quality <= 0;
+            if !changes_nothing {
+                moves.push(Move { key, edges });
+            }
+        });
+    }
     moves.sort_unstable_by_key(|m| (m.key, m.edges[0].cost));
     remove_dominated(&mut moves);
     moves.into_iter().map(Move::outcomes)
-}
-
-/// The least budget of a craft that can go on: 5 durability, and 5 that the last action overdraws.
-fn least_live<V: Fn(&Craft) -> ReducedState + Sync>(
-    explorer: &Explorer<'_, V>,
-    node: Effects,
-    representatives: &[Representative],
-) -> i32 {
-    let budgets = representatives
-        .iter()
-        .map(|representative| representative.reduced.budget);
-    let least = budgets.fold(explorer.constant(node).budget, i32::min);
-    least + 2 * explorer.weights.durability[0]
 }

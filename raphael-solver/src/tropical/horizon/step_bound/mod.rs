@@ -12,7 +12,5 @@ mod template_graph;
 pub(super) use buff_classes::Excluded;
 pub(super) use remaining_steps::{Child, ChildBound, Frozen, LayerBound, RemainingLayers};
 pub(super) use solver::{BoundError, StepBound, Verdict, optional};
-pub(in crate::tropical) use state::Requirement;
-#[cfg(test)]
-pub(in crate::tropical) use state::Terms;
+pub(super) use state::Requirement;
 pub(super) use template_graph::Edge;

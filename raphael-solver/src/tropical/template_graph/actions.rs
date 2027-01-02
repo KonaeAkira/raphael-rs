@@ -1,10 +1,5 @@
 //! What each action does to a craft with some buffs.
-use super::{
-    Amounts, CP, Craft, DURABILITY, ReducedState, Template,
-    buffs::{MUSCLE_MEMORY, PERFECTION, Representative},
-    explore::Explorer,
-    play,
-};
+use super::{Amounts, CP, Craft, DURABILITY, ReducedState, Template, explore::Explorer, play};
 use crate::tropical::polyfill;
 use raphael_sim::{Action, Effects, SimulationState};
 
@@ -38,57 +33,12 @@ impl MergedStep {
 }
 
 impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
-    /// Calls `add` for the steps of the crafts that `representatives` stands for. It leaves out
-    /// some that are the same as a step of the first representative.
-    pub fn each_step(
-        &self,
-        node: Template,
-        representatives: &[Representative],
-        mut add: impl FnMut(&MergedStep),
-    ) {
-        let first = representatives[0].buffs;
-        // The representatives that differ from the first one only in Trained Perfection and Muscle
-        // Memory.
-        let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.buffs[i].fewer);
-        let like_first = |buffs: Effects| {
-            let same = buffs.with_muscle_memory(first.muscle_memory());
-            let same = same
-                .with_trained_perfection_active(first.trained_perfection_active())
-                .with_trained_perfection_available(first.trained_perfection_available());
-            same == first
-                && (perfection || Self::perfection(buffs) == Self::perfection(first))
-                && (muscle_memory || buffs.muscle_memory() == first.muscle_memory())
-        };
+    pub fn each_step(&self, node: Template, buffs: Effects, mut add: impl FnMut(&MergedStep)) {
+        let from = self.constant(buffs);
+        debug_assert_eq!(from.buffs, node.buffs);
         for combo in &self.setup.actions {
-            // Whether the combo reads Trained Perfection and Muscle Memory.
-            let mut reads = [true; 2];
-            for (i, &Representative { buffs, reduced }) in representatives.iter().enumerate() {
-                if i > 0
-                    && like_first(buffs)
-                    && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
-                    && (!reads[1] || buffs.muscle_memory() == first.muscle_memory())
-                {
-                    continue;
-                }
-                let after = self.play(node, buffs, reduced, combo, &mut add);
-                if let (0, Some(after)) = (i, after)
-                    && representatives.len() > 1
-                {
-                    reads = [
-                        combo.contains(&Action::TrainedPerfection)
-                            || i32::from(after.durability) < DURABILITY,
-                        after.progress > 0 || combo.contains(&Action::MuscleMemory),
-                    ];
-                }
-            }
+            self.play(node, buffs, from, combo, &mut add);
         }
-    }
-
-    fn perfection(buffs: Effects) -> (bool, bool) {
-        (
-            buffs.trained_perfection_available(),
-            buffs.trained_perfection_active(),
-        )
     }
 
     fn play(
@@ -98,7 +48,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         from: ReducedState,
         combo: &[Action],
         mut add: impl FnMut(&MergedStep),
-    ) -> Option<SimulationState> {
+    ) {
         let before = SimulationState {
             cp: CP as u16,
             durability: DURABILITY as u16,
@@ -108,7 +58,9 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
                 [usize::from(node.unreliable_level)],
             effects: buffs,
         };
-        let after = play(&self.roomy, before, combo)?;
+        let Some(after) = play(&self.roomy, before, combo) else {
+            return;
+        };
         let after_buffs = after.effects.with_manipulation(0);
         let cases = self.setup.unreliable_levels.cases(after.unreliable_quality);
         let progress = i32::from(after.progress);
@@ -143,14 +95,69 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         if combo[..] == [Action::Groundwork] && buffs.waste_not() == 0 {
             add(&step.without_enough_durability());
         }
-        Some(after)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::tropical::template_graph::{Setup, UNCOUNTED, UnreliableLevels};
+    use crate::{
+        actions::{ActionCombo, FULL_SEARCH_ACTIONS},
+        tropical::template_graph::{Setup, UNCOUNTED, UnreliableLevels},
+    };
+    use raphael_sim::Settings;
+    use std::collections::{HashSet, VecDeque};
+
+    pub fn check_buffs_to_play<R: IntoIterator<Item = Effects>>(
+        mut settings: Settings,
+        reduce: impl Fn(&Craft) -> ReducedState + Sync,
+        buffs_to_play: impl Fn(Effects) -> R,
+    ) {
+        // Fewer turns of Great Strides can lead to another node.
+        settings.allowed_actions = settings.allowed_actions.remove(Action::GreatStrides);
+        let setup = Setup {
+            settings,
+            actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
+            unreliable_levels: UnreliableLevels::NONE,
+        };
+        let explorer = Explorer::new(&setup, reduce);
+        let mut seen = HashSet::from([explorer.initial]);
+        let mut crafts = VecDeque::from([explorer.initial]);
+        for _ in 0..1000 {
+            let craft = crafts.pop_front().unwrap();
+            let node = Template {
+                buffs: explorer.constant(craft).buffs,
+                unreliable_level: 0,
+            };
+            let mut known = Vec::new();
+            for buffs in buffs_to_play(node.buffs) {
+                explorer.each_step(node, buffs, |step| {
+                    known.push((step.to.buffs, explorer.edges(step)[0]));
+                });
+            }
+            explorer.each_step(node, craft, |step| {
+                let edge = explorer.edges(step)[0];
+                let is_covered = known.iter().any(|&(to, better)| {
+                    to == step.to.buffs
+                        && better.cost <= edge.cost
+                        && better.cover >= edge.cover
+                        && better.earns >= edge.earns
+                        && better.can_end >= edge.can_end
+                });
+                let starts_perfection = step.after.trained_perfection_active()
+                    && !step.before.trained_perfection_active();
+                assert!(
+                    is_covered || starts_perfection,
+                    "{:?} {:?}",
+                    step.before,
+                    step.after
+                );
+                if seen.insert(step.after) {
+                    crafts.push_back(step.after);
+                }
+            });
+        }
+    }
 
     #[test]
     fn a_step_restores_as_many_units_as_the_simulator() {

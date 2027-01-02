@@ -83,11 +83,8 @@ impl Terms {
         }
     }
 
-    /// The one set of buffs that represents the reduced state `buffs` in the graph of a craft that
-    /// starts with `initial`. A wrong set can invalidate the bounds. A craft that can still use
-    /// Heart and Soul, Quick Innovation and all charges has every move of one that cannot. The
-    /// reduced state already pays for Muscle Memory, and Trained Perfection must not be allowed.
-    pub fn representative(buffs: Effects, initial: Effects) -> Effects {
+    pub fn buffs_to_play(buffs: Effects, initial: Effects) -> Effects {
+        debug_assert!(!initial.trained_perfection_available());
         buffs
             .with_heart_and_soul_available(initial.heart_and_soul_available())
             .with_quick_innovation_available(initial.quick_innovation_available())
@@ -272,8 +269,27 @@ pub(super) fn budget(state: SimulationState, k: u8) -> Term {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tropical::tests::settings;
-    use raphael_sim::Action;
+    use crate::tropical::{template_graph::check_buffs_to_play, tests::settings};
+    use raphael_sim::{Action, ActionMask};
+
+    #[test]
+    fn buffs_to_play_have_the_best_steps() {
+        for requirement in [Requirement::Progress, Requirement::Quality] {
+            for backload_progress in [false, true] {
+                let mut sim = settings(&[]).simulator_settings;
+                sim.allowed_actions = ActionMask::all().remove(Action::TrainedPerfection);
+                sim.stellar_steady_hand_charges = 1;
+                sim.backload_progress = backload_progress;
+                let terms = Terms::new(&sim, requirement);
+                let initial = Effects::initial(&sim);
+                check_buffs_to_play(
+                    sim,
+                    |craft| terms.reduce(craft),
+                    |buffs| [Terms::buffs_to_play(buffs, initial)],
+                );
+            }
+        }
+    }
 
     #[test]
     fn projection_matches_integer_division() {

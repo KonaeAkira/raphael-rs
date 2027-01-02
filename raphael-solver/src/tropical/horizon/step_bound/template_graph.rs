@@ -8,8 +8,8 @@ use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
     horizon::{NODE_LIMIT, RewardRule},
     template_graph::{
-        Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, Setup, Template,
-        UnreliableLevels, UnroundedEdge, round_up,
+        Amounts, Craft, Explorer, MergedStep, ReducedState, Setup, Template, UnreliableLevels,
+        UnroundedEdge, round_up,
     },
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
@@ -58,9 +58,9 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     terms: Terms,
     node: Template,
-    representatives: &[Representative],
 ) -> (Vec<Outcomes<(Template, Edge)>>, ChangesOfMoves) {
-    let waited = explorer.wait(node, representatives[0].buffs);
+    let buffs = Terms::buffs_to_play(node.buffs, explorer.initial);
+    let waited = explorer.wait(node, buffs);
     let wait_edge = Edge {
         changes: 0,
         change_count: 0,
@@ -75,7 +75,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     edges.push(([waited; 2], [wait_edge; 2]));
     let mut changes = Vec::with_capacity(combos);
     changes.push((0, ResourceChange::WAIT));
-    explorer.each_step(node, representatives, |step: &MergedStep| {
+    explorer.each_step(node, buffs, |step: &MergedStep| {
         let seen = explorer.edges(step);
         let to = step.unreliable_levels.map(|unreliable_level| Template {
             buffs: step.to.buffs,
@@ -145,11 +145,7 @@ fn explore(
     stop: &AtomicFlag,
 ) -> Result<(Graph<Template, Edge>, Buffer<ResourceChange>), BuildError> {
     let explorer = Explorer::new(setup, |craft| terms.reduce(craft));
-    let initial = Effects::initial(&setup.settings);
-    let expand = |node: Template| {
-        let buffs = Terms::representative(node.buffs, initial);
-        moves(&explorer, terms, node, &[explorer.representative(buffs)])
-    };
+    let expand = |node| moves(&explorer, terms, node);
     let mut changes = memory.buffer(0)?;
     let mut graph = GraphBuilder::new(explorer.root(), NODE_LIMIT, memory, stop)?;
     while let Some(batch) = graph.next_batch() {
