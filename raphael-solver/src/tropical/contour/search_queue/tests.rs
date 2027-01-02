@@ -494,7 +494,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
     };
     assert_eq!(advance(0, &[], 1), (vec![(1, 9)], vec![1]));
     assert_eq!(advance(0, &[], 2), (vec![(5, 1)], vec![2]));
-    // The first pass expanded a label that dominates the first of these labels.
+    // The first run expanded a label that dominates the first of these labels.
     let new = [label(1, 8), label(2, 2)];
     assert_eq!(advance(1, &new, 2), (vec![(2, 2)], vec![0, 1]));
 }

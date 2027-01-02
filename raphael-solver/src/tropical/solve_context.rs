@@ -112,6 +112,22 @@ pub(super) struct Score {
     pub duration: u16,
 }
 
+impl Score {
+    pub fn improves(self, other: Self, max_quality: u16) -> bool {
+        let quality = self.quality.min(max_quality);
+        let current = other.quality.min(max_quality);
+        if quality != current {
+            quality > current
+        } else if self.steps != other.steps {
+            self.steps < other.steps
+        } else if self.duration != other.duration {
+            self.duration < other.duration
+        } else {
+            self.quality > other.quality
+        }
+    }
+}
+
 pub(super) struct Solution {
     pub score: Score,
     pub actions: Vec<Action>,

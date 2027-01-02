@@ -95,11 +95,27 @@ impl<'a> HorizonSolver<'a> {
         quality_bound: Option<&QualityBound>,
         stats: &mut Statistics,
     ) -> Result<AtLength, NoAnswer> {
-        let mut search = FixedLength::from_root(self, steps, quality_bound, stats)?;
-        while let Some(labels) = search.next_labels()? {
-            search.expand(labels, stats)?;
+        let context = self.context;
+        let mut search = FixedLength::from_root(self, steps, stats)?;
+        let mut quality_bound = quality_bound;
+        let mut fastest = None;
+        while let Some(parts) = search.next_layer(fastest)? {
+            let progress_bound = search.progress_bound(&parts, stats)?;
+            for labels in parts {
+                fastest = search.expand(&labels, progress_bound, quality_bound, fastest, stats)?;
+                if fastest.is_none() && quality_bound.is_none() && search.is_expensive(stats)? {
+                    let bound = search.build_quality_bound(stats)?;
+                    if !bound.root_may_reach_max_quality() {
+                        return Err(Reason::MaxQualityOutOfReach.into());
+                    }
+                    search.keep_promising(bound);
+                    quality_bound = Some(bound);
+                }
+                search.prune_if_large(fastest)?;
+            }
+            context.report(stats.expanded_labels);
         }
-        Ok(search.finish()?)
+        Ok(search.finish(fastest, quality_bound)?)
     }
 }
 

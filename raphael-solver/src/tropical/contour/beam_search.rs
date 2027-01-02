@@ -1,6 +1,5 @@
-//! A pass visits the macro lengths in increasing order and expands at most `width` labels of
-//! each length. The other labels wait for the next pass, which has a larger width. The best
-//! macro is optimal when no label waits.
+//! A beam search over the macro lengths. Labels outside the beam wait for the next run, which has
+//! a wider beam. The best macro is optimal when no label waits.
 use std::num::NonZeroUsize;
 
 use crate::{SolverException, actions::ActionCombo};
@@ -20,18 +19,17 @@ const MAX_STEPS: u16 = u16::MAX / 3;
 /// The search checks between two blocks whether it was cancelled.
 const BLOCK: usize = 32_768;
 
-pub(super) struct ContourSolver<'a> {
+pub(super) struct BeamSearch<'a> {
     context: &'a SolveContext<'a>,
     breakpoints: Breakpoints,
     quality_bound: &'a QualityBound,
     search_queue: SearchQueue,
     pending: Pending<Label>,
-    pub best_finish: Option<Solution>,
     trace: Trace,
     _children: Reservation,
 }
 
-impl<'a> ContourSolver<'a> {
+impl<'a> BeamSearch<'a> {
     pub fn from_root(
         context: &'a SolveContext<'a>,
         quality_bound: &'a QualityBound,
@@ -46,7 +44,6 @@ impl<'a> ContourSolver<'a> {
                 memory,
             )?,
             pending: Pending::new(memory),
-            best_finish: None,
             trace: Trace::new(memory),
             _children: memory.reserve(most_child_bytes::<Label>(BLOCK))?,
         })
@@ -66,34 +63,36 @@ impl<'a> ContourSolver<'a> {
         self.search_queue.has_waiting_labels()
     }
 
-    pub fn search_pass(
+    pub fn run(
         &mut self,
-        width: NonZeroUsize,
+        beam_width: NonZeroUsize,
+        mut best: Option<Solution>,
         stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
+    ) -> Result<Option<Solution>, SolverException> {
         self.pending = Pending::new(self.context.memory());
         let root_bound = self.quality_bound.root_bound();
-        while let Some(layer) = self.next_length(width)? {
+        while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
             let depth = layer.depth();
-            let score_to_beat = self.score_to_beat();
-            let best = self
+            let score_to_beat = self.score_to_beat(best.as_ref());
+            let beam = self
                 .search_queue
-                .take_best(layer, width, score_to_beat, root_bound)?;
-            self.expand(&best, depth, score_to_beat, stats)?;
+                .take_best(layer, beam_width, score_to_beat, root_bound)?;
+            best = self.expand(&beam, depth, best, stats)?;
         }
-        Ok(())
+        Ok(best)
     }
 
-    fn score_to_beat(&self) -> ScoreToBeat {
+    fn score_to_beat(&self, best: Option<&Solution>) -> ScoreToBeat {
         let settings = self.context.settings();
-        ScoreToBeat::new(
-            self.best_finish.as_ref(),
-            settings.required_quality(),
-            settings.max_quality(),
-        )
+        ScoreToBeat::new(best, settings.required_quality(), settings.max_quality())
     }
 
-    fn accept(&mut self, depth: u16, children: Vec<Label>) -> Result<(), OutOfMemory> {
+    fn accept(
+        &mut self,
+        depth: u16,
+        children: Vec<Label>,
+        mut best: Option<Solution>,
+    ) -> Result<Option<Solution>, OutOfMemory> {
         let sim = &self.context.settings().simulator_settings;
         for mut child in children {
             if child.progress >= sim.max_progress {
@@ -103,15 +102,23 @@ impl<'a> ContourSolver<'a> {
                     steps: depth + u16::from(steps),
                     duration: child.duration,
                 };
-                (self.trace).consider(&mut self.best_finish, sim.max_quality, score, child.entry());
+                if best
+                    .as_ref()
+                    .is_none_or(|best| score.improves(best.score, sim.max_quality))
+                {
+                    best = Some(Solution {
+                        score,
+                        actions: self.trace.actions(child.entry()),
+                    });
+                }
             } else {
                 while let Err(refused) = self.pending.push(child) {
-                    self.free_memory()?;
+                    self.free_memory(best.as_ref())?;
                     child = refused;
                 }
             }
         }
-        Ok(())
+        Ok(best)
     }
 
     /// Aeneas cannot translate a loop with `?` inside another loop, so this is separate from
@@ -120,22 +127,24 @@ impl<'a> ContourSolver<'a> {
         &mut self,
         depth: u16,
         batches: Vec<Vec<Label>>,
+        mut best: Option<Solution>,
         stats: &mut Statistics,
-    ) -> Result<(), OutOfMemory> {
+    ) -> Result<Option<Solution>, OutOfMemory> {
         for batch in batches {
             stats.generated_labels = stats.generated_labels.saturating_add(batch.len());
-            self.accept(depth, batch)?;
+            best = self.accept(depth, batch, best)?;
         }
-        Ok(())
+        Ok(best)
     }
 
     fn expand(
         &mut self,
         labels: &SortedLabels,
         depth: u16,
-        score_to_beat: ScoreToBeat,
+        mut best: Option<Solution>,
         stats: &mut Statistics,
-    ) -> Result<(), SolverException> {
+    ) -> Result<Option<Solution>, SolverException> {
+        let score_to_beat = self.score_to_beat(best.as_ref());
         let record_bytes = Trace::record_bytes(labels.len());
         let copy_bytes = labels.len() * size_of::<Label>();
         let filled = labels.groups().iter().filter(|group| !group.is_empty());
@@ -153,7 +162,7 @@ impl<'a> ContourSolver<'a> {
             None => labels.groups(),
         };
         let memory = self.context.memory();
-        memory.make_room(record_bytes, || self.free_memory())?;
+        memory.make_room(record_bytes, || self.free_memory(best.as_ref()))?;
         let mut batches = Vec::new();
         for group in groups.iter().filter(|group| !group.is_empty()) {
             // The closure makes formal verification easier than a method path does.
@@ -175,26 +184,26 @@ impl<'a> ContourSolver<'a> {
             let children = expansion.block(block)?;
             let count = block.iter().map(|batch| batch.labels().len()).sum();
             stats.expanded_labels = stats.expanded_labels.saturating_add(count);
-            self.accept_all(depth, children, stats)?;
+            best = self.accept_all(depth, children, best, stats)?;
             if self.pending.exceeds_limit() {
                 // A dominated label cannot lead to a better result, so it does not have to wait.
                 self.pending.prune(self.quality_bound.root_bound())?;
             }
         }
         self.context.report(stats.expanded_labels);
-        Ok(())
+        Ok(best)
     }
 
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.search_queue.forget_expanded()
     }
 
-    fn free_memory(&mut self) -> Result<(), OutOfMemory> {
+    fn free_memory(&mut self, best: Option<&Solution>) -> Result<(), OutOfMemory> {
         if self.forget_expanded().is_some() {
             return Ok(());
         }
-        // `best_finish` can be better than when these labels were added.
-        let score_to_beat = self.score_to_beat();
+        // `best` can be better than when these labels were added.
+        let score_to_beat = self.score_to_beat(best);
         if (self.pending).retain(|label, depth| score_to_beat.eligible(label.upper, depth)) > 0 {
             return Ok(());
         }
@@ -203,7 +212,8 @@ impl<'a> ContourSolver<'a> {
 
     fn next_length(
         &mut self,
-        width: NonZeroUsize,
+        beam_width: NonZeroUsize,
+        best: Option<&Solution>,
     ) -> Result<Option<QueuedLayer<Label>>, SolverException> {
         let depth = self.pending.next_depth();
         if !self.pending.waiting() && usize::from(depth) >= self.search_queue.depths() {
@@ -218,9 +228,9 @@ impl<'a> ContourSolver<'a> {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         while self.context.memory().left() + self.pending.advance_bytes()
-            < self.search_queue.take_best_bytes(&self.pending, width)
+            < self.search_queue.take_best_bytes(&self.pending, beam_width)
         {
-            if self.free_memory().is_err() {
+            if self.free_memory(best).is_err() {
                 break;
             }
         }
@@ -235,7 +245,7 @@ mod tests {
     use dp_tables::memory::MemoryBudget;
 
     #[test]
-    fn labels_beyond_the_width_wait_for_the_next_pass() {
+    fn labels_outside_the_beam_wait_for_the_next_run() {
         let mut settings = synthesis_only();
         settings.simulator_settings.max_progress = 3000;
         settings.simulator_settings.max_durability = 5;
@@ -254,16 +264,16 @@ mod tests {
                 ..Label::root(&context, quality.root_bound())
             })
             .collect();
-        let mut solver = ContourSolver {
+        let mut search = BeamSearch {
             search_queue: SearchQueue::with_waiting(labels, quality.root_bound()),
-            ..ContourSolver::from_root(&context, quality).unwrap()
+            ..BeamSearch::from_root(&context, quality).unwrap()
         };
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            solver.search_pass(width, &mut stats).unwrap();
+            search.run(width, None, &mut stats).unwrap();
             assert_eq!(
-                (stats.expanded_labels, !solver.has_waiting_labels()),
+                (stats.expanded_labels, !search.has_waiting_labels()),
                 (expanded, finished)
             );
         }
@@ -271,7 +281,7 @@ mod tests {
 
     /// Call `test` with a search that has not started, and with 1000 labels that do not dominate each
     /// other.
-    fn with_labels(test: impl FnOnce(ContourSolver<'_>, Vec<Label>)) {
+    fn with_labels(test: impl FnOnce(BeamSearch<'_>, Vec<Label>)) {
         let stop = AtomicFlag::new();
         let context = SolveContext::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
@@ -285,68 +295,65 @@ mod tests {
                 ..Label::root(&context, quality.root_bound())
             })
             .collect();
-        test(ContourSolver::from_root(&context, quality).unwrap(), labels);
+        test(BeamSearch::from_root(&context, quality).unwrap(), labels);
     }
 
-    /// Give `solver` a finish that no label can improve.
-    fn finish(solver: &mut ContourSolver<'_>) {
-        let max_quality = solver.context.settings().max_quality();
-        let score = Score {
-            quality: max_quality,
-            steps: 0,
-            duration: 0,
-        };
-        (solver.trace).consider(&mut solver.best_finish, max_quality, score, None);
-        assert!(solver.best_finish.is_some());
+    fn unbeatable(search: &BeamSearch<'_>) -> Solution {
+        Solution {
+            score: Score {
+                quality: search.context.settings().max_quality(),
+                steps: 0,
+                duration: 0,
+            },
+            actions: Vec::new(),
+        }
     }
 
     #[test]
     fn a_layer_that_cannot_improve_the_finish_needs_no_memory() {
-        with_labels(|mut solver, labels| {
-            solver.search_queue =
-                SearchQueue::with_waiting(labels, solver.quality_bound.root_bound());
-            finish(&mut solver);
-            let memory = solver.context.memory();
+        with_labels(|mut search, labels| {
+            search.search_queue =
+                SearchQueue::with_waiting(labels, search.quality_bound.root_bound());
+            let best = Some(unbeatable(&search));
+            let memory = search.context.memory();
             let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
-            let result = solver.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
-            assert!(result.is_ok(), "{result:?}");
+            let result = search.run(NonZeroUsize::MAX, best, &mut Statistics::default());
+            assert_eq!(result.err(), None);
         });
     }
 
     #[test]
     fn a_small_layer_is_expanded_without_memory_for_a_copy() {
-        with_labels(|mut solver, labels| {
-            let labels = SortedLabels::new(labels, solver.quality_bound.root_bound());
+        with_labels(|mut search, labels| {
+            let labels = SortedLabels::new(labels, search.quality_bound.root_bound());
             let bytes = Trace::record_bytes(labels.len());
             assert!(bytes < labels.len() * size_of::<Label>());
-            finish(&mut solver);
-            let score_to_beat = solver.score_to_beat();
-            let memory = solver.context.memory();
+            let best = Some(unbeatable(&search));
+            let memory = search.context.memory();
             let _held = memory.reserve(memory.left() - 2 * bytes).unwrap();
-            let result = solver.expand(&labels, 0, score_to_beat, &mut Statistics::default());
-            assert!(result.is_ok(), "{result:?}");
+            let result = search.expand(&labels, 0, best, &mut Statistics::default());
+            assert_eq!(result.err(), None);
         });
     }
 
     #[test]
     fn labels_that_cannot_improve_the_finish_are_freed_first() {
-        with_labels(|mut solver, labels| {
+        with_labels(|mut search, labels| {
             for label in labels {
-                assert!(solver.pending.push(label).is_ok());
+                assert!(search.pending.push(label).is_ok());
             }
-            solver.free_memory().unwrap();
-            assert!(solver.pending.waiting(), "no label dominates another one");
-            assert!(solver.free_memory().is_err());
-            finish(&mut solver);
-            solver.free_memory().unwrap();
-            assert!(!solver.pending.waiting());
+            search.free_memory(None).unwrap();
+            assert!(search.pending.waiting(), "no label dominates another one");
+            assert!(search.free_memory(None).is_err());
+            search.free_memory(Some(&unbeatable(&search))).unwrap();
+            assert!(!search.pending.waiting());
         });
     }
 
     #[test]
     fn a_refused_label_fits_after_a_prune() {
-        with_labels(|solver, labels| {
-            let root_bound = solver.quality_bound.root_bound();
+        with_labels(|search, labels| {
+            let root_bound = search.quality_bound.root_bound();
             let memory = MemoryBudget::new(64 << 10);
             let mut pending = Pending::new(&memory);
             let label = labels[7];

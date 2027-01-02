@@ -268,40 +268,42 @@ fn solve(
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
     let quality = context.get_or_build_quality_bound(stats)?;
-    let mut solver = ContourSolver::from_root(context, quality)?;
-    let mut width = solver.initial_width();
-    while solver.has_waiting_labels() {
-        solver.search_pass(width, stats)?;
-        width = width.saturating_mul(TWICE);
+    let mut search = BeamSearch::from_root(context, quality)?;
+    let mut beam_width = search.initial_width();
+    let mut best = None;
+    while search.has_waiting_labels() {
+        best = search.run(beam_width, best, stats)?;
+        beam_width = beam_width.saturating_mul(TWICE);
     }
-    Ok(solver.best_finish)
+    Ok(best)
 }
 ```
 
-In each [pass](../raphael-solver/src/tropical/contour/solver.rs)
-the best finish so far sets the score to beat.
+Each run of the [beam search](../raphael-solver/src/tropical/contour/beam_search.rs)
+takes the best macro so far and returns it or a better one.
 
 ```rust
-pub fn search_pass(
+pub fn run(
     &mut self,
-    width: NonZeroUsize,
+    beam_width: NonZeroUsize,
+    mut best: Option<Solution>,
     stats: &mut Statistics,
-) -> Result<(), SolverException> {
+) -> Result<Option<Solution>, SolverException> {
     self.pending = Pending::new(self.context.memory());
     let root_bound = self.quality_bound.root_bound();
-    while let Some(layer) = self.next_length(width)? {
+    while let Some(layer) = self.next_length(beam_width, best.as_ref())? {
         let depth = layer.depth();
-        let score_to_beat = self.score_to_beat();
-        let best = self
+        let score_to_beat = self.score_to_beat(best.as_ref());
+        let beam = self
             .search_queue
-            .take_best(layer, width, score_to_beat, root_bound)?;
-        self.expand(&best, depth, score_to_beat, stats)?;
+            .take_best(layer, beam_width, score_to_beat, root_bound)?;
+        best = self.expand(&beam, depth, best, stats)?;
     }
-    Ok(())
+    Ok(best)
 }
 ```
 
-`ContourSolver::expand` passes the bound to [the expansion](../raphael-solver/src/tropical/contour/expand.rs).
+`BeamSearch::expand` passes the bound to [the expansion](../raphael-solver/src/tropical/contour/expand.rs).
 For an unfinished macro, the expansion uses the batch lookup if available
 and `self.quality_bound.upper(state)` otherwise. It keeps the smaller of
 the parent's and child's bounds. A completed macro uses its simulated

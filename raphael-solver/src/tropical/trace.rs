@@ -1,9 +1,8 @@
 //! Parent indices address the append-only history of expanded labels.
-//! All passes of Contour add to one trace, so the parent of a waiting label stays valid.
+//! All runs of the beam search add to one trace, so the parent of a waiting label stays valid.
 use raphael_sim::Action;
 use rayon::prelude::*;
 
-use super::{Score, Solution};
 use crate::{SolverException, actions::ActionCombo};
 use dp_tables::memory::{Buffer, MemoryBudget};
 
@@ -122,40 +121,6 @@ impl Trace {
             }
         }
         steps
-    }
-
-    pub fn consider(
-        &self,
-        incumbent: &mut Option<Solution>,
-        target: u16,
-        score: Score,
-        end: Entry,
-    ) {
-        if let Some(best) = incumbent
-            && !score.improves(best.score, target)
-        {
-            return;
-        }
-        *incumbent = Some(Solution {
-            score,
-            actions: self.actions(end),
-        });
-    }
-}
-
-impl Score {
-    fn improves(self, other: Self, max_quality: u16) -> bool {
-        let quality = self.quality.min(max_quality);
-        let current = other.quality.min(max_quality);
-        if quality != current {
-            quality > current
-        } else if self.steps != other.steps {
-            self.steps < other.steps
-        } else if self.duration != other.duration {
-            self.duration < other.duration
-        } else {
-            self.quality > other.quality
-        }
     }
 }
 

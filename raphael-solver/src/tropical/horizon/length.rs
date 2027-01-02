@@ -1,6 +1,6 @@
 //! At one fixed length, every finish reaches max quality. Minimize its duration.
 use super::{
-    AtLength, BoundTiming, HorizonSolver, LabelCounts, NoAnswer, Reason,
+    AtLength, BoundTiming, HorizonSolver, LabelCounts, NoAnswer,
     expand::{CHUNK, Expansion, PART, into_parts},
     pareto_front::Label,
     progress_bound::{ProgressGraph, ProgressInSteps},
@@ -15,12 +15,12 @@ use crate::{
         Score, Solution, SolveContext, Statistics,
         bound_table::most_child_bytes,
         contour::quality_bound::QualityBound,
-        layer::{Pending, PrunedLayer, copy_bytes},
+        layer::{Pending, copy_bytes},
         polyfill,
         trace::Trace,
     },
 };
-use dp_tables::memory::{MemoryBudget, OutOfMemory, Reservation};
+use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory, Reservation};
 use raphael_sim::SimulationState;
 use rayon::prelude::*;
 use std::{cell::OnceCell, num::NonZeroU8};
@@ -33,7 +33,6 @@ pub(super) struct FixedLength<'a> {
     layers: RemainingLayers<'a>,
     progress_graph: &'a mut Option<ProgressGraph>,
     progress_bound: &'a OnceCell<Option<ProgressInSteps>>,
-    quality_bound: Option<&'a QualityBound>,
     frontier: Frontier,
 }
 
@@ -41,16 +40,18 @@ struct Frontier {
     pending: Pending<Label>,
     trace: Trace,
     _children: Reservation,
-    fastest: Option<Label>,
     counts: LabelCounts,
     written_bytes: usize,
+}
+
+fn count(parts: &[Buffer<Label>]) -> usize {
+    parts.iter().map(|part| part.len()).sum()
 }
 
 impl<'a> FixedLength<'a> {
     pub(super) fn from_root(
         solver: &'a mut HorizonSolver<'_>,
         steps: NonZeroU8,
-        quality_bound: Option<&'a QualityBound>,
         stats: &mut Statistics,
     ) -> Result<Self, NoAnswer> {
         let layers = (solver.bound).prepare(steps, solver.context.stop(), stats)?;
@@ -64,12 +65,14 @@ impl<'a> FixedLength<'a> {
             layers,
             progress_graph: &mut solver.progress_graph,
             progress_bound: &solver.progress_bound,
-            quality_bound,
             frontier,
         })
     }
 
-    pub(super) fn next_labels(&mut self) -> Result<Option<PrunedLayer<Label>>, SolverException> {
+    pub(super) fn next_layer(
+        &mut self,
+        fastest: Option<Label>,
+    ) -> Result<Option<Vec<Buffer<Label>>>, SolverException> {
         if self
             .layers
             .next_layer(self.frontier.written_bytes)
@@ -83,117 +86,132 @@ impl<'a> FixedLength<'a> {
         while self.context.memory().left() + self.frontier.pending.advance_bytes()
             < self.frontier.next_bytes()
         {
-            if self.free_memory().is_err() {
+            if self.free_memory(fastest).is_err() {
                 break;
             }
         }
         let (_, layer) = self.frontier.pending.advance().into_depth_and_layer();
-        Ok(Some(layer.prune(self.settings.waste_not_rule(), PART)?))
+        let layer = layer.prune(self.settings.waste_not_rule(), PART)?;
+        let parts = into_parts(layer, self.context.memory())?;
+        self.frontier.record_size(count(&parts));
+        Ok(Some(parts))
     }
 
-    pub(super) fn expand(
+    pub(super) fn progress_bound(
         &mut self,
-        labels: PrunedLayer<Label>,
+        parts: &[Buffer<Label>],
         stats: &mut Statistics,
-    ) -> Result<(), NoAnswer> {
-        let parts = into_parts(labels, self.context.memory())?;
-        let count = parts.iter().map(|part| part.len()).sum();
-        self.frontier.record_size(count);
-        let progress_bound = HorizonSolver::progress_bound(
+    ) -> Result<Option<&'a ProgressInSteps>, SolverException> {
+        HorizonSolver::progress_bound(
             self.context,
             self.layers.current(),
             self.progress_graph,
             self.progress_bound,
-            count,
+            count(parts),
             stats,
-        )?;
-        for part in parts {
-            if self.context.stop().is_set() {
-                return Err(SolverException::Interrupted.into());
-            }
-            let memory = self.context.memory();
-            memory.make_room(Trace::record_bytes(part.len()), || self.free_memory())?;
-            let expansion = Expansion {
-                settings: self.settings,
-                bound: self.layers.current(),
-                quality_bound: self.quality_bound,
-                progress_bound,
-            };
-            let children = self.frontier.children(&part, &expansion)?;
-            self.accept(children, stats)?;
-            if self.needs_quality_bound(stats)? {
-                let context = self.context;
-                let quality = context.build_quality_bound(|| self.free_memory(), stats)?;
-                self.quality_bound = Some(quality);
-                if !quality.root_may_reach_max_quality() {
-                    return Err(Reason::MaxQualityOutOfReach.into());
-                }
-                self.frontier
-                    .pending
-                    .retain(|v, _| quality.may_reach_max_quality(v.state));
-            }
-            if self.frontier.pending.exceeds_limit() {
-                self.frontier.remove_slower();
-                (self.frontier.pending).prune(self.settings.waste_not_rule())?;
-            }
+        )
+    }
+
+    pub(super) fn expand(
+        &mut self,
+        labels: &[Label],
+        progress_bound: Option<&ProgressInSteps>,
+        quality_bound: Option<&QualityBound>,
+        fastest: Option<Label>,
+        stats: &mut Statistics,
+    ) -> Result<Option<Label>, SolverException> {
+        if self.context.stop().is_set() {
+            return Err(SolverException::Interrupted);
         }
-        self.context.report(stats.expanded_labels);
+        let memory = self.context.memory();
+        memory.make_room(Trace::record_bytes(labels.len()), || {
+            self.free_memory(fastest)
+        })?;
+        let expansion = Expansion {
+            settings: self.settings,
+            bound: self.layers.current(),
+            quality_bound,
+            progress_bound,
+        };
+        let children = self.frontier.children(labels, &expansion)?;
+        Ok(self.accept(children, fastest, stats)?)
+    }
+
+    pub(super) fn build_quality_bound(
+        &mut self,
+        stats: &mut Statistics,
+    ) -> Result<&'a QualityBound, SolverException> {
+        let context = self.context;
+        context.build_quality_bound(|| self.free_memory(None), stats)
+    }
+
+    pub(super) fn keep_promising(&mut self, quality_bound: &QualityBound) {
+        (self.frontier.pending).retain(|v, _| quality_bound.may_reach_max_quality(v.state));
+    }
+
+    pub(super) fn prune_if_large(&mut self, fastest: Option<Label>) -> Result<(), OutOfMemory> {
+        if self.frontier.pending.exceeds_limit() {
+            self.frontier.remove_slower(fastest);
+            (self.frontier.pending).prune(self.settings.waste_not_rule())?;
+        }
         Ok(())
     }
 
     fn accept(
         &mut self,
         children: Vec<(Vec<Label>, LabelCounts)>,
+        mut fastest: Option<Label>,
         stats: &mut Statistics,
-    ) -> Result<(), OutOfMemory> {
+    ) -> Result<Option<Label>, OutOfMemory> {
         for (children, counts) in children {
             self.frontier.counts += counts;
             stats.expanded_labels += counts.expanded;
             stats.generated_labels += children.len();
             for mut child in children {
-                let fastest = &mut self.frontier.fastest;
                 if child.state.progress >= self.settings.max_progress() {
                     if fastest.is_none_or(|best| child.faster_than(&best)) {
-                        *fastest = Some(child);
+                        fastest = Some(child);
                     }
                 } else if fastest.is_none_or(|best| child.may_improve(&best)) {
                     while let Err(refused) = self.frontier.pending.push(child) {
-                        self.free_memory()?;
+                        self.free_memory(fastest)?;
                         child = refused;
                     }
                 }
             }
         }
-        Ok(())
+        Ok(fastest)
     }
 
-    fn free_memory(&mut self) -> Result<(), OutOfMemory> {
+    fn free_memory(&mut self, fastest: Option<Label>) -> Result<(), OutOfMemory> {
         if self.layers.free_least_useful().is_some() {
             return Ok(());
         }
-        if self.frontier.remove_slower() > 0 {
+        if self.frontier.remove_slower(fastest) > 0 {
             return Ok(());
         }
         (self.frontier.pending).prune_once(self.settings.waste_not_rule())
     }
 
-    fn needs_quality_bound(&self, stats: &Statistics) -> Result<bool, SolverException> {
+    pub(super) fn is_expensive(&self, stats: &Statistics) -> Result<bool, SolverException> {
         let bound = self.layers.current();
         let work = search_work(stats).saturating_add(bound.spent_work());
-        Ok(self.frontier.fastest.is_none()
-            && self.quality_bound.is_none()
-            && (self.frontier.pending.exceeds_limit()
-                || self.timing == BoundTiming::AfterEqualWork
-                    && quality_bound_is_due(self.context, bound.layer_size(), work)?))
+        Ok(self.frontier.pending.exceeds_limit()
+            || self.timing == BoundTiming::AfterEqualWork
+                && quality_bound_is_due(self.context, bound.layer_size(), work)?)
     }
 
-    pub(super) fn finish(self) -> Result<AtLength, SolverException> {
+    pub(super) fn finish(
+        self,
+        fastest: Option<Label>,
+        quality_bound: Option<&QualityBound>,
+    ) -> Result<AtLength, SolverException> {
         if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
-        let Some(last) = self.frontier.fastest else {
+        let Some(last) = fastest else {
             let counts = self.frontier.counts;
-            return Ok(if counts.stalled() && self.quality_bound.is_some() {
+            return Ok(if counts.stalled() && quality_bound.is_some() {
                 AtLength::Stalled
             } else {
                 AtLength::Exhausted(counts)
@@ -224,7 +242,6 @@ impl Frontier {
             pending,
             trace: Trace::new(memory),
             _children: memory.reserve(most_child_bytes::<Label>(PART))?,
-            fastest: None,
             counts: LabelCounts::default(),
             written_bytes: 0,
         })
@@ -242,9 +259,8 @@ impl Frontier {
             .saturating_add(count.saturating_mul(size_of::<Label>()));
     }
 
-    fn remove_slower(&mut self) -> usize {
-        self.fastest
-            .map_or(0, |best| self.pending.retain(|v, _| v.may_improve(&best)))
+    fn remove_slower(&mut self, fastest: Option<Label>) -> usize {
+        fastest.map_or(0, |best| self.pending.retain(|v, _| v.may_improve(&best)))
     }
 
     fn children(

@@ -1,4 +1,4 @@
-//! The oracle has no search combos, bounds, passes or dominance.
+//! The oracle has no search combos, bounds, runs or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
 use crate::tropical::horizon::{self, NoAnswer};

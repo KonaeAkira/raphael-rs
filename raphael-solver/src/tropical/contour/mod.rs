@@ -1,11 +1,11 @@
 //! Exact all-length optimization, also for crafts that must reach max quality.
-//! Each pass expands a limited number of labels per length. The others wait for the next pass.
+//! Each run of the beam search expands a limited number of labels per length. The others wait.
+mod beam_search;
 mod expand;
 mod pareto_front;
 mod progress;
 pub(super) mod quality_bound;
 mod search_queue;
-mod solver;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -32,6 +32,7 @@ use crate::{
     },
     utils::ScopedTimer,
 };
+use beam_search::BeamSearch;
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition, done_if,
     memory::{Buffer, MemoryBudget, OutOfMemory},
@@ -40,7 +41,6 @@ use pareto_front::SortEntry;
 use progress::Breakpoints;
 pub(super) use quality_bound::QualityBound;
 use quality_bound::{PooledEdge, RootBound};
-use solver::ContourSolver;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
@@ -71,13 +71,14 @@ fn solve(
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
     let quality = context.get_or_build_quality_bound(stats)?;
-    let mut solver = ContourSolver::from_root(context, quality)?;
-    let mut width = solver.initial_width();
-    while solver.has_waiting_labels() {
-        solver.search_pass(width, stats)?;
-        width = width.saturating_mul(TWICE);
+    let mut search = BeamSearch::from_root(context, quality)?;
+    let mut beam_width = search.initial_width();
+    let mut best = None;
+    while search.has_waiting_labels() {
+        best = search.run(beam_width, best, stats)?;
+        beam_width = beam_width.saturating_mul(TWICE);
     }
-    Ok(solver.best_finish)
+    Ok(best)
 }
 
 pub(super) fn best_at_any_length(
@@ -453,7 +454,7 @@ mod stellar {
         }
     }
 
-    // Labels of the optimum wait in the narrow passes, so the answer comes from a later pass.
+    // Labels of the optimum wait in the narrow beams, so the answer comes from a later run.
     #[test]
     fn every_first_width_leads_to_the_same_score() {
         use Action::*;
@@ -496,19 +497,20 @@ mod stellar {
                     continue;
                 };
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut solver = ContourSolver::from_root(&context, quality).unwrap();
+                    let mut search = BeamSearch::from_root(&context, quality).unwrap();
+                    let mut found = None;
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        solver.search_pass(width, &mut stats).unwrap();
-                        while forget && solver.forget_expanded().is_some() {}
-                        let found = solver.best_finish.as_ref();
-                        let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
-                        if !solver.has_waiting_labels() {
+                        found = search.run(width, found, &mut stats).unwrap();
+                        while forget && search.forget_expanded().is_some() {}
+                        let optimal =
+                            (found.as_ref()).is_some_and(|x| x.score.rank(sim.max_quality) == best);
+                        if !search.has_waiting_labels() {
                             break;
                         }
                         improved += usize::from(!optimal);
                     }
-                    let winner = solver.best_finish.unwrap();
+                    let winner = found.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
                     assert!(crate::tropical::solve_context::replay_valid(
                         context.settings(),

@@ -1,4 +1,4 @@
-//! The labels of each depth that wait for a later pass, and those that were expanded.
+//! The labels of each depth that wait for a later run, and those that were expanded.
 use super::{
     Label, Pending, QueuedLayer, Steps,
     expand::ScoreToBeat,
@@ -216,7 +216,7 @@ fn into_sources(
     let (last_depth, last) = &expanded.last;
     let last = (last_depth + 1 == depth).then_some(&**last);
     let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
-    // If the row was freed, `last` still has the labels that this pass expanded.
+    // If the row was freed, `last` still has the labels that this run expanded.
     let shorter = (depth.checked_sub(1).and_then(row))
         .filter(|row| !row.is_empty())
         .or(last);
@@ -353,7 +353,7 @@ impl SearchQueue {
         prune.max(split).max(merge)
     }
 
-    /// A later pass can then expand labels that the forgotten ones dominate.
+    /// A later run can then expand labels that the forgotten ones dominate.
     /// Return `None` if this would free no memory.
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.expanded.free_first()
@@ -382,7 +382,7 @@ impl SearchQueue {
         let sources = into_sources(queued, waiting, score_to_beat, root_bound, &self.expanded)?;
         let (sources, waiting) = sources.split(width, &self.memory)?;
         self.waiting[row] = waiting;
-        // A later pass finds new labels of this depth only if labels of a shorter length wait.
+        // A later run finds new labels of this depth only if labels of a shorter length wait.
         if self.waiting[..row].iter().all(SortedLabels::is_empty) {
             self.expanded.free_before(depth);
         }
