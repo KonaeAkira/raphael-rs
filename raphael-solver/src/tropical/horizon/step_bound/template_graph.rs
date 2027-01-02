@@ -2,7 +2,7 @@
 //! edge keeps all ways to take it.
 use super::{
     prices::Prices,
-    state::{self, Axis, Change, Terms},
+    state::{Axis, Change, Terms, Way},
 };
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
@@ -29,7 +29,7 @@ pub(super) const ANY_LOSS: u8 = 1;
 /// as the best of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
-    /// An index into `Counted::ways`.
+    /// An index into `PriceGraph::ways`.
     ways: u32,
     way_count: u32,
     pub steps: u8,
@@ -45,34 +45,22 @@ impl Edge {
         self.less_value
     }
 
-    pub(super) fn ways<'a, W>(&self, ways: &'a [W]) -> &'a [W] {
+    pub(super) fn ways<'a>(&self, ways: &'a [Way]) -> &'a [Way] {
         &ways[self.ways as usize..][..self.way_count as usize]
     }
 }
 
-/// What a table keeps of a step.
-pub(super) trait Way: Copy + PartialEq + Send + Sync {
-    /// One step in which only turns go down. This also stands for every action that does no more, such
-    /// as a repair.
-    const WAIT: Self;
-}
-
-struct Counted<W> {
-    graph: Graph<Template, Edge>,
-    ways: Buffer<W>,
-}
-
 /// The ways of the moves of one node, each with the index of its move.
-type WaysOfMoves<W> = Vec<(u32, W)>;
+type WaysOfMoves = Vec<(u32, Way)>;
 
 /// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
-fn moves<W: Way, V: Fn(&Craft) -> ReducedState + Sync>(
+fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
     node: Template,
     sources: &[SourceBuffs],
-    way: &impl Fn(Change) -> W,
-) -> (Vec<Outcomes<(Template, Edge)>>, WaysOfMoves<W>) {
+    way: &impl Fn(Change) -> Way,
+) -> (Vec<Outcomes<(Template, Edge)>>, WaysOfMoves) {
     let waited = explorer.wait(node, sources[0].buffs);
     let wait_edge = Edge {
         ways: 0,
@@ -87,7 +75,7 @@ fn moves<W: Way, V: Fn(&Craft) -> ReducedState + Sync>(
     let mut edges = Vec::with_capacity(combos);
     edges.push(([waited; 2], [wait_edge; 2]));
     let mut ways = Vec::with_capacity(combos);
-    ways.push((0, W::WAIT));
+    ways.push((0, Way::WAIT));
     explorer.each_step(node, sources, |step: &MergedStep| {
         let seen = explorer.edges(step);
         let to = step.losses.map(|loss| Template {
@@ -159,45 +147,40 @@ fn moves<W: Way, V: Fn(&Craft) -> ReducedState + Sync>(
     (moves.collect(), ways)
 }
 
-impl<W: Way> Counted<W> {
-    /// The budget of the function must be the steps. `way` gets every step.
-    #[expect(clippy::too_many_arguments)]
-    fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
-        setup: &Setup,
-        needs_step: i32,
-        node_limit: usize,
-        memory: &MemoryBudget,
-        stop: &AtomicFlag,
-        reduce: V,
-        source: Source<'_>,
-        way: impl Fn(Change) -> W + Sync,
-    ) -> Result<Self, BuildError> {
-        let explorer = Explorer::new(setup, reduce);
-        let expand = |node: Template| {
-            let sources = [explorer.source(source(node.buffs))];
-            moves(&explorer, needs_step, node, &sources, &way)
-        };
-        let mut ways = memory.buffer(0)?;
-        let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
-        while let Some(batch) = graph.next_batch() {
-            batch.expand_with(expand, |(row, of_node)| {
-                let first = ways.len() as u32;
-                for (_, way) in of_node {
-                    ways.push_or_grow(way)?;
-                }
-                let numbered = move |(to, edge): (Template, Edge)| {
-                    let ways = first + edge.ways;
-                    (to, Edge { ways, ..edge })
-                };
-                Ok(row.into_iter().map(move |both| both.map(numbered)))
-            })?;
-        }
-        ways.shrink_to_fit();
-        Ok(Self {
-            graph: graph.finish()?,
-            ways,
-        })
+/// The budget of the function must be the steps. `way` gets every step.
+#[expect(clippy::too_many_arguments)]
+fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
+    setup: &Setup,
+    needs_step: i32,
+    node_limit: usize,
+    memory: &MemoryBudget,
+    stop: &AtomicFlag,
+    reduce: V,
+    source: Source<'_>,
+    way: impl Fn(Change) -> Way + Sync,
+) -> Result<(Graph<Template, Edge>, Buffer<Way>), BuildError> {
+    let explorer = Explorer::new(setup, reduce);
+    let expand = |node: Template| {
+        let sources = [explorer.source(source(node.buffs))];
+        moves(&explorer, needs_step, node, &sources, &way)
+    };
+    let mut ways = memory.buffer(0)?;
+    let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
+    while let Some(batch) = graph.next_batch() {
+        batch.expand_with(expand, |(row, of_node)| {
+            let first = ways.len() as u32;
+            for (_, way) in of_node {
+                ways.push_or_grow(way)?;
+            }
+            let numbered = move |(to, edge): (Template, Edge)| {
+                let ways = first + edge.ways;
+                (to, Edge { ways, ..edge })
+            };
+            Ok(row.into_iter().map(move |both| both.map(numbered)))
+        })?;
     }
+    ways.shrink_to_fit();
+    Ok((graph.finish()?, ways))
 }
 
 /// What the graph and the lookups need to know about the craft.
@@ -225,7 +208,7 @@ pub(super) struct PriceGraph {
     pub(super) model: Model,
     pub(super) graph: Graph<Template, Edge>,
     /// See `Edge::ways`.
-    pub(super) ways: Buffer<state::Way>,
+    pub(super) ways: Buffer<Way>,
     pub(super) exact: Shape<Template, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
@@ -267,7 +250,7 @@ impl PriceGraph {
             losses: LOSSES,
         };
         let initial = Effects::initial(&setup.settings);
-        let Counted { graph, ways } = Counted::explore(
+        let (graph, ways) = explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
@@ -275,7 +258,7 @@ impl PriceGraph {
             stop,
             |craft| model.terms.reduce(craft),
             &|buffs| Terms::source(buffs, initial),
-            |change| state::Way::new(&change, model.terms),
+            |change| Way::new(&change, model.terms),
         )?;
         let scratch = Scratch {
             bytes: TABLE_BYTES,

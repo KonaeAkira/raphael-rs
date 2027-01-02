@@ -44,7 +44,7 @@ fn each_row_reads_its_own_ways() {
             };
             edge.ways(&g.ways)
         });
-        assert_eq!(edges.next().unwrap(), [state::Way::WAIT]);
+        assert_eq!(edges.next().unwrap(), [Way::WAIT]);
         let synthesis = edges.next().unwrap();
         assert!(edges.next().is_none());
         synthesis.iter().map(|way| way.cp).collect::<Vec<_>>()

@@ -32,7 +32,7 @@ pub struct ReducedState {
     pub value: i32,
 }
 
-/// The one set of buffs that represents a reduced state in `Counted::explore`. Choosing the wrong set
+/// The one set of buffs that represents a reduced state in Horizon's graph. Choosing the wrong set
 /// can invalidate the bounds. Contour searches for its own sources.
 pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 

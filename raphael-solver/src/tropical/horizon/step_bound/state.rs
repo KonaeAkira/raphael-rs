@@ -1,5 +1,4 @@
 //! How a craft looks to the price tables, and what a state can still spend.
-use super::template_graph;
 use crate::tropical::{
     horizon::DEFAULT_HORIZON,
     polyfill::PERFECTION_UNITS,
@@ -155,8 +154,10 @@ pub(super) struct Way {
     pub(super) charges: i16,
 }
 
-impl template_graph::Way for Way {
-    const WAIT: Self = Self {
+impl Way {
+    /// One step in which only turns go down. This also stands for every action that does no more, such
+    /// as a repair.
+    pub(super) const WAIT: Self = Self {
         reward: 0,
         cp: 0,
         units: 0,
@@ -165,9 +166,7 @@ impl template_graph::Way for Way {
         quick_innovation: 0,
         charges: 0,
     };
-}
 
-impl Way {
     pub(super) fn new(change: &Change, terms: Terms) -> Self {
         let Change { before, after, .. } = *change;
         let more = |amount: fn(Effects) -> i16| amount(after) - amount(before);
