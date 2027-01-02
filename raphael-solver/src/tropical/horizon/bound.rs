@@ -943,14 +943,14 @@ impl Bound {
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
             loop {
-                let mut ceiling = i32::MAX;
+                let mut root_bound = i32::MAX;
                 // Later prices are usually tighter. Tables skipped here are
                 // extended once a length survives.
                 prices.extend_to(current, stop, stats, |table| {
-                    ceiling = ceiling.min(root.upper(table, current));
-                    ceiling >= root.target
+                    root_bound = root_bound.min(root.upper(table, current));
+                    root_bound >= root.target
                 })?;
-                if ceiling >= root.target {
+                if root_bound >= root.target {
                     break;
                 }
                 current += 1;

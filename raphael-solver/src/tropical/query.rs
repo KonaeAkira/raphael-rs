@@ -122,7 +122,7 @@ pub(super) struct Score {
     pub duration: u16,
 }
 
-pub(super) struct Candidate {
+pub(super) struct Solution {
     pub score: Score,
     pub actions: Vec<Action>,
 }
@@ -289,13 +289,13 @@ impl<'a> Query<'a> {
         self
     }
 
-    pub(super) fn replay(&self, candidate: Candidate) -> Result<Vec<Action>, SolverException> {
-        if !replay_valid(self.settings, &candidate) {
+    pub(super) fn replay(&self, solution: Solution) -> Result<Vec<Action>, SolverException> {
+        if !replay_valid(self.settings, &solution) {
             return Err(SolverException::InternalError(
                 "Winning trace failed replay".into(),
             ));
         }
-        Ok(candidate.actions)
+        Ok(solution.actions)
     }
 }
 
@@ -332,9 +332,9 @@ fn zero_target_matches_enumeration() {
     }
 }
 
-pub(super) fn replay_valid(settings: CraftSettings, candidate: &Candidate) -> bool {
-    let actions: &[Action] = &candidate.actions;
-    let score = candidate.score;
+pub(super) fn replay_valid(settings: CraftSettings, solution: &Solution) -> bool {
+    let actions: &[Action] = &solution.actions;
+    let score = solution.score;
     if actions.len() != usize::from(score.steps) {
         return false;
     }

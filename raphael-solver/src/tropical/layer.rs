@@ -28,7 +28,7 @@ pub(super) enum Threads {
 impl Threads {
     /// Giving the groups of a small layer to other threads would take longer than the work. The
     /// groups of a larger layer have on average at least 128 labels, as many as a task of
-    /// `Expansion` has.
+    /// Contour's `Expansion` has.
     pub fn for_labels(count: usize) -> Self {
         if count <= GROUPS * 128 {
             Self::One

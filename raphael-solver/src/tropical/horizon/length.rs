@@ -1,16 +1,27 @@
 //! At one fixed length, every finish reaches the cap. Minimize its duration.
 use super::{
-    AtLength, BoundTiming, CHUNK, Candidate, Checks, DurabilityGraph, HorizonSettings,
-    HorizonSolver, Label, LabelCounts, MemoryBudget, OnceCell, OutOfMemory, PART, Pending,
-    ProgressInSteps, PrunedLayer, Query, Score, SimulationState, SolverException, Statistics,
-    Trace, Verdict,
-    bound::{self, RemainingLayers},
-    into_parts, polyfill, quality_bound_is_due, search_work,
+    AtLength, BoundTiming, HorizonSolver, LabelCounts,
+    bound::{self, RemainingLayers, Verdict},
+    expand::{CHUNK, Expansion, PART, into_parts},
+    pareto_front::Label,
+    progress_bound::{ProgressGraph, ProgressInSteps},
+    quality_bound_is_due, search_work,
+    settings::HorizonSettings,
 };
-use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
-use dp_tables::memory::Reservation;
+use crate::{
+    SolverException,
+    tropical::{
+        Query, Score, Solution, Statistics,
+        bound_table::most_child_bytes,
+        layer::{Pending, PrunedLayer, copy_bytes},
+        polyfill,
+        trace::Trace,
+    },
+};
+use dp_tables::memory::{MemoryBudget, OutOfMemory, Reservation};
+use raphael_sim::SimulationState;
 use rayon::prelude::*;
-use std::num::NonZeroU8;
+use std::{cell::OnceCell, num::NonZeroU8};
 
 pub(super) struct FixedLength<'a> {
     steps: NonZeroU8,
@@ -18,8 +29,8 @@ pub(super) struct FixedLength<'a> {
     settings: HorizonSettings,
     timing: BoundTiming,
     layers: RemainingLayers<'a>,
-    durability_graph: &'a mut Option<DurabilityGraph>,
-    durability: &'a OnceCell<Option<ProgressInSteps>>,
+    progress_graph: &'a mut Option<ProgressGraph>,
+    progress_bound: &'a OnceCell<Option<ProgressInSteps>>,
     frontier: Frontier,
 }
 
@@ -51,8 +62,8 @@ impl<'a> FixedLength<'a> {
             settings: solver.settings,
             timing: solver.timing,
             layers,
-            durability_graph: &mut solver.durability_graph,
-            durability: &solver.durability,
+            progress_graph: &mut solver.progress_graph,
+            progress_bound: &solver.progress_bound,
             frontier,
         }))
     }
@@ -88,11 +99,11 @@ impl<'a> FixedLength<'a> {
         let parts = into_parts(prefixes, self.query.memory())?;
         let count = parts.iter().map(|part| part.len()).sum();
         self.frontier.record_size(count);
-        let progress = HorizonSolver::durability_bound(
+        let progress_bound = HorizonSolver::progress_bound(
             self.query,
             self.layers.current(),
-            self.durability_graph,
-            self.durability,
+            self.progress_graph,
+            self.progress_bound,
             count,
             stats,
         )?;
@@ -102,13 +113,13 @@ impl<'a> FixedLength<'a> {
             }
             let memory = self.query.memory();
             memory.make_room(Trace::record_bytes(part.len()), || self.free_memory())?;
-            let checks = Checks {
+            let expansion = Expansion {
                 settings: self.settings,
                 bound: self.layers.current(),
                 quality_bound: self.query.cached_quality_bound(),
-                durability: progress,
+                progress_bound,
             };
-            let children = self.frontier.children(&part, &checks)?;
+            let children = self.frontier.children(&part, &expansion)?;
             self.accept(children, stats)?;
             if self.needs_contour(stats)? {
                 let bytes = self.query.quality_bound_bytes()?;
@@ -186,7 +197,7 @@ impl<'a> FixedLength<'a> {
         let Some(last) = self.frontier.fastest else {
             return Ok(AtLength::Exhausted(self.frontier.counts));
         };
-        Ok(AtLength::Fastest(Candidate {
+        Ok(AtLength::Fastest(Solution {
             actions: self.frontier.trace.actions(last.entry()),
             score: Score {
                 quality: last.state.quality,
@@ -241,14 +252,14 @@ impl Frontier {
     fn children(
         &mut self,
         prefixes: &[Label],
-        checks: &Checks<'_>,
+        expansion: &Expansion<'_>,
     ) -> Result<Vec<(Vec<Label>, LabelCounts)>, SolverException> {
         // The closure simplifies formal verification of the trace.
         #[expect(clippy::redundant_closure_for_method_calls)]
         let input = self.trace.record(prefixes, |label| label.entry())?;
         let batches = input
             .par_chunks(CHUNK)
-            .map(|chunk| Ok((checks.expand(&chunk)?, checks.count(chunk.labels()))));
+            .map(|chunk| Ok((expansion.expand(&chunk)?, expansion.count(chunk.labels()))));
         Ok(batches.collect::<Result<_, OutOfMemory>>()?)
     }
 }

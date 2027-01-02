@@ -1,419 +1,18 @@
-//! The labels of one depth and the history of expanded ones.
 use super::{
-    Label, Pending, QueuedLayer, Steps,
-    expand::Cut,
-    quality_bound::RootBound,
-    runs::{Older, join, skip_below},
+    super::{ActionCombo, LabelFields},
+    *,
 };
-use crate::tropical::layer::{
-    EffectsKey, GROUPS, Threads, copy_bytes, for_each_group, most_at_once,
+use crate::tropical::{
+    layer::{PendingLabel, pruned},
+    tests::settings,
 };
-use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
-use std::{
-    cmp::{Ordering, Reverse},
-    num::NonZeroUsize,
-    sync::Arc,
-};
-use tropical_algebra::skyline::{Kept, Skyline};
+use rand::{Rng, SeedableRng};
+use raphael_sim::{Action, SimulationState};
 
-/// Labels in the groups of a `Layer`, each sorted by `Label::key`. The groups are separate, so that
-/// each step copies only a few of them at a time.
-#[derive(Default)]
-pub(super) struct SortedLabels {
-    groups: [Buffer<Label>; GROUPS],
-}
-
-/// Borrowed labels, sorted by `Label::key`.
-#[derive(Clone, Copy, Default)]
-pub(super) struct Sorted<'a>(&'a [Label]);
-
-impl<'a> Sorted<'a> {
-    pub fn new(labels: &'a [Label]) -> Self {
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        Self(labels)
-    }
-
-    pub fn as_slice(self) -> &'a [Label] {
-        self.0
-    }
-}
-
-impl SortedLabels {
-    fn one(label: Label, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let mut labels = Self::default();
-        let group = EffectsKey::new(label.effects).group();
-        labels.groups[group] = memory.collect([label].into_iter())?;
-        Ok(labels)
-    }
-
-    fn merge(&mut self, new: &Self, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
-        let threads = Threads::for_labels(self.len() + new.len());
-        let groups = self.groups.iter_mut().zip(&new.groups);
-        for_each_group(groups, threads, |(old, new)| {
-            if !new.is_empty() {
-                *old = merge_group(old, new, memory)?;
-            }
-            Ok(())
-        })
-    }
-
-    pub fn groups(&self) -> &[Buffer<Label>; GROUPS] {
-        &self.groups
-    }
-
-    pub fn join(&self, memory: &MemoryBudget) -> Result<Buffer<Label>, OutOfMemory> {
-        let mut joined = memory.buffer(self.len())?;
-        for group in &self.groups {
-            joined.extend(group.iter().copied());
-        }
-        Ok(joined)
-    }
-
-    fn group_counts(&self) -> [usize; GROUPS] {
-        self.groups.each_ref().map(|group| group.len())
-    }
-
-    pub fn len(&self) -> usize {
-        self.group_counts().iter().sum()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.groups.iter().all(|group| group.is_empty())
-    }
-
-    /// Return the `width` best labels and the others. A group is moved if all of its labels go to the
-    /// same side. Otherwise neither side keeps the memory of the group, which is often much larger
-    /// than the best labels. The choice does not depend on the order of labels with the same key.
-    fn split(
-        self,
-        width: NonZeroUsize,
-        memory: &MemoryBudget,
-    ) -> Result<(Self, Self), OutOfMemory> {
-        let width = width.get();
-        let len = self.len();
-        if len <= width {
-            return Ok((self, Self::default()));
-        }
-        let threads = Threads::for_labels(len);
-        let mut ranks = memory.zeroed::<u64>(len)?;
-        let mut rest = &mut *ranks;
-        let parts = self.group_counts().map(|count| {
-            let (part, after) = std::mem::take(&mut rest).split_at_mut(count);
-            rest = after;
-            part
-        });
-        for_each_group(self.groups.iter().zip(parts), threads, |(group, ranks)| {
-            for (rank, label) in ranks.iter_mut().zip(group) {
-                *rank = label.rank();
-            }
-            Ok(())
-        })?;
-        let (better, &mut rank, _) = ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
-        let better = better.iter().filter(|&&x| x > rank).count();
-        drop(ranks);
-        // No two labels have the same rank, key and durability, because one of them would cover
-        // the other. The key begins with the group, so all ties of a group come before those of the next
-        // one.
-        let tie = |label: &Label| (label.key(), label.durability);
-        let mut worse = [0; GROUPS];
-        let mut ties: [Buffer<_>; GROUPS] = Default::default();
-        let parts = worse.iter_mut().zip(&mut ties);
-        for_each_group(self.groups.iter().zip(parts), threads, |(group, parts)| {
-            let (worse, ties) = parts;
-            *ties = memory.buffer(0)?;
-            for label in group {
-                match label.rank().cmp(&rank) {
-                    Ordering::Less => *worse += 1,
-                    Ordering::Equal => ties.push_or_grow(tie(label))?,
-                    Ordering::Greater => {}
-                }
-            }
-            Ok(())
-        })?;
-        let mut taken = width - better;
-        let mut last = None;
-        let mut waiting = worse;
-        for (waiting, ties) in waiting.iter_mut().zip(&mut ties) {
-            let from_group = taken.min(ties.len());
-            taken -= from_group;
-            *waiting += ties.len() - from_group;
-            // The later groups have the greater ties, so this group has the last one of the best.
-            if from_group > 0 && taken == 0 {
-                last = Some(*ties.select_nth_unstable(from_group - 1).1);
-            }
-        }
-        drop(ties);
-        let waits = |label: &Label| {
-            label.rank() < rank || (label.rank() == rank && Some(tie(label)) > last)
-        };
-        let (mut best, mut others) = (Self::default(), Self::default());
-        let parts = best.groups.iter_mut().zip(&mut others.groups).zip(waiting);
-        let groups = self.groups.into_iter().zip(parts);
-        for_each_group(groups, threads, |(group, ((best, others), waiting))| {
-            if waiting == 0 || waiting == group.len() {
-                *if waiting == 0 { best } else { others } = group;
-                return Ok(());
-            }
-            *best = memory.buffer(group.len() - waiting)?;
-            *others = memory.buffer(waiting)?;
-            for &label in &group {
-                if waits(&label) {
-                    &mut *others
-                } else {
-                    &mut *best
-                }
-                .push(label);
-            }
-            Ok(())
-        })?;
-        debug_assert_eq!(best.len(), width);
-        Ok((best, others))
-    }
-}
-
-/// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
-fn remove_covered(covering: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
-    debug_assert!(labels.is_sorted_by_key(Label::key));
-    let mut rest = covering.as_slice();
-    let mut kept = Kept::new();
-    let mut last = None;
-    labels.retain(|label| {
-        let key = label.key();
-        if last != Some(key) {
-            last = Some(key);
-            rest = skip_below(rest, key);
-            kept.clear();
-            rest.iter()
-                .take_while(|a| a.key() == key)
-                .for_each(|a| kept.push(a.term(steps)));
-        }
-        !kept.covers(label.term(steps))
-    });
-}
-
-/// `old` and `new` are sorted by `Label::key`.
-fn merge_group(
-    old: &[Label],
-    new: &[Label],
-    memory: &MemoryBudget,
-) -> Result<Buffer<Label>, OutOfMemory> {
-    let mut merged = memory.buffer(old.len() + new.len())?;
-    let mut new = new.iter().peekable();
-    for &label in old {
-        while let Some(&label) = new.next_if(|a| a.key() < label.key()) {
-            merged.push(label);
-        }
-        merged.push(label);
-    }
-    merged.extend(new.copied());
-    Ok(merged)
-}
-
-/// Return the labels that `cut` allows and no other label dominates. `waiting` holds the labels of
-/// this depth that earlier passes did not expand.
-fn into_sources(
-    queued: QueuedLayer<Label>,
-    waiting: SortedLabels,
-    cut: Cut,
-    root_bound: RootBound,
-    expanded: &Expanded,
-) -> Result<SortedLabels, OutOfMemory> {
-    let (depth, mut layer) = queued.into_depth_and_layer();
-    let threads = Threads::for_labels(layer.count() + waiting.len());
-    layer.retain(|label| cut.eligible(label.upper, depth));
-    let (last_depth, last) = &expanded.last;
-    let last = (last_depth + 1 == depth).then_some(&**last);
-    let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
-    // If the row was freed, `last` still has the labels that this pass expanded.
-    let shorter = (depth.checked_sub(1).and_then(row))
-        .filter(|row| !row.is_empty())
-        .or(last);
-    let same = row(depth);
-    let mut waiting = waiting.groups;
-    let older = std::array::from_fn(|i| {
-        let expanded = [last, same, shorter].map(|labels| {
-            labels.map_or_else(Sorted::default, |labels| Sorted::new(&labels.groups[i]))
-        });
-        (std::mem::take(&mut waiting[i]), expanded)
-    });
-    // An earlier pass compared the waiting labels with each other and with the labels that were
-    // expanded before this pass, so only `last` and the new labels can cover them.
-    let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
-        let new = new.take();
-        let memory = new.memory();
-        old.retain(|label| cut.eligible(label.upper, depth));
-        remove_covered(last, &mut old, Steps::Fewer);
-        if new.count() == 0 {
-            old.shrink_to_fit();
-            return Ok(old);
-        }
-        let older = Older {
-            waiting: Sorted::new(&old),
-            same,
-            shorter,
-        };
-        let left = join(&new, older, root_bound, memory)?;
-        let labels = memory.collect(left.iter().map(|&i| {
-            let i = i as usize;
-            *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
-        }))?;
-        debug_assert!(labels.is_sorted_by_key(Label::key));
-        Ok(labels)
-    })?;
-    Ok(SortedLabels { groups })
-}
-
-/// Add empty rows until `rows` has the index `row`.
-fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
-    rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
-    // This loop makes formal verification easier than `resize_with` does.
-    while rows.len() <= row {
-        rows.push(T::default());
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct Expanded {
-    /// The labels of each depth, or an empty row if they were freed.
-    rows: Vec<Arc<SortedLabels>>,
-    /// The depth and the labels of the last call of `add`.
-    last: (u16, Arc<SortedLabels>),
-}
-
-impl Expanded {
-    fn add(
-        &mut self,
-        depth: u16,
-        sources: SortedLabels,
-        memory: &MemoryBudget,
-    ) -> Result<Arc<SortedLabels>, OutOfMemory> {
-        let sources = Arc::new(sources);
-        self.last = (depth, Arc::clone(&sources));
-        let row = usize::from(depth);
-        grow(&mut self.rows, row)?;
-        let row = &mut self.rows[row];
-        if row.is_empty() {
-            *row = Arc::clone(&sources);
-        } else if !sources.is_empty() {
-            // Only `last` shares a row, and it was replaced above.
-            let row = Arc::get_mut(row).expect("no other owner");
-            row.merge(&sources, memory)?;
-        }
-        Ok(sources)
-    }
-
-    /// Free the row of the least depth. Return `None` if this would free no memory.
-    fn free_first(&mut self) -> Option<()> {
-        let (_, last) = &self.last;
-        let mut rows = self.rows.iter_mut();
-        let row = rows.find(|row| !row.is_empty() && !Arc::ptr_eq(row, last))?;
-        *row = Arc::default();
-        Some(())
-    }
-
-    fn free_before(&mut self, depth: u16) {
-        let rows = self.rows.iter_mut().take(depth.into());
-        for row in rows.filter(|row| !row.is_empty()) {
-            *row = Arc::default();
-        }
-    }
-}
-
-pub(super) struct Layers {
-    /// The labels of each depth that no pass has expanded yet.
-    waiting: Vec<SortedLabels>,
-    expanded: Expanded,
-    memory: MemoryBudget,
-}
-
-impl Layers {
-    pub fn new(root: Label, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        Ok(Self {
-            waiting: vec![SortedLabels::one(root, memory)?],
-            expanded: Expanded::default(),
-            memory: memory.clone(),
-        })
-    }
-
-    /// The most bytes that `take_best` allocates for the next layer of `pending`, in addition to the
-    /// labels that it frees. If very many labels have the rank of the last one within the width, it can
-    /// need more.
-    pub fn take_best_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
-        const LABEL: usize = size_of::<Label>();
-        let depth = usize::from(pending.next_depth());
-        let mut counts = pending.next_counts();
-        let add = |counts: &mut [usize; GROUPS], labels: &SortedLabels| {
-            for (count, more) in counts.iter_mut().zip(labels.group_counts()) {
-                *count += more;
-            }
-        };
-        if let Some(waiting) = self.waiting.get(depth) {
-            add(&mut counts, waiting);
-        }
-        let join = copy_bytes::<Label>(counts);
-        let count = counts.iter().sum::<usize>();
-        let split = if count > width.get() {
-            (most_at_once(counts) * LABEL).max(count * size_of::<u64>())
-        } else {
-            0
-        };
-        // A row that has labels gets copies of the new ones, which are also in `last`.
-        let merge = match self.expanded.rows.get(depth) {
-            Some(row) if !row.is_empty() => {
-                add(&mut counts, row);
-                (most_at_once(counts) + count.min(width.get())).saturating_mul(LABEL)
-            }
-            _ => 0,
-        };
-        join.max(split).max(merge)
-    }
-
-    /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
-    /// cover, but `last` still covers those of the next depth. Return `None` if this would free no
-    /// memory.
-    pub fn forget_expanded(&mut self) -> Option<()> {
-        self.expanded.free_first()
-    }
-
-    pub fn has_waiting_prefixes(&self) -> bool {
-        self.waiting.iter().any(|labels| !labels.is_empty())
-    }
-
-    /// Labels can wait only at depths below this number.
-    pub fn depths(&self) -> usize {
-        self.waiting.len()
-    }
-
-    /// Return the labels of the next depth that this pass expands. The others wait.
-    pub fn take_best(
-        &mut self,
-        queued: QueuedLayer<Label>,
-        width: NonZeroUsize,
-        cut: Cut,
-        root_bound: RootBound,
-    ) -> Result<Arc<SortedLabels>, OutOfMemory> {
-        let depth = queued.depth();
-        let row = usize::from(depth);
-        grow(&mut self.waiting, row)?;
-        let waiting = std::mem::take(&mut self.waiting[row]);
-        let sources = into_sources(queued, waiting, cut, root_bound, &self.expanded)?;
-        let (sources, waiting) = sources.split(width, &self.memory)?;
-        self.waiting[row] = waiting;
-        // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
-        // new labels are compared with the rows before this depth.
-        if self.waiting[..row].iter().all(SortedLabels::is_empty) {
-            self.expanded.free_before(depth);
-        }
-        self.expanded.add(depth, sources, &self.memory)
-    }
-}
-
-#[cfg(test)]
 impl SortedLabels {
     /// Sort `labels` and remove the dominated ones.
-    pub fn new(labels: Vec<Label>, root_bound: RootBound) -> Self {
-        Self::from_sorted(crate::tropical::layer::pruned(labels, root_bound))
+    pub(in crate::tropical::contour) fn new(labels: Vec<Label>, root_bound: RootBound) -> Self {
+        Self::from_sorted(pruned(labels, root_bound))
     }
 
     fn from_sorted(labels: Vec<Label>) -> Self {
@@ -432,10 +31,12 @@ impl SortedLabels {
     }
 }
 
-#[cfg(test)]
-impl Layers {
+impl SearchQueue {
     /// Let several labels wait at depth 0.
-    pub fn with_waiting(labels: Vec<Label>, root_bound: RootBound) -> Self {
+    pub(in crate::tropical::contour) fn with_waiting(
+        labels: Vec<Label>,
+        root_bound: RootBound,
+    ) -> Self {
         Self {
             waiting: vec![SortedLabels::new(labels, root_bound)],
             expanded: Expanded::default(),
@@ -446,10 +47,6 @@ impl Layers {
 
 #[test]
 fn a_queued_label_waits_for_its_depth() {
-    use super::{ActionCombo, LabelFields};
-    use crate::tropical::tests::settings;
-    use raphael_sim::{Action, SimulationState};
-
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     for (steps, action) in [
         (1, ActionCombo::Single(Action::BasicTouch)),
@@ -480,12 +77,8 @@ fn a_queued_label_waits_for_its_depth() {
 
 #[test]
 fn groups_give_the_same_sources_as_one_sort() {
-    use super::LabelFields;
-    use crate::tropical::{layer::pruned, tests::settings};
-    use raphael_sim::{Action, SimulationState};
-
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
-    let action = super::ActionCombo::Single(Action::BasicTouch);
+    let action = ActionCombo::Single(Action::BasicTouch);
     let root_bound = RootBound::without_table(1000);
     let parents = |labels: &[Label]| {
         let mut parents: Vec<u32> = labels.iter().map(|label| label.parent).collect();
@@ -511,12 +104,12 @@ fn groups_give_the_same_sources_as_one_sort() {
             });
             labels.push(label);
         }
-        let cut = Cut::new(None, 4, 1000);
+        let score_to_beat = ScoreToBeat::new(None, 4, 1000);
         let queued = QueuedLayer::new(1, labels.iter().copied());
         let sources = into_sources(
             queued,
             SortedLabels::default(),
-            cut,
+            score_to_beat,
             root_bound,
             &Expanded::default(),
         )
@@ -539,10 +132,6 @@ fn groups_give_the_same_sources_as_one_sort() {
 
 #[test]
 fn ties_are_split_in_the_order_of_their_keys() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use raphael_sim::{Action, SimulationState};
-
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let labels = (0..200).map(|i| {
         let mut state = start;
@@ -588,10 +177,6 @@ fn ties_are_split_in_the_order_of_their_keys() {
 
 #[test]
 fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use raphael_sim::{Action, SimulationState};
-
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     // No two labels have the same key.
     let label = |i: u32| {
@@ -608,7 +193,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     };
     let root_bound = RootBound::without_table(1000);
     let memory = MemoryBudget::unlimited();
-    let cut = Cut::new(None, 0, 1000);
+    let score_to_beat = ScoreToBeat::new(None, 0, 1000);
     // `into_sources` uses several threads only for the second count.
     for count in [2_000_u32, 100_000] {
         let sources = |depth, part: Option<u32>, expanded: &Expanded| {
@@ -618,7 +203,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
             into_sources(
                 QueuedLayer::new(depth, labels),
                 SortedLabels::default(),
-                cut,
+                score_to_beat,
                 root_bound,
                 expanded,
             )
@@ -642,12 +227,6 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
 
 #[test]
 fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
-    use super::LabelFields;
-    use crate::tropical::layer::PendingLabel;
-    use crate::tropical::tests::settings;
-    use rand::{Rng, SeedableRng};
-    use raphael_sim::{Action, SimulationState};
-
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let memory = MemoryBudget::unlimited();
@@ -692,7 +271,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             let total = sources.len();
             let mut sources = memory.collect(sources.into_iter()).unwrap();
             if let Some(row) = expanded.rows.get(3) {
-                remove_covered(Sorted::new(&row.joined()), &mut sources, steps);
+                remove_dominated(Sorted::new(&row.joined()), &mut sources, steps);
             }
             let sources = SortedLabels::from_sorted(sources.to_vec());
             let sources = expanded.add(3, sources, &memory).unwrap();
@@ -713,12 +292,8 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
 
 #[test]
 fn an_expanded_label_removes_labels_with_one_step_more() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use raphael_sim::{Action, SimulationState};
-
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
-    let cut = super::expand::Cut::new(None, 0, 1000);
+    let score_to_beat = ScoreToBeat::new(None, 0, 1000);
     let memory = MemoryBudget::unlimited();
     let sources = |depth, duration, expanded: &Expanded| {
         let label = Label::from(LabelFields {
@@ -732,7 +307,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         into_sources(
             queued,
             SortedLabels::default(),
-            cut,
+            score_to_beat,
             RootBound::without_table(100),
             expanded,
         )
@@ -762,15 +337,10 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
 
 #[test]
 fn waiting_labels_give_the_same_sources_as_new_ones() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use rand::{Rng, SeedableRng};
-    use raphael_sim::{Action, SimulationState};
-
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let memory = MemoryBudget::unlimited();
-    let cut = |floor| Cut::new(None, floor, 1000);
+    let score_to_beat = |floor| ScoreToBeat::new(None, floor, 1000);
     // `into_sources` uses several threads only for the second count.
     for (count, spread, repeats) in [(200, 2, 100), (40_000, 40, 2)] {
         for (root_bound, _) in [10, 5]
@@ -802,7 +372,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
                 let queued = QueuedLayer::new(4, labels.iter().copied());
-                into_sources(queued, waiting, cut(floor), root_bound, expanded).unwrap()
+                into_sources(queued, waiting, score_to_beat(floor), root_bound, expanded).unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
             let none = SortedLabels::default;
@@ -843,11 +413,6 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
 
 #[test]
 fn the_choice_of_the_best_labels_ignores_the_order_of_labels_with_one_key() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use rand::{Rng, SeedableRng};
-    use raphael_sim::{Action, SimulationState};
-
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let labels: Vec<_> = (0..2000)
@@ -895,10 +460,6 @@ fn the_choice_of_the_best_labels_ignores_the_order_of_labels_with_one_key() {
 
 #[test]
 fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
-    use super::LabelFields;
-    use crate::tropical::tests::settings;
-    use raphael_sim::{Action, SimulationState};
-
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let label = |cp, quality| {
         Label::from(LabelFields {
@@ -914,26 +475,26 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         })
     };
     let root_bound = RootBound::without_table(100);
-    let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], root_bound);
+    let mut queue = SearchQueue::with_waiting(vec![label(1, 9), label(5, 1)], root_bound);
     let mut advance = |depth, labels: &[Label], width| {
         let width = NonZeroUsize::new(width).unwrap();
-        let sources = layers
+        let sources = queue
             .take_best(
                 QueuedLayer::new(depth, labels.iter().copied()),
                 width,
-                Cut::new(None, 0, 100),
+                ScoreToBeat::new(None, 0, 100),
                 root_bound,
             )
             .unwrap();
         let labels: Vec<_> = (sources.joined().iter())
             .map(|x| (x.cp, x.quality))
             .collect();
-        let kept: Vec<_> = (layers.expanded.rows.iter()).map(|row| row.len()).collect();
+        let kept: Vec<_> = (queue.expanded.rows.iter()).map(|row| row.len()).collect();
         (labels, kept)
     };
     assert_eq!(advance(0, &[], 1), (vec![(1, 9)], vec![1]));
     assert_eq!(advance(0, &[], 2), (vec![(5, 1)], vec![2]));
-    // The first pass expanded a label that covers the first of these labels.
+    // The first pass expanded a label that dominates the first of these labels.
     let new = [label(1, 8), label(2, 2)];
     assert_eq!(advance(1, &new, 2), (vec![(2, 2)], vec![0, 1]));
 }

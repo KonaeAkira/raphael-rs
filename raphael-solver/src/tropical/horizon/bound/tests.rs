@@ -3,8 +3,8 @@ use crate::SolverSettings;
 use crate::actions::use_action_combo;
 use crate::tropical::horizon::reward_in_exact_steps;
 use crate::tropical::{
-    CraftSettings, horizon::Label, shared_action::SharedAction, state_block::StateBlock,
-    tests::settings,
+    CraftSettings, horizon::pareto_front::Label, shared_action::SharedAction,
+    state_block::StateBlock, tests::settings,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use rustc_hash::FxHashMap;

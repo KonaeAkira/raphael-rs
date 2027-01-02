@@ -6,10 +6,10 @@ use std::num::NonZeroUsize;
 use crate::{SolverException, actions::ActionCombo};
 
 use super::{
-    Breakpoints, Candidate, Label, Pending, QualityBound, Query, QueuedLayer, Score, Statistics,
+    Breakpoints, Label, Pending, QualityBound, Query, QueuedLayer, Score, Solution, Statistics,
     Trace,
-    expand::{BATCH, Cut, Expansion},
-    layers::{Layers, SortedLabels},
+    expand::{BATCH, Expansion, ScoreToBeat},
+    search_queue::{SearchQueue, SortedLabels},
 };
 use crate::tropical::bound_table::most_child_bytes;
 use dp_tables::memory::{OutOfMemory, Reservation};
@@ -26,9 +26,9 @@ pub(super) struct Beam<'a> {
     query: &'a Query<'a>,
     breakpoints: Breakpoints,
     quality_bound: &'a QualityBound,
-    layers: Layers,
+    search_queue: SearchQueue,
     pending: Pending<Label>,
-    pub best_finish: Option<Candidate>,
+    pub best_finish: Option<Solution>,
     trace: Trace,
     /// For the children of a block.
     _children: Reservation,
@@ -44,7 +44,7 @@ impl<'a> Beam<'a> {
             query,
             quality_bound,
             breakpoints: Breakpoints::new(*query.settings()),
-            layers: Layers::new(Label::root(query, quality_bound.root_bound()), memory)?,
+            search_queue: SearchQueue::new(Label::root(query, quality_bound.root_bound()), memory)?,
             pending: Pending::new(memory),
             best_finish: None,
             trace: Trace::new(memory),
@@ -62,7 +62,7 @@ impl<'a> Beam<'a> {
     }
 
     pub fn has_waiting_prefixes(&self) -> bool {
-        self.layers.has_waiting_prefixes()
+        self.search_queue.has_waiting_prefixes()
     }
 
     pub fn search_pass(
@@ -74,16 +74,18 @@ impl<'a> Beam<'a> {
         let root_bound = self.quality_bound.root_bound();
         while let Some(layer) = self.next_length(width)? {
             let depth = layer.depth();
-            let cut = self.score_to_beat();
-            let best = self.layers.take_best(layer, width, cut, root_bound)?;
-            self.expand(&best, depth, cut, stats)?;
+            let score_to_beat = self.score_to_beat();
+            let best = self
+                .search_queue
+                .take_best(layer, width, score_to_beat, root_bound)?;
+            self.expand(&best, depth, score_to_beat, stats)?;
         }
         Ok(())
     }
 
-    fn score_to_beat(&self) -> Cut {
+    fn score_to_beat(&self) -> ScoreToBeat {
         let settings = self.query.settings();
-        Cut::new(
+        ScoreToBeat::new(
             self.best_finish.as_ref(),
             settings.required_quality(),
             settings.max_quality(),
@@ -130,7 +132,7 @@ impl<'a> Beam<'a> {
         &mut self,
         prefixes: &SortedLabels,
         depth: u16,
-        cut: Cut,
+        score_to_beat: ScoreToBeat,
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         let record_bytes = Trace::record_bytes(prefixes.len());
@@ -142,7 +144,7 @@ impl<'a> Beam<'a> {
             && prefixes.len() <= BLOCK
             && self.query.memory().left() >= record_bytes + copy_bytes;
         let joined = if shares_batches {
-            prefixes.join(self.query.memory()).ok()
+            prefixes.concat(self.query.memory()).ok()
         } else {
             None
         };
@@ -168,7 +170,7 @@ impl<'a> Beam<'a> {
                 &self.breakpoints,
                 self.quality_bound,
                 depth,
-                cut,
+                score_to_beat,
             );
             let children = expansion.block(block)?;
             let count = block.iter().map(|batch| batch.labels().len()).sum();
@@ -184,9 +186,9 @@ impl<'a> Beam<'a> {
         Ok(())
     }
 
-    /// See `Layers::forget_expanded`.
+    /// See `SearchQueue::forget_expanded`.
     pub fn forget_expanded(&mut self) -> Option<()> {
-        self.layers.forget_expanded()
+        self.search_queue.forget_expanded()
     }
 
     /// Free the part of the memory that the search needs the least.
@@ -195,8 +197,8 @@ impl<'a> Beam<'a> {
             return Ok(());
         }
         // `best_finish` can be better than when these labels were added.
-        let cut = self.score_to_beat();
-        if (self.pending).retain(|label, depth| cut.eligible(label.upper, depth)) > 0 {
+        let score_to_beat = self.score_to_beat();
+        if (self.pending).retain(|label, depth| score_to_beat.eligible(label.upper, depth)) > 0 {
             return Ok(());
         }
         self.pending.prune_once(self.quality_bound.root_bound())
@@ -207,7 +209,7 @@ impl<'a> Beam<'a> {
         width: NonZeroUsize,
     ) -> Result<Option<QueuedLayer<Label>>, SolverException> {
         let depth = self.pending.next_depth();
-        if !self.pending.waiting() && usize::from(depth) >= self.layers.depths() {
+        if !self.pending.waiting() && usize::from(depth) >= self.search_queue.depths() {
             return Ok(None);
         }
         if self.query.stop().is_set() {
@@ -219,7 +221,7 @@ impl<'a> Beam<'a> {
             return Err(SolverException::SearchQueueCapacityExceeded);
         }
         while self.query.memory().left() + self.pending.advance_bytes()
-            < self.layers.take_best_bytes(&self.pending, width)
+            < self.search_queue.take_best_bytes(&self.pending, width)
         {
             // `take_best` can need less, because it first removes the labels that cannot improve
             // `best_finish`.
@@ -258,7 +260,7 @@ mod tests {
             })
             .collect();
         let mut beam = Beam {
-            layers: Layers::with_waiting(labels, quality.root_bound()),
+            search_queue: SearchQueue::with_waiting(labels, quality.root_bound()),
             ..Beam::from_root(&query, quality).unwrap()
         };
         let mut stats = Statistics::default();
@@ -306,7 +308,7 @@ mod tests {
     #[test]
     fn a_layer_that_cannot_improve_the_finish_needs_no_memory() {
         with_labels(|mut beam, labels| {
-            beam.layers = Layers::with_waiting(labels, beam.quality_bound.root_bound());
+            beam.search_queue = SearchQueue::with_waiting(labels, beam.quality_bound.root_bound());
             finish(&mut beam);
             let memory = beam.query.memory();
             let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
@@ -322,10 +324,10 @@ mod tests {
             let bytes = Trace::record_bytes(prefixes.len());
             assert!(bytes < prefixes.len() * size_of::<Label>());
             finish(&mut beam);
-            let cut = beam.score_to_beat();
+            let score_to_beat = beam.score_to_beat();
             let memory = beam.query.memory();
             let _held = memory.reserve(memory.left() - 2 * bytes).unwrap();
-            let result = beam.expand(&prefixes, 0, cut, &mut Statistics::default());
+            let result = beam.expand(&prefixes, 0, score_to_beat, &mut Statistics::default());
             assert!(result.is_ok(), "{result:?}");
         });
     }
