@@ -1,27 +1,30 @@
 use super::*;
-use crate::SolverSettings;
-use crate::actions::use_action_combo;
-use crate::tropical::horizon::reward_in_exact_steps;
 use crate::tropical::{
-    CraftSettings, horizon::Label, shared_action::SharedAction, state_block::StateBlock,
+    CheckedSettings, CraftSettings,
+    bound_table::FrozenBound,
+    horizon::{
+        Label, reward_in_exact_steps,
+        step_bound::{
+            prices::tests::solution,
+            remaining_steps::Child,
+            template_graph::{
+                LOSSES,
+                tests::{graph, pairs},
+            },
+        },
+    },
+    shared_action::SharedAction,
+    state_block::StateBlock,
     tests::settings,
 };
+use crate::{
+    SolverSettings,
+    actions::{FULL_SEARCH_ACTIONS, use_action_combo},
+};
+use dp_tables::Outcomes;
 use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
+use raphael_sim::{Action, ActionMask};
 use rustc_hash::FxHashMap;
-
-pub(super) fn graph(s: SolverSettings, axis: Axis) -> PriceGraph {
-    let s = CheckedSettings::new(s).unwrap();
-    let memory = MemoryBudget::unlimited();
-    PriceGraph::new(s, axis, reward_in_exact_steps, &memory, &AtomicFlag::new()).unwrap()
-}
-
-/// The number of moves with two outcomes.
-pub(super) fn pairs(g: &PriceGraph) -> usize {
-    let moves = g.graph.nodes().flat_map(|(_, moves)| moves);
-    moves
-        .filter(|outcomes| matches!(outcomes, Outcomes::Worst(_)))
-        .count()
-}
 
 impl Bound {
     pub(in crate::tropical::horizon) fn without_contour(
@@ -76,69 +79,6 @@ fn values(g: &PriceGraph, table: &PriceTable, k: u8) -> Vec<i32> {
 
 fn length_count(g: &PriceGraph, table: &PriceTable) -> usize {
     table.table.filled_cells() / g.for_prices(table.price).cells_per_budget()
-}
-
-#[test]
-fn a_wait_covers_repairs_and_active_great_strides() {
-    let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
-    // Enough for Master's Mend to restore durability to more than a node starts with.
-    s.simulator_settings.max_durability = 1000;
-    let g = graph(s, Axis::Progress);
-    // The start, a node without effects and a node with Great Strides. Each has a wait.
-    let mut moves: Vec<_> = g.graph.nodes().map(|(_, moves)| moves.count()).collect();
-    moves.sort_unstable();
-    assert_eq!(moves, [1, 2, 2]);
-}
-
-#[test]
-fn each_row_reads_its_own_ways() {
-    use Action::{BasicSynthesis, CarefulSynthesis, MuscleMemory};
-    use template_graph::Way as _;
-
-    // On the quality axis the three syntheses share an edge. Only the first row
-    // can use Muscle Memory. Its CP cost distinguishes it from Careful Synthesis.
-    let s = settings(&[BasicSynthesis, MuscleMemory, CarefulSynthesis]);
-    let g = graph(s, Axis::Quality);
-    let rows = g.graph.nodes().map(|(_, moves)| {
-        let mut edges = moves.map(|outcomes| {
-            let Outcomes::Single((_, edge)) = outcomes else {
-                panic!("each synthesis has one outcome");
-            };
-            edge.ways(&g.ways)
-        });
-        assert_eq!(edges.next().unwrap(), [Way::WAIT]);
-        let synthesis = edges.next().unwrap();
-        assert!(edges.next().is_none());
-        synthesis.iter().map(|way| way.cp).collect::<Vec<_>>()
-    });
-    assert_eq!(rows.collect::<Vec<_>>(), [vec![0, -6, -7], vec![0, -7]]);
-}
-
-#[test]
-fn find_ignores_effects_that_the_graph_leaves_out() {
-    let g = graph(settings(&[Action::GreatStrides]), Axis::Progress);
-    let find = |effects| {
-        let places = g.find(effects, NO_LOSS);
-        places.map(
-            |Places {
-                 exact,
-                 free_durability,
-             }| format!("{exact:?} {free_durability:?}"),
-        )
-    };
-    let e = Effects::new()
-        .with_special_quality_state(SpecialQualityState::Normal)
-        .with_great_strides(3);
-    assert!(find(e).is_some());
-    for other in [
-        e.with_manipulation(8),
-        e.with_trained_perfection_active(true),
-        e.with_trained_perfection_available(true),
-        e.with_muscle_memory(5),
-        e.with_great_strides(1),
-    ] {
-        assert_eq!(find(other), find(e), "{other:?}");
-    }
 }
 
 #[test]
@@ -532,104 +472,6 @@ fn tables_match_the_ways_one_at_a_time_and_attaining_walks() {
     }
 }
 
-fn solution(prices: [i64; 4], denominator: i32) -> Solution<4> {
-    Solution {
-        level: 0,
-        prices,
-        denominator: denominator.into(),
-    }
-}
-
-#[test]
-fn prices_keep_the_largest_credit() {
-    let mut s = settings(&[]);
-    s.simulator_settings.max_cp = 15_000;
-    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
-    let largest = i64::from(LARGEST_CREDIT) / 15_000;
-    assert!(domain.prices(solution([largest, 0, 0, 0], UNIT)).is_some());
-    assert!(
-        domain
-            .prices(solution([largest + 1, 0, 0, 0], UNIT))
-            .is_none()
-    );
-}
-
-#[test]
-fn kink_between_opposite_marginal_costs() {
-    let s = settings(&[]);
-    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
-    let lower = domain
-        .lower(&[Term::new(100, [-2, 0, 0, 0]), Term::new(80, [1, 0, 0, 0])])
-        .unwrap();
-    assert_eq!(3 * lower.level, 260 * lower.denominator);
-    assert_eq!(domain.prices(lower).unwrap().cp, (20 * UNIT + 1) / 3);
-}
-
-#[test]
-fn kink_between_reuse_and_the_unused_credit() {
-    let s = settings(&[Action::HeartAndSoul]);
-    let domain = PriceDomain::new(&s.simulator_settings).unwrap();
-    // One walk uses Heart and Soul three times, and one never does.
-    let lower = domain
-        .lower(&[Term::new(100, [0, 0, 0, -2]), Term::new(40, [0, 0, 0, 1])])
-        .unwrap();
-    assert_eq!(lower.level, 60 * lower.denominator);
-    assert_eq!(domain.prices(lower).unwrap().heart, 20 * UNIT);
-}
-
-#[test]
-fn a_graph_with_too_many_columns_is_declined() {
-    let mut s = settings(&[Action::BasicSynthesis, Action::TrainedEye]);
-    s.simulator_settings.max_quality = u16::MAX;
-    for (base_quality, declined) in [(6, true), (7, false)] {
-        s.simulator_settings.base_quality = base_quality;
-        let s = CheckedSettings::new(s).unwrap();
-        let memory = MemoryBudget::unlimited();
-        let stop = AtomicFlag::new();
-        let g = PriceGraph::new(s, Axis::Quality, reward_in_exact_steps, &memory, &stop);
-        assert_eq!(g.is_err(), declined, "{base_quality}");
-    }
-}
-
-#[test]
-fn a_touch_has_the_outcomes_of_both_conditions() {
-    let mut s = settings(&[Action::BasicTouch, Action::Innovation, Action::GreatStrides]);
-    s.simulator_settings.adversarial = true;
-    let g = graph(s, Axis::Progress);
-    s.simulator_settings.adversarial = false;
-    let mut checked = 0;
-    for (node, moves) in g.graph.nodes() {
-        if node.loss != NO_LOSS {
-            continue;
-        }
-        let touches = moves.filter_map(|outcomes| match outcomes {
-            Outcomes::Single(_) => None,
-            Outcomes::Worst(pair) => Some(pair.map(|(_, edge)| {
-                let [way] = edge.ways(&g.ways) else {
-                    panic!("only Basic Touch can be Poor");
-                };
-                way.reward - edge.less_value()
-            })),
-        });
-        let touches: Vec<_> = touches.collect();
-        if node.buffs.adversarial_guard_active() {
-            assert!(touches.is_empty());
-            continue;
-        }
-        let state = SimulationState {
-            effects: node.buffs,
-            ..SimulationState::new(&s.simulator_settings)
-        };
-        let outcomes = [Condition::Normal, Condition::Poor].map(|condition| {
-            let after = state.use_action(Action::BasicTouch, condition, &s.simulator_settings);
-            i32::from(after.unwrap().quality)
-        });
-        assert_eq!(touches, [outcomes]);
-        checked += 1;
-    }
-    assert!(checked > 10);
-}
-
 // For each reachable prefix and exact suffix length, maximize raw quality by
 // enumeration. Every tested price must cover this value by itself.
 struct Check<'a> {
@@ -638,6 +480,7 @@ struct Check<'a> {
     tables: &'a [PriceTable],
     verified: usize,
 }
+
 impl Check<'_> {
     fn best(&mut self, state: SimulationState, k: u8) -> Option<u16> {
         if state.is_final(&self.settings.simulator_settings) {
@@ -795,25 +638,6 @@ fn no_price_excludes_a_real_suffix() {
                 check.best(SimulationState::new(&s.simulator_settings), k);
             }
             assert!(check.verified > 10);
-        }
-    }
-}
-
-#[test]
-fn projection_matches_integer_division() {
-    for axis in [Axis::Progress, Axis::Quality] {
-        for base in [1, 7, 100, 333, 1999, 2000] {
-            let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
-            (sim.base_progress, sim.base_quality) = (base, base);
-            let terms = Terms::new(&sim, axis);
-            for amount in 0..=2 * u32::from(u16::MAX) {
-                let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
-                let (demand, reward) = match axis {
-                    Axis::Progress => terms.project(amount as i32, 5),
-                    Axis::Quality => terms.project(5, amount as i32),
-                };
-                assert_eq!((demand, reward), (expected, 5));
-            }
         }
     }
 }
@@ -1008,13 +832,4 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         }
     }
     assert!(lowered > 5 && excluded > 2, "{lowered} {excluded}");
-}
-
-#[test]
-fn durability_units_round_up() {
-    for durability in 0..=i32::from(u16::MAX) {
-        let expected = (durability as u32).div_ceil(5) as i32;
-        let units = durability_units(durability);
-        assert!(units == expected || (durability >= 43_688 && units == expected + 1));
-    }
 }

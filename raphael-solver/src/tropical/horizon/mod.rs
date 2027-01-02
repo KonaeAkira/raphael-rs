@@ -1,11 +1,11 @@
 //! Exact fixed-length search for macros that reach the quality cap. The simulator decides which
 //! actions are legal, and the bounds can only rule out macros. If Horizon gives up at a length,
 //! Contour solves the whole craft from the start.
-mod bound;
 mod durability;
 mod length;
 mod quality_limit;
 mod settings;
+pub(super) mod step_bound;
 
 use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
@@ -17,7 +17,7 @@ use super::{
     shared_action::SharedAction,
     sort_key,
     state_block::{StateBlock, States},
-    template_graph::{Edge, Template},
+    template_graph::Template,
     trace::{Entry, Recorded, Trace},
 };
 use crate::{
@@ -25,7 +25,6 @@ use crate::{
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
     utils::ScopedTimer,
 };
-use bound::{Axis, Bound, BoundError, Child, ChildBound, Frozen, LayerBound, Verdict};
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition,
     memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory},
@@ -41,6 +40,7 @@ use std::cmp::Reverse;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
+use step_bound::{Axis, Bound, BoundError, Child, ChildBound, Edge, Frozen, LayerBound, Verdict};
 use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
@@ -801,13 +801,13 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<DurabilityGraph>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let stop = query.stop();
-        let graph = bound::optional(DurabilityGraph::explore(
+        let graph = step_bound::optional(DurabilityGraph::explore(
             query.settings(),
             query.memory(),
             stop,
         ))?;
         if let Some(graph) = &graph
-            && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
+            && step_bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
         {
             return Err(SolverException::NoSolution);
         }
@@ -840,7 +840,7 @@ impl<'a> HorizonSolver<'a> {
                     None => DurabilityGraph::explore(query.settings(), query.memory(), stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
-                let built = bound::optional(built)?;
+                let built = step_bound::optional(built)?;
                 durability.get_or_init(|| built)
             }
         };

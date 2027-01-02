@@ -1,5 +1,5 @@
 //! The settings of Horizon, and what a proof for them shows about the craft.
-use super::{CheckedSettings, CraftSettings, MAX_HORIZON, bound::Excluded};
+use super::{CheckedSettings, CraftSettings, MAX_HORIZON, step_bound::Excluded};
 use raphael_sim::{Action, Settings};
 use std::ops::Deref;
 

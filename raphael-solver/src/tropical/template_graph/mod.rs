@@ -2,15 +2,12 @@
 //! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal reduced states
 //! and builds the graph.
 pub(super) mod contour;
-mod counted;
 mod explore;
-pub(super) mod horizon;
 mod table;
 
 use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
-pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::{PooledEdge, Setup};
+pub(super) use explore::{Edge, Explorer, MergedStep, PooledEdge, Setup, SourceBuffs};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
     StellarSteadyHand,
@@ -76,19 +73,19 @@ fn weights_at(reduce: &impl Fn(&Craft) -> ReducedState, buffs: Effects) -> Weigh
     }))
 }
 
-fn round_up(amount: i32, step: i32) -> i32 {
+pub(super) fn round_up(amount: i32, step: i32) -> i32 {
     (amount.max(0) + step - 1).div_euclid(step)
 }
 
 /// A number for each quantity of a `Craft`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Amounts<T> {
-    cp: T,
-    durability: T,
-    progress_left: T,
-    quality: T,
-    quality_left: T,
-    steps_left: T,
+    pub cp: T,
+    pub durability: T,
+    pub progress_left: T,
+    pub quality: T,
+    pub quality_left: T,
+    pub steps_left: T,
 }
 
 impl<T: Copy> Amounts<T> {

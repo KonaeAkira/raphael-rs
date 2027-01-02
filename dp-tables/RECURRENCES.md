@@ -134,7 +134,7 @@ pub(super) fn reward_in_exact_steps(
 }
 ```
 
-[The counted graph](../raphael-solver/src/tropical/view/counted.rs)
+[The counted graph](../raphael-solver/src/tropical/horizon/step_bound/template_graph.rs)
 groups different ways of taking a step. All tables at different prices
 can share the resulting layout.
 
@@ -181,7 +181,7 @@ transitions. Each table owns its weights and cells.
 
 #### Read eight bounds
 
-[Horizon](../raphael-solver/src/tropical/horizon/bound.rs) resolves
+[Horizon](../raphael-solver/src/tropical/horizon/step_bound/remaining_steps.rs) resolves
 places for the two layouts and each possible loss when it freezes the
 lookup. One place can be reused across prices within its layout.
 

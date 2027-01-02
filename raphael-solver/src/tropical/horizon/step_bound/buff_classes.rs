@@ -5,7 +5,10 @@
 //! macro is a walk through the classes, apart from repairs. The term of a move is what a state
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! value at any prices is an upper bound.
-use super::{PriceGraph, Way, budget};
+use super::{
+    state::{Way, budget},
+    template_graph::PriceGraph,
+};
 use crate::{
     AtomicFlag,
     tropical::{
@@ -214,7 +217,7 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
 /// A proof that no macro of any length reaches the progress and the quality cap with the settings
 /// of the graph. Only `Classes` can create it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tropical::horizon) struct Excluded(());
+pub struct Excluded(());
 
 /// What prices show about the progress and the quality cap of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

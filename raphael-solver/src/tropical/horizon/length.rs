@@ -3,9 +3,8 @@ use super::{
     AtLength, BoundTiming, CHUNK, Candidate, Checks, DurabilityGraph, HorizonSettings,
     HorizonSolver, Label, LabelCounts, MemoryBudget, OnceCell, OutOfMemory, PART, Pending,
     ProgressInSteps, PrunedLayer, Query, Score, SimulationState, SolverException, Statistics,
-    Trace, Verdict,
-    bound::{self, RemainingLayers},
-    into_parts, polyfill, quality_bound_is_due, search_work,
+    Trace, Verdict, into_parts, polyfill, quality_bound_is_due, search_work,
+    step_bound::{self, RemainingLayers},
 };
 use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
 use dp_tables::memory::Reservation;
@@ -40,7 +39,7 @@ impl<'a> FixedLength<'a> {
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
         let prepared = solver.bound.prepare(steps, solver.query.stop(), stats);
-        let Some(layers) = bound::optional(prepared)? else {
+        let Some(layers) = step_bound::optional(prepared)? else {
             return Ok(None);
         };
         let frontier = Frontier::from_root(solver.settings, solver.query.memory())?;

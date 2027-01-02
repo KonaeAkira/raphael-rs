@@ -4,7 +4,10 @@ use crate::{
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
         horizon::{
-            bound::{Axis, tests::graph},
+            step_bound::{
+                Axis,
+                template_graph::{self, tests::graph},
+            },
             tests::random_craft,
         },
         tests::settings,
@@ -145,7 +148,7 @@ fn adversarial_mode_has_the_moves_of_normal_mode() {
         let [normal, adversarial] = [false, true].map(|adversarial| {
             s.simulator_settings.adversarial = adversarial;
             let g = graph(s, axis);
-            pairs += super::super::tests::pairs(&g);
+            pairs += template_graph::tests::pairs(&g);
             let keys = Partition::new(&g).keys;
             let moves = Classes::new(&g).moves.into_iter().map(|moves| {
                 let moves = moves.into_iter().map(|m| (keys[m.child], m.term));
