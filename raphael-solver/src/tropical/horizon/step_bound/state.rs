@@ -83,10 +83,11 @@ impl Terms {
         }
     }
 
-    /// The `Source` of `reduce` for a craft that starts with `initial`. A craft that can still use
-    /// Heart and Soul, Quick Innovation and all charges has every move of one that cannot. The
-    /// reduced state already pays for Muscle Memory, and Trained Perfection must not be allowed.
-    pub fn source(buffs: Effects, initial: Effects) -> Effects {
+    /// The `RepresentativeOf` of `reduce` for a craft that starts with `initial`. A craft that can
+    /// still use Heart and Soul, Quick Innovation and all charges has every move of one that
+    /// cannot. The reduced state already pays for Muscle Memory, and Trained Perfection must not be
+    /// allowed.
+    pub fn representative(buffs: Effects, initial: Effects) -> Effects {
         buffs
             .with_heart_and_soul_available(initial.heart_and_soul_available())
             .with_quick_innovation_available(initial.quick_innovation_available())

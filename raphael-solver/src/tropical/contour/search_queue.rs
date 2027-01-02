@@ -376,7 +376,7 @@ impl SearchQueue {
         self.expanded.free_first()
     }
 
-    pub fn has_waiting_prefixes(&self) -> bool {
+    pub fn has_waiting_labels(&self) -> bool {
         self.waiting.iter().any(|labels| !labels.is_empty())
     }
 

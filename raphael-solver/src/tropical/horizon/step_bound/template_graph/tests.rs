@@ -66,7 +66,7 @@ fn each_row_reads_its_own_ways() {
 fn find_ignores_effects_that_the_graph_leaves_out() {
     let g = graph(settings(&[Action::GreatStrides]), Requirement::Progress);
     let find = |effects| {
-        let places = g.find(effects, NO_LOSS);
+        let places = g.find(effects, AFTER_NORMAL);
         places.map(
             |Places {
                  exact,
@@ -117,7 +117,7 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
     s.simulator_settings.adversarial = false;
     let mut checked = 0;
     for (node, moves) in g.graph.nodes() {
-        if node.loss != NO_LOSS {
+        if node.unreliable_level != AFTER_NORMAL {
             continue;
         }
         let touches = moves.filter_map(|outcomes| match outcomes {

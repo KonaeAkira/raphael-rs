@@ -1,6 +1,6 @@
 //! An upper bound for every finishing suffix, over all lengths. The tables pool CP and durability in
 //! one budget and round progress to a grid.
-//! If no table fits, the quality cap is the upper bound of every state.
+//! If no table fits, max quality is the upper bound of every state.
 mod select;
 mod solver;
 mod state;

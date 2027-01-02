@@ -39,7 +39,7 @@ impl CheckedSettings {
 
 /// The settings of the craft, with all of its CP and durability. `for_steps` can lower both, and
 /// then a proof about macros of any length may not hold for the craft. Outside tests, only
-/// `Query::with_bounds` creates this type.
+/// `SolveContext::with_bounds` creates this type.
 #[derive(Clone, Copy)]
 pub(super) struct CraftSettings(CheckedSettings);
 
@@ -86,7 +86,7 @@ impl Deref for CraftSettings {
 /// other way.
 ///
 /// Aeneas cannot translate `dyn Fn`. Formal verification treats this type and its methods as
-/// opaque, so that it can translate `Query`.
+/// opaque, so that it can translate `SolveContext`.
 pub(super) struct ProgressReporter<'a>(&'a ProgressCallback<'a>);
 
 impl<'a> ProgressReporter<'a> {
@@ -102,7 +102,7 @@ impl<'a> ProgressReporter<'a> {
 /// The settings of one solve and the quality bound that Horizon and Contour share. The bound is
 /// built at most once, or twice if the first build ran out of memory. The fields are private, so
 /// other modules cannot combine the bound with other settings.
-pub(super) struct Query<'a> {
+pub(super) struct SolveContext<'a> {
     settings: CraftSettings,
     /// Both searches and all of their tables share it.
     memory: MemoryBudget,
@@ -127,7 +127,7 @@ pub(super) struct Solution {
     pub actions: Vec<Action>,
 }
 
-impl<'a> Query<'a> {
+impl<'a> SolveContext<'a> {
     pub(super) fn with_bounds(
         settings: SolverSettings,
         stop: &'a AtomicFlag,
@@ -264,7 +264,7 @@ impl<'a> Query<'a> {
         )
     }
 
-    /// A query whose plan ran out of memory.
+    /// A `SolveContext` whose plan ran out of memory.
     #[cfg(test)]
     pub(super) fn without_memory(self) -> Self {
         let planned = self.take_plan().unwrap().without_memory();
@@ -328,7 +328,9 @@ fn zero_target_matches_enumeration() {
         let mut settings = enumeration_settings();
         settings.simulator_settings.max_quality = 0;
         settings.simulator_settings.backload_progress = backload;
-        check_enumeration(&Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap());
+        check_enumeration(
+            &SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap(),
+        );
     }
 }
 

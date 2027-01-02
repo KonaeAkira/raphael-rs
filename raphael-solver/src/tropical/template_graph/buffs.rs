@@ -8,7 +8,8 @@ use raphael_sim::{
 };
 use rayon::prelude::*;
 
-/// Which values of a buff are enough if the reduced state leaves it out. See `Explorer::sources`.
+/// Which values of a buff are enough if the reduced state leaves it out. See
+/// `Explorer::representatives`.
 pub(super) enum Enough {
     All,
     Last,
@@ -130,18 +131,18 @@ pub(super) struct BuffUse {
     pub(super) values: Vec<u8>,
     /// How much more the reduced state of the start has for each value than without the buff.
     pub(super) credits: Vec<[i32; 3]>,
-    /// Whether `sources` can leave out values.
+    /// Whether `representatives` can leave out values.
     pub(super) fewer: bool,
     /// Whether the reduced state already gives at least what one step can gain with the buff. A
     /// craft without it then has steps that are at least as good.
     pub(super) paid: bool,
-    /// What `sources` found in all reduced states so far.
+    /// What `representatives` found in all reduced states so far.
     pub(super) found: Found,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Found {
-    /// Whether the sources do not have all values of the buff.
+    /// Whether the representatives do not have all values of the buff.
     pub(super) used_fewer: bool,
     /// Whether the function does not treat the buff everywhere as for the start of the craft.
     pub(super) uneven: bool,
@@ -157,41 +158,41 @@ pub(super) fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
     credit[0] >= gain[0] && credit[1] <= gain[1] && credit[2] >= gain[2]
 }
 
-/// A set of buffs that stands for others with the same reduced state, see `Explorer::sources`.
+/// A set of buffs that stands for others with the same reduced state, see `Explorer::representatives`.
 #[derive(Clone, Copy)]
-pub struct SourceBuffs {
+pub struct Representative {
     pub buffs: Effects,
     /// The reduced state of a craft that has only these buffs.
     pub(super) reduced: ReducedState,
 }
 
-/// What `Explorer::sources` found for one reduced state.
-struct Sources {
-    list: Buffer<SourceBuffs>,
+/// What `Explorer::representatives` found for one reduced state.
+struct Representatives {
+    list: Buffer<Representative>,
     /// In the order of `BUFFS`.
     found: [Found; BUFFS.len()],
 }
 
-/// The sources of all reduced states that an exploration has found.
-pub(super) struct KnownSources {
-    of_nodes: CountedMap<Effects, Buffer<SourceBuffs>>,
+/// The representatives of all reduced states that an exploration has found.
+pub(super) struct KnownRepresentatives {
+    of_nodes: CountedMap<Effects, Buffer<Representative>>,
 }
 
-impl KnownSources {
+impl KnownRepresentatives {
     pub(super) fn new(memory: &MemoryBudget) -> Self {
         Self {
             of_nodes: CountedMap::new(memory),
         }
     }
 
-    /// The sources of `node`, which `find_sources` must have added.
-    pub(super) fn of(&self, node: Template) -> &[SourceBuffs] {
-        let sources = self.of_nodes.get(&node.buffs);
-        sources.expect("the sources of every new node are known")
+    /// The representatives of `node`, which `find_representatives` must have added.
+    pub(super) fn of(&self, node: Template) -> &[Representative] {
+        let representatives = self.of_nodes.get(&node.buffs);
+        representatives.expect("the representatives of every new node are known")
     }
 }
 
-/// What `Explorer::find_sources` found out about all sources so far.
+/// What `Explorer::find_representatives` found out about all representatives so far.
 pub(super) enum Prepared {
     Enough,
     /// Some buff now needs all of its values, so the graph so far misses moves.
@@ -209,13 +210,17 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
     ///   reduced state never has them.
     ///
     /// `explore` starts again if the function does not treat a buff the same everywhere.
-    fn sources(&self, node: Effects, memory: &MemoryBudget) -> Result<Sources, OutOfMemory> {
+    fn representatives(
+        &self,
+        node: Effects,
+        memory: &MemoryBudget,
+    ) -> Result<Representatives, OutOfMemory> {
         // One place where the function is uneven is enough.
         let mut found = self.buffs.each_ref().map(|buff| Found {
             used_fewer: false,
             ..buff.found
         });
-        let mut sources = vec![node];
+        let mut representatives = vec![node];
         let mut values = Vec::new();
         let uses = self.buffs.iter().zip(&mut found);
         for (buff, (of_buff, found)) in BUFFS.iter().zip(uses) {
@@ -229,7 +234,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
             {
                 continue;
             }
-            // `each_step` plays fewer steps for the sources after the first one.
+            // `each_step` plays fewer steps for the representatives after the first one.
             found.used_fewer = values.len() > 1 && !matches!(buff.enough, Enough::All);
             if of_buff.fewer && of_buff.paid && values.contains(&0) {
                 values.retain(|&value| value == 0);
@@ -251,24 +256,32 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
                     }
                 }
             }
-            let count = sources.len();
-            for source in 0..count {
-                let source = sources[source];
-                sources.extend(values.iter().map(|&value| (buff.with)(source, value)));
+            let count = representatives.len();
+            for i in 0..count {
+                let representative = representatives[i];
+                representatives.extend(
+                    values
+                        .iter()
+                        .map(|&value| (buff.with)(representative, value)),
+                );
             }
-            sources.drain(..count);
+            representatives.drain(..count);
         }
         // The function can leave out a buff only together with another one.
-        let mut list = memory.buffer(sources.len())?;
-        list.extend(sources.into_iter().map(|buffs| self.source(buffs)));
-        list.retain(|source| source.reduced.buffs == node);
+        let mut list = memory.buffer(representatives.len())?;
+        list.extend(
+            representatives
+                .into_iter()
+                .map(|buffs| self.representative(buffs)),
+        );
+        list.retain(|representative| representative.reduced.buffs == node);
         self.note_uneven(&list, &mut found);
-        Ok(Sources { list, found })
+        Ok(Representatives { list, found })
     }
 
-    /// Notes the buffs of which `sources` needs all values, because the function does not treat them the
-    /// same way for `sources` as for the start of the craft.
-    fn note_uneven(&self, sources: &[SourceBuffs], found: &mut [Found; BUFFS.len()]) {
+    /// Notes the buffs of which `representatives` needs all values, because the function does not
+    /// treat them the same way for `representatives` as for the start of the craft.
+    fn note_uneven(&self, representatives: &[Representative], found: &mut [Found; BUFFS.len()]) {
         let mut others = Vec::new();
         let uses = self.buffs.iter().zip(found);
         for (buff, (of_buff, found)) in BUFFS.iter().zip(uses) {
@@ -276,9 +289,13 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
                 continue;
             }
             let reduce = |buffs, value| self.constant((buff.with)(buffs, value));
-            // The value of this buff in a source does not matter.
+            // The value of this buff in a representative does not matter.
             others.clear();
-            others.extend(sources.iter().map(|source| (buff.with)(source.buffs, 0)));
+            others.extend(
+                representatives
+                    .iter()
+                    .map(|representative| (buff.with)(representative.buffs, 0)),
+            );
             others.sort_unstable_by_key(|buffs| buffs.into_bits());
             others.dedup();
             let same = others.iter().all(|&buffs| {
@@ -316,10 +333,10 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         }
     }
 
-    pub(super) fn find_sources(
+    pub(super) fn find_representatives(
         &mut self,
         nodes: &[Template],
-        known: &mut KnownSources,
+        known: &mut KnownRepresentatives,
         memory: &MemoryBudget,
     ) -> Result<Prepared, OutOfMemory> {
         let mut new: Vec<_> = nodes.iter().map(|node| node.buffs).collect();
@@ -329,9 +346,11 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         if new.is_empty() {
             return Ok(Prepared::Enough);
         }
-        let sources = new.par_iter().map(|&buffs| self.sources(buffs, memory));
-        let sources: Vec<_> = sources.collect::<Result<_, _>>()?;
-        for (buffs, found) in new.into_iter().zip(sources) {
+        let representatives = new
+            .par_iter()
+            .map(|&buffs| self.representatives(buffs, memory));
+        let representatives: Vec<_> = representatives.collect::<Result<_, _>>()?;
+        for (buffs, found) in new.into_iter().zip(representatives) {
             known.of_nodes.insert(buffs, found.list)?;
             for (buff, found) in self.buffs.iter_mut().zip(found.found) {
                 buff.found.uneven |= found.uneven;

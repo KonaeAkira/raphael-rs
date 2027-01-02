@@ -45,12 +45,12 @@ enum Budget {
     Lowered,
 }
 
-/// A proof that no macro of any length reaches the progress and the quality cap of the craft.
+/// A proof that no macro of any length reaches the required progress and max quality of the craft.
 ///
-/// The private field makes formal verification easier, because only `HorizonSettings::exclude_cap`
-/// can create this proof.
+/// The private field makes formal verification easier, because only
+/// `HorizonSettings::exclude_max_quality` can create this proof.
 #[derive(Debug)]
-pub(super) struct CapExcluded(());
+pub(super) struct MaxQualityExcluded(());
 
 impl HorizonSettings {
     pub(super) fn new(settings: CraftSettings) -> Self {
@@ -71,9 +71,9 @@ impl HorizonSettings {
 
     /// Turn a proof for the graph of these settings into one for the craft. Return `None` if the
     /// craft has more CP or durability than the graph.
-    pub(super) fn exclude_cap(self, _: Excluded) -> Option<CapExcluded> {
+    pub(super) fn exclude_max_quality(self, _: Excluded) -> Option<MaxQualityExcluded> {
         match self.budget {
-            Budget::Full => Some(CapExcluded(())),
+            Budget::Full => Some(MaxQualityExcluded(())),
             Budget::Lowered => None,
         }
     }

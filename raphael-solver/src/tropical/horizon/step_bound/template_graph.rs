@@ -8,8 +8,8 @@ use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
     horizon::{NODE_LIMIT, RewardRule},
     template_graph::{
-        self, Amounts, Craft, Explorer, Losses, MergedStep, ReducedState, Setup, Source,
-        SourceBuffs, Template, round_up,
+        self, Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, RepresentativeOf,
+        Setup, Template, UnreliableLevels, round_up,
     },
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
@@ -19,11 +19,11 @@ use dp_tables::{
 };
 use raphael_sim::{Action, Effects, Settings};
 
-/// The possible losses that the graph tells apart: none and any. The two cases of a state are then
-/// that the last touch was Normal and that it was Poor.
-pub(super) const LOSSES: Losses = Losses::NONE_AND_ANY;
-pub(super) const NO_LOSS: u8 = 0;
-pub(super) const ANY_LOSS: u8 = 1;
+/// The possible levels of `unreliable_quality` that the graph tells apart: none and any. The two
+/// cases of a state are then that the last touch was Normal and that it was Poor.
+pub(super) const UNRELIABLE_LEVELS: UnreliableLevels = UnreliableLevels::NONE_AND_ANY;
+pub(super) const AFTER_NORMAL: u8 = 0;
+pub(super) const AFTER_POOR: u8 = 1;
 
 /// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
 /// as the best of them.
@@ -58,10 +58,10 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
     node: Template,
-    sources: &[SourceBuffs],
+    representatives: &[Representative],
     usage: &impl Fn(Change) -> ResourceUsage,
 ) -> (Vec<Outcomes<(Template, Edge)>>, UsagesOfMoves) {
-    let waited = explorer.wait(node, sources[0].buffs);
+    let waited = explorer.wait(node, representatives[0].buffs);
     let wait_edge = Edge {
         usages: 0,
         usage_count: 0,
@@ -76,11 +76,11 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     edges.push(([waited; 2], [wait_edge; 2]));
     let mut usages = Vec::with_capacity(combos);
     usages.push((0, ResourceUsage::WAIT));
-    explorer.each_step(node, sources, |step: &MergedStep| {
+    explorer.each_step(node, representatives, |step: &MergedStep| {
         let seen = explorer.edges(step);
-        let to = step.losses.map(|loss| Template {
+        let to = step.unreliable_levels.map(|unreliable_level| Template {
             buffs: step.to.buffs,
-            loss,
+            unreliable_level,
         });
         let Amounts {
             cp,
@@ -156,13 +156,13 @@ fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
     memory: &MemoryBudget,
     stop: &AtomicFlag,
     reduce: V,
-    source: Source<'_>,
+    representative: RepresentativeOf<'_>,
     usage: impl Fn(Change) -> ResourceUsage + Sync,
 ) -> Result<(Graph<Template, Edge>, Buffer<ResourceUsage>), BuildError> {
     let explorer = Explorer::new(setup, reduce);
     let expand = |node: Template| {
-        let sources = [explorer.source(source(node.buffs))];
-        moves(&explorer, needs_step, node, &sources, &usage)
+        let representatives = [explorer.representative(representative(node.buffs))];
+        moves(&explorer, needs_step, node, &representatives, &usage)
     };
     let mut usages = memory.buffer(0)?;
     let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
@@ -247,7 +247,7 @@ impl TemplateGraph {
             actions: combos
                 .filter(|combo| !paid.iter().any(|&action| **combo == [action]))
                 .collect(),
-            losses: LOSSES,
+            unreliable_levels: UNRELIABLE_LEVELS,
         };
         let initial = Effects::initial(&setup.settings);
         let (graph, usages) = explore(
@@ -257,7 +257,7 @@ impl TemplateGraph {
             memory,
             stop,
             |craft| model.terms.reduce(craft),
-            &|buffs| Terms::source(buffs, initial),
+            &|buffs| Terms::representative(buffs, initial),
             |change| ResourceUsage::new(&change, model.terms),
         )?;
         let scratch = Scratch {
@@ -313,12 +313,12 @@ impl TemplateGraph {
 
     /// `None` if the graph does not have the node. This hashes the node.
     #[inline]
-    pub(super) fn find(&self, effects: Effects, loss: u8) -> Option<Places> {
+    pub(super) fn find(&self, effects: Effects, unreliable_level: u8) -> Option<Places> {
         // `budget` counts the turns of Manipulation.
         let craft = Craft::empty(effects.with_manipulation(0));
         let node = self.graph.find(&Template {
             buffs: self.model.terms.reduce(&craft).buffs,
-            loss,
+            unreliable_level,
         })?;
         Some(Places {
             exact: self.exact.place(node)?,

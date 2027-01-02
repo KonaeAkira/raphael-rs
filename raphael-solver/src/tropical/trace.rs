@@ -153,9 +153,9 @@ impl Trace {
 }
 
 impl Score {
-    fn improves(self, other: Self, cap: u16) -> bool {
-        let quality = self.quality.min(cap);
-        let current = other.quality.min(cap);
+    fn improves(self, other: Self, max_quality: u16) -> bool {
+        let quality = self.quality.min(max_quality);
+        let current = other.quality.min(max_quality);
         if quality != current {
             quality > current
         } else if self.steps != other.steps {

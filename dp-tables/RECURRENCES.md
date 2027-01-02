@@ -73,7 +73,7 @@ let actions = query.replay(winner)?;
 ```
 
 Horizon can ask for an estimate, build Contour's table, or leave it
-for Contour. [The query](../raphael-solver/src/tropical/query.rs)
+for Contour. [The solve context](../raphael-solver/src/tropical/solve_context.rs)
 keeps the plan or the filled bound across the handoff. After Horizon
 releases its private tables, Contour can retry a failed allocation.
 
@@ -298,7 +298,7 @@ quality. A prefix that cannot beat the incumbent can be discarded.
 
 #### Build the bound once
 
-[The graph builder](../raphael-solver/src/tropical/view/explore.rs)
+[The graph builder](../raphael-solver/src/tropical/template_graph/explore.rs)
 merges equal nodes once in adversarial mode. `from_root` requests the
 positions a walk from the root can read. The planner groups states to
 estimate reachable progress ranges and orders nodes for locality.
@@ -306,7 +306,7 @@ estimate reachable progress ranges and orders nodes for locality.
 ```rust
 let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
     .reach_group(|state| state.buffs.strip_quality_effects())?
-    .node_order(|state| (state.loss, state.buffs.into_bits()))?;
+    .node_order(|state| (state.unreliable_level, state.buffs.into_bits()))?;
 ```
 
 #### Fill order
@@ -319,7 +319,7 @@ offset(child) - spent < offset(parent)
 ```
 
 A free move requires a strictly smaller offset. A refund of three units
-requires a drop of at least four. [Contour's offset](../raphael-solver/src/tropical/view/mod.rs)
+requires a drop of at least four. [Contour's offset](../raphael-solver/src/tropical/template_graph/mod.rs)
 counts turns, combos, guard turns, a possible loss and remaining charges.
 The planner checks the actual rounded spend and returns
 `Refusal::WrongOrder { from, to }` with the two indices in graph order.
@@ -327,7 +327,7 @@ Exact spending requires positive costs and zero offsets.
 
 #### Fit the table
 
-[The solver chooses the order of trials](../raphael-solver/src/tropical/view/contour.rs).
+[The solver chooses the order of trials](../raphael-solver/src/tropical/contour/quality_bound/select.rs).
 Each `layout_at` rounds the target and each move's contribution up to
 whole units. The costs, order and reachable budgets stay fixed. Check
 the minimum cell footprint before paying to score a candidate.

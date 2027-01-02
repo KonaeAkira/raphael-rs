@@ -9,7 +9,7 @@ use crate::tropical::{
             prices::tests::solution,
             remaining_steps::Child,
             template_graph::{
-                LOSSES,
+                UNRELIABLE_LEVELS,
                 tests::{graph, pairs},
             },
         },
@@ -58,7 +58,7 @@ fn craft_root(g: &TemplateGraph) -> Root {
     let (demand, reward) = g.model.terms.root(sim);
     Root {
         state: SimulationState::new(sim),
-        places: g.find(Effects::initial(sim), NO_LOSS).unwrap(),
+        places: g.find(Effects::initial(sim), AFTER_NORMAL).unwrap(),
         demand,
         target: reward * UNIT,
     }
@@ -500,7 +500,7 @@ impl Check<'_> {
                 best = best.max(self.best(child, k - steps));
             }
         }
-        let [first, second] = LOSSES.cases(state.unreliable_quality);
+        let [first, second] = UNRELIABLE_LEVELS.cases(state.unreliable_quality);
         if let Some(quality) = best
             && self.g.find(state.effects, first.0).is_some()
         {
@@ -513,14 +513,14 @@ impl Check<'_> {
             } else {
                 quality
             };
-            for (loss, more) in [first, second] {
-                let places = self.g.find(state.effects, loss).unwrap();
+            for (unreliable_level, more) in [first, second] {
+                let places = self.g.find(state.effects, unreliable_level).unwrap();
                 let missing = (i32::from(q) - i32::from(state.quality) - more).max(0);
                 let (demand, reward) = model.terms.project(demand.max(0), missing);
                 for table in self.tables {
                     assert!(
                         table.upper(state, k, places, demand) >= reward * UNIT,
-                        "{k} {state:?} {quality} {loss} {:?}",
+                        "{k} {state:?} {quality} {unreliable_level} {:?}",
                         table.price
                     );
                 }
@@ -672,7 +672,7 @@ fn upper_agrees_with_every_table_when_heart_and_soul_has_a_price() {
         prices.tables = tables.into();
         let mut bound = StepBound {
             prices,
-            chosen_work: Updates::default(),
+            chosen_work: CellUpdates::default(),
             stopped_early: false,
             candidate_lengths: 1..=9,
         };
@@ -766,7 +766,7 @@ fn the_bound_allows_every_prefix_of_a_real_macro() {
             StepBound::without_contour(settings, requirement, &stop, &mut stats).unwrap();
         assert!(bound.candidate_lengths.contains(&steps.get()));
         // Also check the tables that this adds.
-        let check = bound.choose_prices(steps, Updates(u64::MAX), &stop, &mut stats);
+        let check = bound.choose_prices(steps, CellUpdates(u64::MAX), &stop, &mut stats);
         assert!(check == Ok(Verdict::Unknown));
         let mut layers = bound.prepare(steps, &stop, &mut stats).ok().unwrap();
         let mut layer = layers.next_layer(0).unwrap();
@@ -811,7 +811,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
             let work = bound.prices.table_work(steps);
             let length = NonZeroU8::new(steps).unwrap();
             for tables in [0, 20] {
-                let limit = Updates(bound.chosen_work.0 + tables * work.0 + work.0 - 1);
+                let limit = CellUpdates(bound.chosen_work.0 + tables * work.0 + work.0 - 1);
                 let check = bound
                     .choose_prices(length, limit, &stop, &mut stats)
                     .unwrap();
@@ -832,7 +832,7 @@ fn chosen_prices_lower_the_bound_of_the_root_and_do_not_exclude_a_real_macro() {
         let price = Prices::default();
         bound.prices.tables = vec![build(&bound.prices.graph, price, shorter.get())];
         if !bound.prices.excludes(shorter.get()) {
-            let check = bound.choose_prices(shorter, Updates(u64::MAX), &stop, &mut stats);
+            let check = bound.choose_prices(shorter, CellUpdates(u64::MAX), &stop, &mut stats);
             assert!(check == Ok(Verdict::Excluded));
             excluded += 1;
         }

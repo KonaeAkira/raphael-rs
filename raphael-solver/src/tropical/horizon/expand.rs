@@ -60,7 +60,7 @@ fn concat(
     Ok(joined)
 }
 
-// Worker threads borrow the prepared bounds, never the Query or its callback.
+// Worker threads borrow the prepared bounds, never the SolveContext or its callback.
 pub(super) struct Expansion<'a> {
     pub(super) settings: HorizonSettings,
     pub(super) bound: LayerBound<'a>,
@@ -152,7 +152,9 @@ impl Expansion<'_> {
                 debug_assert!(upper.is_none() || bound.allows(state));
                 (upper.is_some() || bound.allows(state))
                     && self.progress_allows(bound, state)
-                    && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
+                    && self
+                        .quality_bound
+                        .is_none_or(|b| b.may_reach_max_quality(state))
             }
         };
         if !allowed {

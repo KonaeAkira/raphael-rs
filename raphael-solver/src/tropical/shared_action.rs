@@ -42,7 +42,7 @@ struct UnreliableChange {
     /// The quality also increases by `min(u, most_recovered)`.
     most_recovered: u16,
     /// `u` becomes `loss + earlier * u`, or 0 if that is negative. `loss` is 0 if `earlier` is
-    /// `ParetoFront`, so the result fits in `u16`.
+    /// `Kept`, so the result fits in `u16`.
     loss: u16,
     earlier: Earlier,
 }
@@ -54,7 +54,7 @@ struct UnreliableChange {
 enum Earlier {
     Subtracted = -1,
     Dropped = 0,
-    ParetoFront = 1,
+    Kept = 1,
 }
 
 impl QualityChange {
@@ -74,7 +74,7 @@ impl QualityChange {
         let earlier = match with.unreliable_quality {
             after if after == loss => Earlier::Dropped,
             0 => Earlier::Subtracted,
-            u16::MAX if loss == 0 => Earlier::ParetoFront,
+            u16::MAX if loss == 0 => Earlier::Kept,
             _ => return None,
         };
         Some(Self {
@@ -358,7 +358,7 @@ mod tests {
                     match change.quality.unreliable.map(|change| change.earlier) {
                         Some(Earlier::Subtracted) => subtracted += 1,
                         Some(Earlier::Dropped) => dropped += 1,
-                        Some(Earlier::ParetoFront) => kept += 1,
+                        Some(Earlier::Kept) => kept += 1,
                         None => {}
                     }
                     let limit = sim.max_progress.saturating_sub(change.progress);

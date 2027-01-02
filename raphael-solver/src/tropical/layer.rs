@@ -309,8 +309,8 @@ pub(super) struct Pending<L> {
     /// The labels are pruned when there are more than this.
     limit: usize,
     memory: MemoryBudget,
-    /// Enough for `prune`. It grows together with the memory for the labels, so the labels can always be
-    /// pruned.
+    /// Enough for `prune`. It grows together with the memory for the labels, so the labels can
+    /// always be pruned.
     index: Reservation,
     /// Whether `prune_once` was called since the last `advance`.
     pruned_once: bool,

@@ -84,8 +84,8 @@ impl Key {
 struct Member {
     class: usize,
     turns: Holdings,
-    /// See `Template::loss`.
-    loss: u8,
+    /// See `Template::unreliable_level`.
+    unreliable_level: u8,
 }
 
 struct Partition<'a> {
@@ -113,7 +113,7 @@ impl<'a> Partition<'a> {
             Member {
                 class,
                 turns,
-                loss: node.loss,
+                unreliable_level: node.unreliable_level,
             }
         });
         let members = members.collect();
@@ -127,12 +127,12 @@ impl<'a> Partition<'a> {
 
     /// The moves of each class. A touch that Poor can hit is worth the smaller of its two outcomes,
     /// so the move for Normal alone gives an upper bound. Only Poor leads to the nodes with a
-    /// possible loss, so their moves are left out. With more than two `LOSSES`, both outcomes could
-    /// have a possible loss.
+    /// possible `unreliable_level`, so their moves are left out. With more than two
+    /// `UNRELIABLE_LEVELS`, both outcomes could have a possible `unreliable_level`.
     fn moves(&self) -> Vec<impl Iterator<Item = Move> + Send> {
         let mut nodes: Vec<_> = self.keys.iter().map(|_| Vec::new()).collect();
         for (node, moves) in self.graph.graph.nodes_as(&self.members) {
-            if node.loss == 0 {
+            if node.unreliable_level == 0 {
                 nodes[node.class].push((node, moves));
             }
         }
@@ -143,7 +143,7 @@ impl<'a> Partition<'a> {
                 moves.flat_map(move |outcomes| {
                     let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
                         outcomes;
-                    debug_assert_eq!(child.loss, 0);
+                    debug_assert_eq!(child.unreliable_level, 0);
                     let turns = before * child.turns;
                     edge.usages(usages).iter().map(move |usage| Move {
                         child: child.class,
@@ -214,16 +214,16 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
     walk.checked_mul(term).ok_or(Unsolved)
 }
 
-/// A proof that no macro of any length reaches the progress and the quality cap with the settings
+/// A proof that no macro of any length reaches the required progress and max quality with the settings
 /// of the graph. Only `BuffClasses` can create it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Excluded(());
 
-/// What prices show about the progress and the quality cap of a craft.
+/// What prices show about the required progress and max quality of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CapCheck {
+pub(super) enum MaxQualityCheck {
     Excluded(Excluded),
-    /// No prices exclude the cap. It can still be out of reach.
+    /// No prices exclude max quality. It can still be out of reach.
     Unknown,
     Interrupted,
 }
@@ -285,17 +285,17 @@ impl<'a> BuffClasses<'a> {
         Self { graph, moves }
     }
 
-    /// Look for prices that show that no macro reaches the progress and the quality cap.
+    /// Look for prices that show that no macro reaches the required progress and max quality.
     ///
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
-    pub(super) fn prove_max_quality_unreachable(&self, stop: &AtomicFlag) -> CapCheck {
+    pub(super) fn prove_max_quality_unreachable(&self, stop: &AtomicFlag) -> MaxQualityCheck {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
-        // excludes the cap.
-        self.search(stop).unwrap_or(CapCheck::Unknown)
+        // excludes max quality.
+        self.search(stop).unwrap_or(MaxQualityCheck::Unknown)
     }
 
-    fn search(&self, stop: &AtomicFlag) -> Result<CapCheck, Unsolved> {
+    fn search(&self, stop: &AtomicFlag) -> Result<MaxQualityCheck, Unsolved> {
         let model = &self.graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -306,7 +306,7 @@ impl<'a> BuffClasses<'a> {
             cuts.forbid(DURABILITY.powi(repair.units) / CP.powi(repair.cp))?;
         }
         let start = start(sim) / GAIN.powi(demand);
-        // The cuts only propose prices. Only a result of `value` can exclude the cap.
+        // The cuts only propose prices. Only a result of `value` can exclude max quality.
         while !stop.is_set() {
             let Solution {
                 level,
@@ -318,12 +318,12 @@ impl<'a> BuffClasses<'a> {
             let target = i64::from(reward) * i64::from(prices.denominator);
             // No prices give less than this level.
             if level / common >= target {
-                return Ok(CapCheck::Unknown);
+                return Ok(MaxQualityCheck::Unknown);
             }
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
                     if add(value, prices.value(start)?)? < target {
-                        return Ok(CapCheck::Excluded(Excluded(())));
+                        return Ok(MaxQualityCheck::Excluded(Excluded(())));
                     }
                     cuts.bound(join(start, walk)?)?;
                 }
@@ -331,7 +331,7 @@ impl<'a> BuffClasses<'a> {
                 Value::Unbounded(walks) => {
                     for walk in walks {
                         if stop.is_set() {
-                            return Ok(CapCheck::Interrupted);
+                            return Ok(MaxQualityCheck::Interrupted);
                         }
                         // An earlier cut can already rule out this loop, and every cut makes the
                         // later ones slower.
@@ -342,7 +342,7 @@ impl<'a> BuffClasses<'a> {
                 }
             }
         }
-        Ok(CapCheck::Interrupted)
+        Ok(MaxQualityCheck::Interrupted)
     }
 
     /// The most that a walk from the first class can gain.

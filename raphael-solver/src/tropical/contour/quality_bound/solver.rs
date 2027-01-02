@@ -5,7 +5,7 @@ use super::{
     table::{Frozen, QualityRule, Table, TablePlan},
 };
 use crate::tropical::{
-    CraftSettings, Statistics, TABLE_BYTES, TableCost, Updates, bound_table::BoundTable,
+    CellUpdates, CraftSettings, Statistics, TABLE_BYTES, TableCost, bound_table::BoundTable,
 };
 use crate::utils::ScopedTimer;
 use crate::{AtomicFlag, SolverException};
@@ -44,7 +44,7 @@ impl QualityBoundPlan {
 
     pub(in crate::tropical) fn cost(&self) -> TableCost {
         match &self.first.accepted {
-            Some(planned) => TableCost::Fill(Updates(planned.estimate().updates)),
+            Some(planned) => TableCost::Fill(CellUpdates(planned.estimate().updates)),
             None => TableCost::NoTable,
         }
     }
@@ -53,10 +53,10 @@ impl QualityBoundPlan {
     /// `moves` is the number of moves in Horizon's graph, which has a similar size but merges the
     /// nodes that differ only in their unused charges. So this multiplies by the charges. The few
     /// nodes from before a charge is used do not count.
-    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> Updates {
+    pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> CellUpdates {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
-        Updates(moves as u64 * u64::from(charges) * most_columns(sim) * layers as u64)
+        CellUpdates(moves as u64 * u64::from(charges) * most_columns(sim) * layers as u64)
     }
 
     /// The memory that `build` needs in addition to what the plan already has.
@@ -141,7 +141,7 @@ fn exception(error: BuildError) -> SolverException {
 pub(in crate::tropical) struct QualityBound {
     root_bound: RootBound,
     /// `None` if no table fits. The craft may still have a solution, so the search continues with the
-    /// quality cap as the upper bound of every state.
+    /// max quality as the upper bound of every state.
     table: Option<Table>,
     /// Why better tables were not built.
     refusals: Vec<Refusal>,
@@ -176,9 +176,9 @@ impl RootBound {
         self.upper
     }
 
-    // Only an upper bound below the cap guarantees that additional quality
-    // will survive saturation. User permission to finish below the cap cannot.
-    pub(in crate::tropical::contour) fn below_cap(self) -> bool {
+    // Only an upper bound below max quality guarantees that additional quality
+    // will survive saturation. User permission to finish below max quality cannot.
+    pub(in crate::tropical::contour) fn below_max_quality(self) -> bool {
         self.upper < self.target
     }
 }
@@ -258,12 +258,12 @@ impl QualityBound {
         }
     }
 
-    pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
-        !self.root_bound().below_cap()
+    pub(in crate::tropical) fn root_may_reach_max_quality(&self) -> bool {
+        !self.root_bound().below_max_quality()
     }
 
     #[inline]
-    pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
+    pub(in crate::tropical) fn may_reach_max_quality(&self, state: SimulationState) -> bool {
         self.upper(state) >= Some(u32::from(self.root_bound.target))
     }
 }

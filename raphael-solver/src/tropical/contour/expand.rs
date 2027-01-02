@@ -19,7 +19,7 @@ pub(super) struct ScoreToBeat {
 }
 
 impl ScoreToBeat {
-    pub fn new(incumbent: Option<&Solution>, required_quality: u16, cap: u16) -> Self {
+    pub fn new(incumbent: Option<&Solution>, required_quality: u16, max_quality: u16) -> Self {
         // A finish below the required quality is not kept, so it is never the incumbent.
         incumbent.map_or(
             Self {
@@ -27,7 +27,7 @@ impl ScoreToBeat {
                 best_steps: u16::MAX,
             },
             |best| Self {
-                threshold: best.score.quality.min(cap),
+                threshold: best.score.quality.min(max_quality),
                 best_steps: best.score.steps,
             },
         )

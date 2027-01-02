@@ -448,7 +448,7 @@ fn excludes(simulator_settings: Settings) -> bool {
 }
 
 #[test]
-fn excludes_only_a_cap_out_of_reach() {
+fn excludes_only_max_quality_out_of_reach() {
     use Action::*;
     let specialist = Settings {
         max_cp: 84,
@@ -496,10 +496,10 @@ fn excludes_only_a_cap_out_of_reach() {
     }
 }
 
-/// If the craft must reach full quality, the solver does not use the table, so this also compares the
+/// If the craft must reach max quality, the solver does not use the table, so this also compares the
 /// table with the proofs of Horizon and Contour.
 #[test]
-fn an_excluded_cap_does_not_change_the_answer() {
+fn excluding_max_quality_does_not_change_the_answer() {
     let solve = |simulator_settings, allow_non_max_quality_solutions| {
         let settings = SolverSettings {
             simulator_settings,

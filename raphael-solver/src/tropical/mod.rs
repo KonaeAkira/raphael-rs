@@ -1,12 +1,12 @@
-//! Try full quality at successive fixed lengths, then resolve any remaining
-//! query with Contour's all-length search.
+//! Try max quality at successive fixed lengths, then resolve any remaining
+//! craft with Contour's all-length search.
 mod bound_table;
 mod contour;
 mod horizon;
 mod layer;
 mod polyfill;
-mod query;
 mod shared_action;
+mod solve_context;
 mod state_block;
 mod template_graph;
 mod trace;
@@ -14,8 +14,10 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use horizon::HorizonResult;
 use polyfill::{ProgressCallback, SolutionCallback};
-use query::{CheckedSettings, CraftSettings, ProgressReporter, Query, Score, Solution};
 use raphael_sim::{Action, SimulationState};
+use solve_context::{
+    CheckedSettings, CraftSettings, ProgressReporter, Score, Solution, SolveContext,
+};
 
 /// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
 /// the search does not count, such as temporary copies. The budget is the same on all platforms.
@@ -54,9 +56,9 @@ fn best_quality(state: SimulationState) -> u32 {
 /// A number of cell updates of a table (see `Estimate::updates` in `dp_tables`). The searches
 /// compare work in this unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Updates(u64);
+struct CellUpdates(u64);
 
-impl Updates {
+impl CellUpdates {
     fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
     }
@@ -66,7 +68,7 @@ impl Updates {
 enum TableCost {
     /// No table fits, so the bound has no table and costs nothing.
     NoTable,
-    Fill(Updates),
+    Fill(CellUpdates),
 }
 
 fn sort_key(fields: [u16; 4]) -> u64 {
@@ -123,7 +125,7 @@ impl<'a> TropicalSolver<'a> {
     pub fn solve(&mut self) -> Result<Vec<Action>, SolverException> {
         self.last_solve_runtime_stats = Statistics::default();
         let _total_time = ScopedTimer::new("Tropical / Total Time");
-        let mut query = Query::with_bounds(
+        let mut context = SolveContext::with_bounds(
             self.settings,
             &self.interrupt_signal,
             ProgressReporter::new(&*self.progress_callback),
@@ -131,11 +133,11 @@ impl<'a> TropicalSolver<'a> {
             contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = match horizon::shortest_at_full_quality(&query, stats)? {
+        let winner = match horizon::shortest_at_max_quality(&context, stats)? {
             HorizonResult::Solved(candidate) => candidate,
-            HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
+            HorizonResult::Handoff => contour::best_at_any_length(&mut context, stats)?,
         };
-        let actions = query.replay(winner)?;
+        let actions = context.replay(winner)?;
         (self.solution_callback)(&actions);
         Ok(actions)
     }

@@ -1,4 +1,4 @@
-//! At one fixed length, every finish reaches the cap. Minimize its duration.
+//! At one fixed length, every finish reaches max quality. Minimize its duration.
 use super::{
     AtLength, BoundTiming, HorizonSolver, LabelCounts,
     expand::{CHUNK, Expansion, PART, into_parts},
@@ -11,7 +11,7 @@ use super::{
 use crate::{
     SolverException,
     tropical::{
-        Query, Score, Solution, Statistics,
+        Score, Solution, SolveContext, Statistics,
         bound_table::most_child_bytes,
         layer::{Pending, PrunedLayer, copy_bytes},
         polyfill,
@@ -25,7 +25,7 @@ use std::{cell::OnceCell, num::NonZeroU8};
 
 pub(super) struct FixedLength<'a> {
     steps: NonZeroU8,
-    query: &'a Query<'a>,
+    context: &'a SolveContext<'a>,
     settings: HorizonSettings,
     timing: BoundTiming,
     layers: RemainingLayers<'a>,
@@ -50,15 +50,15 @@ impl<'a> FixedLength<'a> {
         steps: NonZeroU8,
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
-        let prepared = solver.bound.prepare(steps, solver.query.stop(), stats);
+        let prepared = solver.bound.prepare(steps, solver.context.stop(), stats);
         let Some(layers) = step_bound::optional(prepared)? else {
             return Ok(None);
         };
-        let frontier = Frontier::from_root(solver.settings, solver.query.memory())?;
+        let frontier = Frontier::from_root(solver.settings, solver.context.memory())?;
         stats.generated_labels += 1;
         Ok(Some(Self {
             steps,
-            query: solver.query,
+            context: solver.context,
             settings: solver.settings,
             timing: solver.timing,
             layers,
@@ -68,7 +68,7 @@ impl<'a> FixedLength<'a> {
         }))
     }
 
-    pub(super) fn next_prefixes(&mut self) -> Result<Option<PrunedLayer<Label>>, SolverException> {
+    pub(super) fn next_labels(&mut self) -> Result<Option<PrunedLayer<Label>>, SolverException> {
         if self
             .layers
             .next_layer(self.frontier.written_bytes)
@@ -76,10 +76,10 @@ impl<'a> FixedLength<'a> {
         {
             return Ok(None);
         }
-        if self.query.stop().is_set() {
+        if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
-        while self.query.memory().left() + self.frontier.pending.advance_bytes()
+        while self.context.memory().left() + self.frontier.pending.advance_bytes()
             < self.frontier.next_bytes()
         {
             // `Layer::prune` can need less, because it copies only the labels that are left.
@@ -93,14 +93,14 @@ impl<'a> FixedLength<'a> {
 
     pub(super) fn expand(
         &mut self,
-        prefixes: PrunedLayer<Label>,
+        labels: PrunedLayer<Label>,
         stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
-        let parts = into_parts(prefixes, self.query.memory())?;
+        let parts = into_parts(labels, self.context.memory())?;
         let count = parts.iter().map(|part| part.len()).sum();
         self.frontier.record_size(count);
         let progress_bound = HorizonSolver::progress_bound(
-            self.query,
+            self.context,
             self.layers.current(),
             self.progress_graph,
             self.progress_bound,
@@ -108,36 +108,36 @@ impl<'a> FixedLength<'a> {
             stats,
         )?;
         for part in parts {
-            if self.query.stop().is_set() {
+            if self.context.stop().is_set() {
                 return Err(SolverException::Interrupted);
             }
-            let memory = self.query.memory();
+            let memory = self.context.memory();
             memory.make_room(Trace::record_bytes(part.len()), || self.free_memory())?;
             let expansion = Expansion {
                 settings: self.settings,
                 bound: self.layers.current(),
-                quality_bound: self.query.cached_quality_bound(),
+                quality_bound: self.context.cached_quality_bound(),
                 progress_bound,
             };
             let children = self.frontier.children(&part, &expansion)?;
             self.accept(children, stats)?;
             if self.needs_contour(stats)? {
-                let bytes = self.query.quality_bound_bytes()?;
+                let bytes = self.context.quality_bound_bytes()?;
                 memory.make_room(bytes, || self.free_memory())?;
-                let quality = self.query.quality_with_cp_and_durability(stats)?;
-                if !quality.root_may_reach_cap() {
+                let quality = self.context.quality_with_cp_and_durability(stats)?;
+                if !quality.root_may_reach_max_quality() {
                     return Ok(Verdict::Excluded);
                 }
                 self.frontier
                     .pending
-                    .retain(|v, _| quality.may_reach_cap(v.state));
+                    .retain(|v, _| quality.may_reach_max_quality(v.state));
             }
             if self.frontier.pending.exceeds_limit() {
                 self.frontier.remove_slower();
                 (self.frontier.pending).prune(self.settings.waste_not_rule())?;
             }
         }
-        self.query.report(stats.expanded_labels);
+        self.context.report(stats.expanded_labels);
         Ok(Verdict::Unknown)
     }
 
@@ -182,16 +182,16 @@ impl<'a> FixedLength<'a> {
         let bound = self.layers.current();
         // The tables that `StepBound::choose_prices` added are part of the cost of the search.
         let work = search_work(stats).saturating_add(bound.chosen_work());
-        // Any finish already proves the cap is reachable.
+        // Any finish already proves max quality is reachable.
         Ok(self.frontier.fastest.is_none()
-            && self.query.cached_quality_bound().is_none()
+            && self.context.cached_quality_bound().is_none()
             && (self.frontier.pending.exceeds_limit()
                 || self.timing == BoundTiming::AfterEqualWork
-                    && quality_bound_is_due(self.query, bound.layer_size(), work)?))
+                    && quality_bound_is_due(self.context, bound.layer_size(), work)?))
     }
 
     pub(super) fn finish(self) -> Result<AtLength, SolverException> {
-        if self.query.stop().is_set() {
+        if self.context.stop().is_set() {
             return Err(SolverException::Interrupted);
         }
         let Some(last) = self.frontier.fastest else {
@@ -251,12 +251,12 @@ impl Frontier {
 
     fn children(
         &mut self,
-        prefixes: &[Label],
+        labels: &[Label],
         expansion: &Expansion<'_>,
     ) -> Result<Vec<(Vec<Label>, LabelCounts)>, SolverException> {
         // The closure simplifies formal verification of the trace.
         #[expect(clippy::redundant_closure_for_method_calls)]
-        let input = self.trace.record(prefixes, |label| label.entry())?;
+        let input = self.trace.record(labels, |label| label.entry())?;
         let batches = input
             .par_chunks(CHUNK)
             .map(|chunk| Ok((expansion.expand(&chunk)?, expansion.count(chunk.labels()))));

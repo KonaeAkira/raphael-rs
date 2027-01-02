@@ -6,7 +6,7 @@ use super::{
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-    tropical::template_graph::{Losses, Setup},
+    tropical::template_graph::{Setup, UnreliableLevels},
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
@@ -21,7 +21,7 @@ pub(in crate::tropical) enum ColumnWidth {
     /// One of `WIDTHS`.
     Narrow,
     /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
-    /// often the quality cap even if the cap is out of reach.
+    /// often max quality even if max quality is out of reach.
     Wide,
 }
 
@@ -54,19 +54,19 @@ pub(super) struct Selection<T> {
 }
 
 fn setup(settings: &Settings) -> Setup {
-    let mut losses = Losses::NONE;
+    let mut unreliable_levels = UnreliableLevels::NONE;
     if settings.adversarial {
-        losses = Losses::NONE_AND_ANY;
+        unreliable_levels = UnreliableLevels::NONE_AND_ANY;
         // Poor costs at most 7.5 times the base quality, which is less than four of these steps.
         let step = settings.base_quality.saturating_mul(2);
         for i in [1, 2, 3] {
-            losses = losses.with(step.saturating_mul(i));
+            unreliable_levels = unreliable_levels.with(step.saturating_mul(i));
         }
     }
     Setup {
         settings: *settings,
         actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
-        losses,
+        unreliable_levels,
     }
 }
 
@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn four_steps_cover_the_largest_loss() {
+    fn four_steps_cover_the_largest_unreliable_quality() {
         let mut settings = settings(&[]);
         settings.simulator_settings.allowed_actions = ActionMask::all();
         settings.simulator_settings.adversarial = true;
@@ -266,7 +266,7 @@ mod tests {
         let step = 2 * sim.base_quality;
         assert!(3 * step < largest && largest < 4 * step, "{largest}");
         assert_eq!(
-            setup(sim).losses.values(),
+            setup(sim).unreliable_levels.values(),
             [0, step, 2 * step, 3 * step, u16::MAX]
         );
     }

@@ -54,8 +54,8 @@ fn random_settings(rng: &mut StdRng) -> SolverSettings {
 fn excluded(s: SolverSettings, requirement: Requirement) -> bool {
     let g = graph(s, requirement);
     let check = BuffClasses::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
-    assert_ne!(check, CapCheck::Interrupted);
-    check == CapCheck::Excluded(Excluded(()))
+    assert_ne!(check, MaxQualityCheck::Interrupted);
+    check == MaxQualityCheck::Excluded(Excluded(()))
 }
 
 /// The best quality of the macros with at most `steps` steps.
@@ -123,9 +123,9 @@ fn no_quality_of_a_random_macro_is_excluded() {
                 !excluded(s, requirement),
                 "{requirement:?} {s:?} {actions:?}"
             );
-            let mut higher_cap = s;
-            higher_cap.simulator_settings.max_quality = 4 * s.max_quality().max(1000);
-            higher += usize::from(excluded(higher_cap, requirement));
+            let mut higher_max_quality = s;
+            higher_max_quality.simulator_settings.max_quality = 4 * s.max_quality().max(1000);
+            higher += usize::from(excluded(higher_max_quality, requirement));
         }
     }
     assert!(higher > 60, "{higher}");
@@ -138,7 +138,7 @@ fn an_interrupted_check_excludes_nothing() {
     stop.set();
     assert_eq!(
         BuffClasses::new(&g).prove_max_quality_unreachable(&stop),
-        CapCheck::Interrupted
+        MaxQualityCheck::Interrupted
     );
 }
 

@@ -24,7 +24,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        CheckedSettings, Query, Score, Solution, Statistics,
+        CheckedSettings, Score, Solution, SolveContext, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
         template_graph::{PooledEdge, Template},
@@ -67,11 +67,14 @@ pub(super) fn quality_with_cp_and_durability(
         })
 }
 
-fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Solution>, SolverException> {
-    let quality = query.quality_with_cp_and_durability(stats)?;
-    let mut beam = Beam::from_root(query, quality)?;
+fn solve(
+    context: &SolveContext<'_>,
+    stats: &mut Statistics,
+) -> Result<Option<Solution>, SolverException> {
+    let quality = context.quality_with_cp_and_durability(stats)?;
+    let mut beam = Beam::from_root(context, quality)?;
     let mut width = beam.initial_width();
-    while beam.has_waiting_prefixes() {
+    while beam.has_waiting_labels() {
         beam.search_pass(width, stats)?;
         width = width.saturating_mul(TWICE);
     }
@@ -79,13 +82,13 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Solution>, 
 }
 
 pub(super) fn best_at_any_length(
-    query: &mut Query<'_>,
+    context: &mut SolveContext<'_>,
     stats: &mut Statistics,
 ) -> Result<Solution, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
-    query.drop_bound_if_out_of_memory();
-    let best = solve(query, stats)?;
-    if query.stop().is_set() {
+    context.drop_bound_if_out_of_memory();
+    let best = solve(context, stats)?;
+    if context.stop().is_set() {
         return Err(SolverException::Interrupted);
     }
     best.ok_or(SolverException::NoSolution)
@@ -218,7 +221,7 @@ impl Label {
     //
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
-    // are greater then the final quality is greater, unless both final qualities reach the cap.
+    // are greater then the final quality is greater, unless both reach max quality.
     /// A label is not needed if the term of another label with the same key dominates its term.
     fn term(self, steps: Steps) -> Monomial<4> {
         TermFields {
@@ -245,7 +248,14 @@ impl TermFields {
         let (time, needed) = match steps {
             Steps::Same(root_bound) => {
                 let time = i32::from(u16::MAX - self.duration);
-                (time, if root_bound.below_cap() { 0 } else { time })
+                (
+                    time,
+                    if root_bound.below_max_quality() {
+                        0
+                    } else {
+                        time
+                    },
+                )
             }
             Steps::Fewer => (u16::MAX.into(), u16::MAX.into()),
         };
@@ -264,9 +274,9 @@ impl TermFields {
 }
 
 impl Label {
-    fn root(query: &Query<'_>, root_bound: RootBound) -> Self {
+    fn root(context: &SolveContext<'_>, root_bound: RootBound) -> Self {
         Self::from(LabelFields {
-            state: SimulationState::new(&query.settings().simulator_settings),
+            state: SimulationState::new(&context.settings().simulator_settings),
             duration: 0,
             upper: root_bound.upper(),
             parent: 0,
@@ -343,9 +353,9 @@ mod feasibility {
         };
         let stop = AtomicFlag::new();
         let run = |s| {
-            let mut query = Query::new(s, &stop, ProgressReporter::new(&|_| {}))?;
-            let winner = best_at_any_length(&mut query, &mut Statistics::default())?;
-            query.replay(winner)
+            let mut context = SolveContext::new(s, &stop, ProgressReporter::new(&|_| {}))?;
+            let winner = best_at_any_length(&mut context, &mut Statistics::default())?;
+            context.replay(winner)
         };
         assert_eq!(run(settings), Ok(vec![Action::BasicSynthesis]));
         settings.simulator_settings.max_progress += 1;
@@ -424,9 +434,9 @@ mod stellar {
                 settings.simulator_settings.max_progress = progress;
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let mut query =
-                    Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = query
+                let mut context =
+                    SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let bound = context
                     .quality_with_cp_and_durability(&mut stats)
                     .unwrap()
                     .table();
@@ -434,7 +444,9 @@ mod stellar {
                 quality_bound::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
-                let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
+                let actions = best_at_any_length(&mut context, &mut stats)
+                    .unwrap()
+                    .actions;
                 let s = SimulationState::from_macro(sim, &actions).unwrap();
                 assert!(s.progress >= progress);
                 assert_eq!(
@@ -485,29 +497,30 @@ mod stellar {
                 };
                 let sim = &settings.simulator_settings;
                 let mut stats = Statistics::default();
-                let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let quality = query.quality_with_cp_and_durability(&mut stats).unwrap();
+                let context =
+                    SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+                let quality = context.quality_with_cp_and_durability(&mut stats).unwrap();
                 let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
                 else {
                     continue;
                 };
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut beam = Beam::from_root(&query, quality).unwrap();
+                    let mut beam = Beam::from_root(&context, quality).unwrap();
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
                         beam.search_pass(width, &mut stats).unwrap();
                         while forget && beam.forget_expanded().is_some() {}
                         let found = beam.best_finish.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
-                        if !beam.has_waiting_prefixes() {
+                        if !beam.has_waiting_labels() {
                             break;
                         }
                         improved += usize::from(!optimal);
                     }
                     let winner = beam.best_finish.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
-                    assert!(crate::tropical::query::replay_valid(
-                        query.settings(),
+                    assert!(crate::tropical::solve_context::replay_valid(
+                        context.settings(),
                         &winner
                     ));
                 }

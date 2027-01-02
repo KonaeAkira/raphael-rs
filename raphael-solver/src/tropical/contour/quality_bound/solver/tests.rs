@@ -351,7 +351,7 @@ fn scalar_and_frozen_lookups_agree() {
                 durability: rng.random_range(1..=sim.max_durability),
                 progress: rng.random_range(0..sim.max_progress),
                 quality: rng.random_range(0..5000),
-                // At the sampled losses and between them.
+                // At the sampled levels of `unreliable_quality` and between them.
                 unreliable_quality: if adversarial {
                     sim.base_quality * rng.random_range(0..=8)
                 } else {

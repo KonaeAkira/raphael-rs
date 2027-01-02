@@ -100,14 +100,14 @@ using a progress bound. Unresolved requests go to
 all lengths and can optimize partial quality. It starts at the original
 crafting state with no incumbent.
 If the first search requested a quality bound, the second reuses the
-[table built for this query](raphael-solver/src/tropical/query.rs). Failed
+[table built for this craft](raphael-solver/src/tropical/solve_context.rs). Failed
 lengths and search frontiers are discarded.
 
 Both searches fill their tables with the same
 [update](dp-tables/src/fill.rs). In `best + child * edge`, multiplication
 adds the edge's value to the child's score and addition keeps the better
-alternative. [Horizon](raphael-solver/src/tropical/horizon/bound.rs) prices CP, durability
-and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/bound.rs)
+alternative. [Horizon](raphael-solver/src/tropical/horizon/step_bound/mod.rs) prices CP, durability
+and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/quality_bound/mod.rs)
 puts CP and durability into one budget and uses saturating addition for
 quality.
 

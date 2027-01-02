@@ -1,10 +1,10 @@
 //! Explores each reduced state once instead of each set of buffs.
 use super::{
-    Amounts, CP, Craft, DURABILITY, Losses, ReducedState, Template, Weights,
+    Amounts, CP, Craft, DURABILITY, ReducedState, Template, UnreliableLevels, Weights,
     actions::MergedStep,
     buffs::{
-        BUFFS, BuffUse, Enough, Found, KnownSources, MUSCLE_MEMORY, PERFECTION, Prepared,
-        SourceBuffs, credit, gives,
+        BUFFS, BuffUse, Enough, Found, KnownRepresentatives, MUSCLE_MEMORY, PERFECTION, Prepared,
+        Representative, credit, gives,
     },
     numbers, weigh, weights_at,
 };
@@ -19,7 +19,7 @@ use raphael_sim::{Action, Combo, Effects, Settings};
 pub struct Setup {
     pub settings: Settings,
     pub actions: Vec<&'static [Action]>,
-    pub losses: Losses,
+    pub unreliable_levels: UnreliableLevels,
 }
 
 /// A step in the units of the reduced state, before rounding.
@@ -105,7 +105,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
     pub fn root(&self) -> Template {
         Template {
             buffs: self.constant(self.initial).buffs,
-            loss: 0,
+            unreliable_level: 0,
         }
     }
 
@@ -113,21 +113,24 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         (self.reduce)(&Craft::empty(buffs))
     }
 
-    pub fn source(&self, buffs: Effects) -> SourceBuffs {
+    pub fn representative(&self, buffs: Effects) -> Representative {
         let reduced = self.constant(buffs);
-        SourceBuffs { buffs, reduced }
+        Representative { buffs, reduced }
     }
 
     /// The node after a step without an action.
     pub fn wait(&self, node: Template, buffs: Effects) -> Template {
         let after = buffs.tick_down().with_combo(Combo::None);
-        let loss = if buffs.adversarial_guard_active() {
-            node.loss
+        let unreliable_level = if buffs.adversarial_guard_active() {
+            node.unreliable_level
         } else {
             0
         };
         let buffs = self.constant(after).buffs;
-        Template { buffs, loss }
+        Template {
+            buffs,
+            unreliable_level,
+        }
     }
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
@@ -137,20 +140,20 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         node_limit: usize,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
-        expand: impl Fn(&Self, Template, &[SourceBuffs]) -> R + Sync,
+        expand: impl Fn(&Self, Template, &[Representative]) -> R + Sync,
     ) -> Result<Graph<Template, E>, BuildError> {
         'again: loop {
-            let mut sources = KnownSources::new(memory);
+            let mut representatives = KnownRepresentatives::new(memory);
             let mut graph = GraphBuilder::new(self.root(), node_limit, memory, stop)?;
             while let Some(batch) = graph.next_batch() {
-                match self.find_sources(batch.nodes(), &mut sources, memory)? {
+                match self.find_representatives(batch.nodes(), &mut representatives, memory)? {
                     Prepared::Enough => {}
                     Prepared::NeedsMoreValues => continue 'again,
                 }
-                batch.expand(|node| expand(self, node, sources.of(node)))?;
+                batch.expand(|node| expand(self, node, representatives.of(node)))?;
             }
             // `finish` needs memory to copy the graph.
-            drop(sources);
+            drop(representatives);
             return Ok(graph.finish()?);
         }
     }
@@ -190,7 +193,7 @@ mod tests {
     use crate::tropical::template_graph::pooled::{NODE_LIMIT, PooledEdge};
 
     #[test]
-    fn the_source_of_horizon_is_the_only_one() {
+    fn the_representative_of_horizon_is_the_only_one() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
             tropical::horizon::step_bound::state::{Requirement, Terms},
@@ -219,7 +222,7 @@ mod tests {
             let setup = Setup {
                 settings,
                 actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
-                losses: Losses::NONE_AND_ANY,
+                unreliable_levels: UnreliableLevels::NONE_AND_ANY,
             };
             let terms = Terms::new(&settings, requirement);
             let mut explorer = Explorer::new(&setup, |craft| terms.reduce(craft));
@@ -229,10 +232,13 @@ mod tests {
                     NODE_LIMIT,
                     &memory,
                     &AtomicFlag::new(),
-                    |explorer, node, sources| {
-                        let buffs: Vec<_> = sources.iter().map(|source| source.buffs).collect();
-                        assert_eq!(buffs, [Terms::source(node.buffs, explorer.initial)]);
-                        explorer.moves(node, sources, 1)
+                    |explorer, node, representatives| {
+                        let buffs: Vec<_> = representatives
+                            .iter()
+                            .map(|representative| representative.buffs)
+                            .collect();
+                        assert_eq!(buffs, [Terms::representative(node.buffs, explorer.initial)]);
+                        explorer.moves(node, representatives, 1)
                     },
                 )
                 .unwrap();
@@ -243,9 +249,9 @@ mod tests {
 
     /// The reduced state hides Great Strides. The number of its turns matters only with 10 Inner
     /// Quiet, which the first batches do not have, so the exploration starts again. The graph must
-    /// be the same as if it had all sources from the start.
+    /// be the same as if it had all representatives from the start.
     #[test]
-    fn exploring_starts_again_if_the_sources_are_not_enough() {
+    fn exploring_starts_again_if_the_representatives_are_not_enough() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
             tropical::horizon::step_bound::state::{Requirement, Terms},
@@ -256,7 +262,7 @@ mod tests {
         let setup = Setup {
             settings,
             actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
-            losses: Losses::NONE_AND_ANY,
+            unreliable_levels: UnreliableLevels::NONE_AND_ANY,
         };
         let terms = Terms::new(&settings, Requirement::Quality);
         let reduce = |craft: &Craft| {
@@ -279,10 +285,12 @@ mod tests {
             assert!(explorer.buffs[GREAT_STRIDES].fewer);
             explorer.buffs[GREAT_STRIDES].fewer = fewer;
             let stop = AtomicFlag::new();
-            let explored =
-                explorer.explore(NODE_LIMIT, &memory, &stop, |explorer, node, sources| {
-                    explorer.moves(node, sources, 1)
-                });
+            let explored = explorer.explore(
+                NODE_LIMIT,
+                &memory,
+                &stop,
+                |explorer, node, representatives| explorer.moves(node, representatives, 1),
+            );
             assert!(!explorer.buffs[GREAT_STRIDES].fewer);
             explored.unwrap()
         };

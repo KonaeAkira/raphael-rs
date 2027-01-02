@@ -30,9 +30,10 @@ fn consecutive_targets_have_independent_tables() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     for target in [1, 100, 1] {
-        let mut query = Query::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
+        let mut context =
+            SolveContext::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
-            query
+            context
                 .quality_with_cp_and_durability(&mut stats)
                 .unwrap()
                 .root_bound()
@@ -41,7 +42,9 @@ fn consecutive_targets_have_independent_tables() {
         );
         let allocated = stats.bound_values;
         assert!(allocated > 0);
-        let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;
+        let actions = best_at_any_length(&mut context, &mut stats)
+            .unwrap()
+            .actions;
         assert_eq!(actions, [Action::BasicTouch, Action::BasicSynthesis]);
         // The all-length pass also needs the table. It should already be present.
         assert_eq!(stats.bound_values, allocated);
@@ -55,13 +58,13 @@ fn progress_and_quality_use_different_targets() {
     let mut settings = input(100);
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
-    let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
+    let mut context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let quality_bound = context.quality_with_cp_and_durability(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
-    assert!(quality_bound.may_reach_cap(root));
+    assert!(quality_bound.may_reach_max_quality(root));
     assert_eq!(
-        best_at_any_length(&mut query, &mut stats)
+        best_at_any_length(&mut context, &mut stats)
             .unwrap()
             .actions
             .len(),
@@ -92,8 +95,9 @@ fn a_craft_that_cannot_finish_is_not_searched() {
         for mut settings in [short, second] {
             let mut stats = Statistics::default();
             settings.simulator_settings.max_quality = target;
-            let mut query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-            let result = best_at_any_length(&mut query, &mut stats);
+            let mut context =
+                SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+            let result = best_at_any_length(&mut context, &mut stats);
             assert_eq!(result.err(), Some(SolverException::NoSolution));
             assert_eq!(stats.expanded_labels, 0);
         }
@@ -101,7 +105,7 @@ fn a_craft_that_cannot_finish_is_not_searched() {
 }
 
 #[test]
-fn when_both_words_reach_the_cap_the_faster_one_survives() {
+fn when_both_words_reach_max_quality_the_faster_one_survives() {
     use Action::*;
     let mut settings = input(300);
     settings.allow_non_max_quality_solutions = true;
@@ -137,8 +141,8 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     assert_eq!(x.key(), y.key());
     assert!(x.quality > y.quality && x.duration > y.duration);
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let root_bound = query
+    let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let root_bound = context
         .quality_with_cp_and_durability(&mut Statistics::default())
         .unwrap()
         .root_bound();
@@ -153,9 +157,9 @@ fn interrupted_queries_never_report_an_infeasible_threshold() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let cancel = |_| stop.set();
-    let mut query = Query::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
+    let mut context = SolveContext::new(input(100), &stop, ProgressReporter::new(&cancel)).unwrap();
     assert!(matches!(
-        best_at_any_length(&mut query, &mut stats),
+        best_at_any_length(&mut context, &mut stats),
         Err(SolverException::Interrupted)
     ));
 }
@@ -186,10 +190,10 @@ fn check_expansion(adversarial: bool) {
         allow_non_max_quality_solutions: true,
     };
     let stop = AtomicFlag::new();
-    let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
+    let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
-    let breakpoints = Breakpoints::new(*query.settings());
-    let quality_bound = query.quality_with_cp_and_durability(&mut stats).unwrap();
+    let breakpoints = Breakpoints::new(*context.settings());
+    let quality_bound = context.quality_with_cp_and_durability(&mut stats).unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {
@@ -241,7 +245,7 @@ fn check_expansion(adversarial: bool) {
         };
         let score_to_beat = ScoreToBeat::new(Some(&best), 0, sim.max_quality);
         let expansion = Expansion::new(
-            *query.settings(),
+            *context.settings(),
             &breakpoints,
             quality_bound,
             depth,

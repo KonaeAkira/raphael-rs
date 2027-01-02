@@ -4,8 +4,8 @@ use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
     template_graph::{
-        Amounts, Craft, Losses, MOST_LOSSES, PooledEdge, ReducedState, Rounding, Setup, Template,
-        UNCOUNTED, Weights, numbers, pooled_graph, round_up, weigh,
+        Amounts, Craft, MOST_UNRELIABLE_LEVELS, PooledEdge, ReducedState, Rounding, Setup,
+        Template, UNCOUNTED, UnreliableLevels, Weights, numbers, pooled_graph, round_up, weigh,
     },
 };
 use dp_tables::{
@@ -70,7 +70,7 @@ impl<'g> Merged<'g> {
             u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
             .reach_group(|state| state.buffs.strip_quality_effects())?
-            .node_order(|state| (state.loss, state.buffs.into_bits()))?;
+            .node_order(|state| (state.unreliable_level, state.buffs.into_bits()))?;
         Ok(Self {
             setup,
             terms,
@@ -188,9 +188,9 @@ pub(in crate::tropical) struct Frozen<'t> {
     table: &'t Table,
     /// The reduced state of a craft that has only the buffs.
     constants: [i32; 3],
-    /// The place of each of `Setup::losses`, or `None` if the table does not have it.
-    places: [Option<Place>; MOST_LOSSES],
-    losses: Losses,
+    /// The place of each of `Setup::unreliable_levels`, or `None` if the table does not have it.
+    places: [Option<Place>; MOST_UNRELIABLE_LEVELS],
+    unreliable_levels: UnreliableLevels,
 }
 
 /// Less than every bound.
@@ -206,24 +206,29 @@ impl Table {
         let reduced = self.terms.reduce(&craft);
         let buffs = reduced.buffs;
         let node_map = self.cells.node_map();
-        let losses = self.setup.losses;
-        let mut places = [None; MOST_LOSSES];
-        for (loss, place) in (0..losses.count as u8).zip(&mut places) {
-            *place =
-                (node_map.find(&Template { buffs, loss })).and_then(|node| self.cells.place(node));
+        let unreliable_levels = self.setup.unreliable_levels;
+        let mut places = [None; MOST_UNRELIABLE_LEVELS];
+        for (unreliable_level, place) in (0..unreliable_levels.count as u8).zip(&mut places) {
+            *place = (node_map.find(&Template {
+                buffs,
+                unreliable_level,
+            }))
+            .and_then(|node| self.cells.place(node));
         }
         places.iter().any(Option::is_some).then(|| Frozen {
             table: self,
             constants: numbers(reduced),
             places,
-            losses,
+            unreliable_levels,
         })
     }
 
     /// The most quality that the craft can finish with, at most the maximum, or `NO_WALK`.
     pub(in crate::tropical::contour) fn upper(&self, state: SimulationState) -> i32 {
         let Setup {
-            settings, losses, ..
+            settings,
+            unreliable_levels,
+            ..
         } = &self.setup;
         let ReducedState {
             buffs,
@@ -235,10 +240,13 @@ impl Table {
             .reduce(&Craft::from_simulation(settings, &state, UNCOUNTED));
         let budget = budget.div_euclid(self.size.budget);
         let demand = round_up(needs, self.size.needs);
-        let [a, b] = losses.cases(state.unreliable_quality);
-        let read = |(loss, more): (u8, i32)| {
+        let [a, b] = unreliable_levels.cases(state.unreliable_quality);
+        let read = |(unreliable_level, more): (u8, i32)| {
             let most = i32::from(settings.max_quality);
-            let node = self.cells.find(&Template { buffs, loss });
+            let node = self.cells.find(&Template {
+                buffs,
+                unreliable_level,
+            });
             let Some(place) = node.and_then(|node| self.cells.place(node)) else {
                 return most;
             };
@@ -315,14 +323,14 @@ impl FrozenBound for Frozen<'_> {
                 earns => most.min(value[i] + more + earns),
             }
         };
-        let losses = states.unreliable_quality.to_array();
+        let unreliable = states.unreliable_quality.to_array();
         i32x8::new(std::array::from_fn(|i| {
-            let level = self.losses.level(losses[i]);
+            let level = self.unreliable_levels.level(unreliable[i]);
             let upper = read(i, self.places[level], 0);
-            if i32::from(self.losses.values[level]) == losses[i] {
+            if i32::from(self.unreliable_levels.values[level]) == unreliable[i] {
                 return upper;
             }
-            let more = losses[i] - i32::from(self.losses.values[level - 1]);
+            let more = unreliable[i] - i32::from(self.unreliable_levels.values[level - 1]);
             upper.min(read(i, self.places[level - 1], more))
         }))
     }

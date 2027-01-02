@@ -8,7 +8,7 @@ mod pooled;
 
 use crate::actions::finish_combo;
 pub(super) use actions::MergedStep;
-pub(super) use buffs::SourceBuffs;
+pub(super) use buffs::Representative;
 pub(super) use explore::{Edge, Explorer, Setup};
 pub(super) use pooled::{PooledEdge, pooled_graph};
 use raphael_sim::{
@@ -35,8 +35,8 @@ pub struct ReducedState {
 }
 
 /// The one set of buffs that represents a reduced state in Horizon's graph. Choosing the wrong set
-/// can invalidate the bounds. Contour searches for its own sources.
-pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
+/// can invalidate the bounds. Contour searches for its own representatives.
+pub type RepresentativeOf<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]
@@ -143,7 +143,7 @@ pub struct Craft {
     pub durability: i32,
     pub progress_left: i32,
     pub quality: i32,
-    /// The part of the full quality that is missing.
+    /// The part of max quality that is missing.
     pub quality_left: i32,
     pub steps_left: i32,
 }
@@ -193,17 +193,17 @@ impl Craft {
 }
 
 /// The buffs, and how much quality the craft lacks if its last touch was Poor. This is an index into
-/// `Setup::losses`. A table takes the worse one of the two losses next to that of a craft.
+/// `Setup::unreliable_levels`. A table takes the worse one of the two levels next to that of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Template {
     pub buffs: Effects,
-    pub loss: u8,
+    pub unreliable_level: u8,
 }
 
 impl Template {
-    /// A move that costs nothing or gives budget back uses up a turn, a
-    /// combo, the loss or a charge of Stellar Steady Hand. A charge counts as more than the three
-    /// turns that it gives.
+    /// A move that costs nothing or gives budget back uses up a turn, a combo, unreliable quality
+    /// or a charge of Stellar Steady Hand. A charge counts as more than the three turns that it
+    /// gives.
     pub fn turns_left(&self) -> u16 {
         let buffs = self.buffs;
         let guard = match buffs.special_quality_state() {
@@ -218,7 +218,7 @@ impl Template {
         u16::from(turns)
             + u16::from(buffs.combo() != Combo::None)
             + guard
-            + u16::from(self.loss > 0)
+            + u16::from(self.unreliable_level > 0)
             + (1 + u16::from(StellarSteadyHand::EFFECT_SET_MASK.stellar_steady_hand()))
                 * u16::from(buffs.stellar_steady_hand_charges())
     }
@@ -227,20 +227,20 @@ impl Template {
 const CP: i32 = 2000;
 const DURABILITY: i32 = 100;
 
-/// The most losses that a table can tell apart.
-pub(super) const MOST_LOSSES: usize = 5;
+/// The most amounts of `unreliable_quality` that a table can tell apart.
+pub(super) const MOST_UNRELIABLE_LEVELS: usize = 5;
 
-/// The losses that a table tells apart. The first one is 0. In adversarial mode the last one is
-/// `u16::MAX`, so every loss is one of them or between two of them.
+/// The amounts of `unreliable_quality` that a table tells apart. The first one is 0. In adversarial
+/// mode the last one is `u16::MAX`, so every amount is one of them or between two of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Losses {
+pub struct UnreliableLevels {
     /// In ascending order. The places from `count` on are `u16::MAX`.
-    pub values: [u16; MOST_LOSSES],
+    pub values: [u16; MOST_UNRELIABLE_LEVELS],
     pub count: usize,
 }
 
-impl Losses {
-    /// The losses without adversarial mode.
+impl UnreliableLevels {
+    /// The amounts without adversarial mode.
     pub const NONE: Self = Self {
         values: [0, u16::MAX, u16::MAX, u16::MAX, u16::MAX],
         count: 1,
@@ -251,18 +251,18 @@ impl Losses {
         count: 2,
     };
 
-    /// Tell `loss` apart too.
+    /// Tell `unreliable` apart too.
     ///
     /// # Panics
     ///
-    /// Panics if there are already `MOST_LOSSES` others.
+    /// Panics if there are already `MOST_UNRELIABLE_LEVELS` others.
     #[must_use]
-    pub fn with(mut self, loss: u16) -> Self {
-        let level = self.values().partition_point(|&p| p < loss);
-        if self.values[level] != loss {
-            assert!(self.count < MOST_LOSSES, "too many losses");
+    pub fn with(mut self, unreliable: u16) -> Self {
+        let level = self.values().partition_point(|&p| p < unreliable);
+        if self.values[level] != unreliable {
+            assert!(self.count < MOST_UNRELIABLE_LEVELS, "too many levels");
             self.values[level..].rotate_right(1);
-            self.values[level] = loss;
+            self.values[level] = unreliable;
             self.count += 1;
         }
         self
@@ -272,23 +272,24 @@ impl Losses {
         &self.values[..self.count]
     }
 
-    /// The first of the losses that is at least `loss`. A search would be hard to predict.
+    /// The first level that is at least `unreliable`. A search would be hard to predict.
     #[inline]
-    pub fn level(&self, loss: i32) -> usize {
+    pub fn level(&self, unreliable: i32) -> usize {
         let lower = self
             .values
-            .map(|other| usize::from(i32::from(other) < loss));
+            .map(|other| usize::from(i32::from(other) < unreliable));
         lower.into_iter().sum()
     }
 
-    /// The one or two losses next to `loss`, and the quality of each case above that of the craft.
+    /// The one or two levels next to `unreliable`, and the quality of each case above that of the
+    /// craft.
     #[inline]
-    pub fn cases(&self, loss: u16) -> [(u8, i32); 2] {
-        let level = self.level(loss.into());
-        if self.values[level] == loss {
+    pub fn cases(&self, unreliable: u16) -> [(u8, i32); 2] {
+        let level = self.level(unreliable.into());
+        if self.values[level] == unreliable {
             return [(level as u8, 0); 2];
         }
-        let more = i32::from(loss - self.values[level - 1]);
+        let more = i32::from(unreliable - self.values[level - 1]);
         [(level as u8 - 1, more), (level as u8, 0)]
     }
 }
@@ -309,15 +310,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn losses_are_sorted_and_keep_both_ends() {
-        let losses = Losses::NONE_AND_ANY;
-        assert_eq!(losses.values(), [0, u16::MAX]);
-        assert_eq!(losses.with(0).with(u16::MAX), losses);
-        let losses = losses.with(20).with(10).with(20).with(30);
-        assert_eq!(losses.values(), [0, 10, 20, 30, u16::MAX]);
-        assert_eq!(losses.with(10), losses);
-        assert_eq!(losses.cases(20), [(2, 0); 2]);
-        assert_eq!(losses.cases(25), [(2, 5), (3, 0)]);
-        assert_eq!(losses.cases(40), [(3, 10), (4, 0)]);
+    fn levels_are_sorted_and_keep_both_ends() {
+        let levels = UnreliableLevels::NONE_AND_ANY;
+        assert_eq!(levels.values(), [0, u16::MAX]);
+        assert_eq!(levels.with(0).with(u16::MAX), levels);
+        let levels = levels.with(20).with(10).with(20).with(30);
+        assert_eq!(levels.values(), [0, 10, 20, 30, u16::MAX]);
+        assert_eq!(levels.with(10), levels);
+        assert_eq!(levels.cases(20), [(2, 0); 2]);
+        assert_eq!(levels.cases(25), [(2, 5), (3, 0)]);
+        assert_eq!(levels.cases(40), [(3, 10), (4, 0)]);
     }
 }

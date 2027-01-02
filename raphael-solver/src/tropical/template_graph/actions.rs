@@ -1,7 +1,7 @@
 //! What each action does to a craft with some buffs.
 use super::{
     Amounts, CP, Craft, DURABILITY, ReducedState, Template,
-    buffs::{MUSCLE_MEMORY, PERFECTION, SourceBuffs},
+    buffs::{MUSCLE_MEMORY, PERFECTION, Representative},
     explore::Explorer,
     play,
 };
@@ -14,14 +14,14 @@ pub struct MergedStep {
     pub(super) from: ReducedState,
     pub to: ReducedState,
     pub after: Effects,
-    pub losses: [u8; 2],
+    pub unreliable_levels: [u8; 2],
     pub changes: [Amounts<i32>; 2],
     pub can_end: bool,
 }
 
 impl MergedStep {
     pub(super) fn is_pair(&self) -> bool {
-        self.losses[0] != self.losses[1]
+        self.unreliable_levels[0] != self.unreliable_levels[1]
     }
 
     /// Groundwork then makes half the progress and spends the durability that is left.
@@ -38,16 +38,17 @@ impl MergedStep {
 }
 
 impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
-    /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that
-    /// are the same as a step of the first source.
+    /// Calls `add` for the steps of the crafts that `representatives` stands for. It leaves out
+    /// some that are the same as a step of the first representative.
     pub fn each_step(
         &self,
         node: Template,
-        sources: &[SourceBuffs],
+        representatives: &[Representative],
         mut add: impl FnMut(&MergedStep),
     ) {
-        let first = sources[0].buffs;
-        // The sources that differ from the first one only in Trained Perfection and Muscle Memory.
+        let first = representatives[0].buffs;
+        // The representatives that differ from the first one only in Trained Perfection and Muscle
+        // Memory.
         let [perfection, muscle_memory] = [PERFECTION, MUSCLE_MEMORY].map(|i| self.buffs[i].fewer);
         let like_first = |buffs: Effects| {
             let same = buffs.with_muscle_memory(first.muscle_memory());
@@ -61,7 +62,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
         for combo in &self.setup.actions {
             // Whether the combo reads Trained Perfection and Muscle Memory.
             let mut reads = [true; 2];
-            for (i, &SourceBuffs { buffs, reduced }) in sources.iter().enumerate() {
+            for (i, &Representative { buffs, reduced }) in representatives.iter().enumerate() {
                 if i > 0
                     && like_first(buffs)
                     && (!reads[0] || Self::perfection(buffs) == Self::perfection(first))
@@ -71,7 +72,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
                 }
                 let after = self.play(node, buffs, reduced, combo, &mut add);
                 if let (0, Some(after)) = (i, after)
-                    && sources.len() > 1
+                    && representatives.len() > 1
                 {
                     reads = [
                         combo.contains(&Action::TrainedPerfection)
@@ -103,12 +104,13 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
             durability: DURABILITY as u16,
             progress: 0,
             quality: 0,
-            unreliable_quality: self.setup.losses.values()[usize::from(node.loss)],
+            unreliable_quality: self.setup.unreliable_levels.values()
+                [usize::from(node.unreliable_level)],
             effects: buffs,
         };
         let after = play(&self.roomy, before, combo)?;
         let after_buffs = after.effects.with_manipulation(0);
-        let cases = self.setup.losses.cases(after.unreliable_quality);
+        let cases = self.setup.unreliable_levels.cases(after.unreliable_quality);
         let progress = i32::from(after.progress);
         // `roomy` can have less room than the real craft, because its durability must fit in `u16`.
         let restored = if after.durability == self.roomy.max_durability {
@@ -122,7 +124,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
             from,
             to: self.constant(after_buffs),
             after: after_buffs,
-            losses: cases.map(|(loss, _)| loss),
+            unreliable_levels: cases.map(|(unreliable_level, _)| unreliable_level),
             changes: cases.map(|(_, more)| {
                 let quality = (i32::from(after.quality) + more).min(u16::MAX.into());
                 let cp = i32::from(after.cp) - CP;
@@ -148,7 +150,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tropical::template_graph::{Losses, Setup, UNCOUNTED};
+    use crate::tropical::template_graph::{Setup, UNCOUNTED, UnreliableLevels};
 
     #[test]
     fn a_step_restores_as_many_units_as_the_simulator() {
@@ -161,7 +163,7 @@ mod tests {
             let setup = Setup {
                 settings,
                 actions: Vec::new(),
-                losses: Losses::NONE_AND_ANY,
+                unreliable_levels: UnreliableLevels::NONE_AND_ANY,
             };
             let reduce = |craft: &Craft| ReducedState {
                 buffs: craft.buffs,

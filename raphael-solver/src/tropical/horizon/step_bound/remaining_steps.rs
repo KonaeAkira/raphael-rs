@@ -3,10 +3,10 @@ use super::{
     prices::UNIT,
     solver::StepBound,
     state::{Requirement, Resources},
-    template_graph::{ANY_LOSS, LOSSES, NO_LOSS, Places, TemplateGraph},
+    template_graph::{AFTER_NORMAL, AFTER_POOR, Places, TemplateGraph, UNRELIABLE_LEVELS},
 };
 use crate::tropical::{
-    Updates,
+    CellUpdates,
     bound_table::{BoundTable, Finished, FrozenBound},
     state_block::States,
 };
@@ -83,7 +83,7 @@ impl<'a> LayerBound<'a> {
         self.bound.requirement()
     }
 
-    pub fn chosen_work(self) -> Updates {
+    pub fn chosen_work(self) -> CellUpdates {
         self.bound.chosen_work
     }
 
@@ -112,16 +112,16 @@ impl Cases {
     /// Return `None` if the graph has no node for the Normal case.
     fn find(graph: &TemplateGraph, effects: Effects) -> Option<Self> {
         Some(Self {
-            normal: graph.find(effects, NO_LOSS)?,
+            normal: graph.find(effects, AFTER_NORMAL)?,
             poor: (graph.model.settings.simulator_settings.adversarial)
-                .then(|| graph.find(effects, ANY_LOSS))
+                .then(|| graph.find(effects, AFTER_POOR))
                 .flatten(),
         })
     }
 
     /// The smaller value of the cases of each state. `value` gets the quality that the case has
     /// earned, and is negative if the case excludes the state. The cases are those of
-    /// `Losses::cases` for `LOSSES`.
+    /// `UnreliableLevels::cases` for `UNRELIABLE_LEVELS`.
     #[inline]
     fn least(&self, states: &States, value: impl Fn(Places, i32x8) -> i32x8) -> i32x8 {
         let normal = value(self.normal, states.quality + states.unreliable_quality);
@@ -201,16 +201,16 @@ impl ChildBound<'_> {
         self.steps_left
     }
 
-    /// Whether every table allows a macro through `state` that reaches the cap.
+    /// Whether every table allows a macro through `state` that reaches max quality.
     #[inline]
     pub fn allows(self, state: SimulationState) -> bool {
         let graph = &self.bound.prices.graph;
-        let allows = |(loss, more): (u8, i32)| {
-            (graph.find(state.effects, loss)).is_none_or(|places| {
+        let allows = |(unreliable_level, more): (u8, i32)| {
+            (graph.find(state.effects, unreliable_level)).is_none_or(|places| {
                 self.places_allow(places, state, i32::from(state.quality) + more)
             })
         };
-        let [a, b] = LOSSES.cases(state.unreliable_quality);
+        let [a, b] = UNRELIABLE_LEVELS.cases(state.unreliable_quality);
         allows(a) && (a == b || allows(b))
     }
 

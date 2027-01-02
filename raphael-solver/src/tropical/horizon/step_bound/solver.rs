@@ -1,15 +1,15 @@
 //! The price tables, and how the bound is built from them.
 use super::{
-    buff_classes::{BuffClasses, CapCheck},
+    buff_classes::{BuffClasses, MaxQualityCheck},
     prices::{NO_WALK, PriceDomain, Prices, Proposal, RootCuts, UNIT},
     remaining_steps::RemainingLayers,
     state::{Requirement, Resources, Term, budget, held, optional_perfection, perfection_index},
-    template_graph::{Edge, NO_LOSS, Places, TemplateGraph},
+    template_graph::{AFTER_NORMAL, Edge, Places, TemplateGraph},
 };
 use crate::tropical::{
-    Statistics, TABLE_BYTES, Updates,
+    CellUpdates, Statistics, TABLE_BYTES,
     contour::quality_bound::QualityBoundPlan,
-    horizon::{CapExcluded, DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, RewardRule},
+    horizon::{DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, MaxQualityExcluded, RewardRule},
     template_graph::Template,
 };
 use crate::{AtomicFlag, SolverException};
@@ -28,7 +28,7 @@ const TOLERANCE: i64 = 2;
 #[derive(Debug)]
 pub enum BoundError {
     Interrupted,
-    CapExcluded(CapExcluded),
+    MaxQualityExcluded(MaxQualityExcluded),
     /// The settings do not support the bound, its table is too large or does not fit its
     /// types, or it excludes every length that Horizon tries. A search can continue without it.
     Unavailable,
@@ -134,7 +134,7 @@ impl PriceTables {
             root: Root {
                 state: SimulationState::new(sim),
                 places: graph
-                    .find(Effects::initial(sim), NO_LOSS)
+                    .find(Effects::initial(sim), AFTER_NORMAL)
                     .expect("the graph has its root"),
                 demand,
                 target: reward * UNIT,
@@ -228,14 +228,14 @@ impl PriceTables {
 
     /// The number of cell updates that fill a table for all lengths up to `k`. A table for free
     /// durability needs fewer.
-    fn table_work(&self, k: u8) -> Updates {
-        Updates(self.graph.exact.update_count(k.into()))
+    fn table_work(&self, k: u8) -> CellUpdates {
+        CellUpdates(self.graph.exact.update_count(k.into()))
     }
 
     /// The number of cell updates that fill the tables as they are now.
-    fn filled_work(&self) -> Updates {
+    fn filled_work(&self) -> CellUpdates {
         let tables = self.tables.iter();
-        Updates(tables.map(|table| table.table.update_count()).sum())
+        CellUpdates(tables.map(|table| table.table.update_count()).sum())
     }
 
     pub(super) fn newest_first(&self) -> impl Iterator<Item = &PriceTable> {
@@ -457,26 +457,28 @@ pub enum Verdict {
     Unknown,
 }
 
-/// Return an error if no macro of any length can reach the cap.
+/// Return an error if no macro of any length can reach max quality.
 fn check_max_quality(
     settings: HorizonSettings,
     graph: &TemplateGraph,
     stop: &AtomicFlag,
 ) -> Result<(), BoundError> {
     match BuffClasses::new(graph).prove_max_quality_unreachable(stop) {
-        CapCheck::Excluded(proof) => {
-            let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
-            Err(BoundError::CapExcluded(proof))
+        MaxQualityCheck::Excluded(proof) => {
+            let proof = settings
+                .exclude_max_quality(proof)
+                .ok_or(BoundError::Unavailable)?;
+            Err(BoundError::MaxQualityExcluded(proof))
         }
-        CapCheck::Interrupted => Err(BoundError::Interrupted),
-        CapCheck::Unknown => Ok(()),
+        MaxQualityCheck::Interrupted => Err(BoundError::Interrupted),
+        MaxQualityCheck::Unknown => Ok(()),
     }
 }
 
 pub struct StepBound {
     pub(super) prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
-    pub(super) chosen_work: Updates,
+    pub(super) chosen_work: CellUpdates,
     /// Whether `build` stopped adding tables because of `enough`.
     pub stopped_early: bool,
     pub candidate_lengths: RangeInclusive<u8>,
@@ -506,7 +508,7 @@ impl StepBound {
         settings: HorizonSettings,
         requirement: Requirement,
         reward_in_exact_steps: RewardRule,
-        enough: impl Fn(Updates) -> bool,
+        enough: impl Fn(CellUpdates) -> bool,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
@@ -547,7 +549,7 @@ impl StepBound {
             };
             price = proposal.price;
             // The first price is enough for easy crafts. For the others, check whether a macro of
-            // any length can reach the cap before building more tables.
+            // any length can reach max quality before building more tables.
             if first_price {
                 check_max_quality(settings, &prices.graph, stop)?;
             }
@@ -563,27 +565,27 @@ impl StepBound {
         };
         Ok(Self {
             prices,
-            chosen_work: Updates::default(),
+            chosen_work: CellUpdates::default(),
             stopped_early,
             candidate_lengths: current..=last_candidate_length,
         })
     }
 
-    /// Check whether a macro of `steps` steps can reach the cap, and add tables with the best
+    /// Check whether a macro of `steps` steps can reach max quality, and add tables with the best
     /// prices for this length. Once there are `LARGE_SEARCH_PRICES` tables, each new one replaces
     /// an old one. Filling the new tables up to the lengths at which they are added takes at most
     /// `search_work` in the whole search.
     pub fn choose_prices(
         &mut self,
         steps: NonZeroU8,
-        search_work: Updates,
+        search_work: CellUpdates,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
         let k = steps.get();
         let prices = &mut self.prices;
         let work = prices.table_work(k);
-        let affordable = |Updates(chosen)| work.0 <= search_work.0.saturating_sub(chosen);
+        let affordable = |CellUpdates(chosen)| work.0 <= search_work.0.saturating_sub(chosen);
         if !affordable(self.chosen_work) {
             return Ok(Verdict::Unknown);
         }

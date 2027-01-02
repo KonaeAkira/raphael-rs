@@ -49,7 +49,7 @@ fn repair_price(sim: &Settings) -> Option<u16> {
     price.min()?.try_into().ok()
 }
 
-/// `Excluded` if no macro of any length finishes the craft and reaches the quality cap. This includes
+/// `Excluded` if no macro of any length finishes the craft and reaches max quality. This includes
 /// crafts that no macro finishes.
 pub(super) fn rules_out_max_quality(settings: &CraftSettings) -> Verdict {
     let sim = &settings.simulator_settings;
