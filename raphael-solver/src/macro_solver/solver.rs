@@ -1,8 +1,9 @@
 use bump_scope::BumpPool;
 use raphael_sim::*;
 use rayon::prelude::*;
+use smallvec::SmallVec;
 
-use super::beam_search::beam_search;
+use super::beam_search::{self, beam_search};
 use super::search_queue::{SearchQueueStats, SearchScore};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::macro_solver::search_queue::{Batch, Candidate, SearchQueue};
@@ -33,6 +34,10 @@ impl Solution {
 /// Chunks per thread for the main search loop node expansion and filtering.
 /// A lower number reduces the number of workers but deteriorates load balancing.
 const CHUNKS_PER_THREAD: usize = 16;
+
+const MAX_BEAM_WIDTH: usize = 8_000;
+const INITIAL_BEAM_WIDTH: usize = 1_000;
+const INITIAL_BEAM_INTERVAL: usize = 1_000_000;
 
 type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
 type ProgressCallback<'a> = dyn Fn(usize) + 'a;
@@ -101,15 +106,18 @@ impl<'a> MacroSolver<'a> {
             step_lb_solver.precompute()?;
         }
 
-        let timer = ScopedTimer::new("Beam Search");
         let beam_solution = beam_search(
             &self.settings,
             &quality_ub_solver,
             &step_lb_solver,
             &self.interrupt_signal,
-            initial_state,
+            INITIAL_BEAM_WIDTH,
+            vec![beam_search::Node {
+                state: initial_state,
+                score: SearchScore::MAX,
+                actions: SmallVec::default(),
+            }],
         )?;
-        drop(timer);
 
         let timer = ScopedTimer::new("Search");
         let actions = self
@@ -142,6 +150,8 @@ impl<'a> MacroSolver<'a> {
             }
             None => SearchScore::MIN,
         };
+        let mut next_beam_width = INITIAL_BEAM_WIDTH;
+        let mut next_beam_search = INITIAL_BEAM_INTERVAL;
 
         while let Some(Batch {
             max_score: score,
@@ -158,6 +168,43 @@ impl<'a> MacroSolver<'a> {
             {
                 let budget = score.steps_lower_bound.saturating_add(1);
                 step_lb_solver.extend_precompute(budget)?;
+            }
+
+            // Most inserted nodes are never processed if the best known solution is bad,
+            // so look for a better one whenever many nodes have been inserted.
+            let inserted_nodes = search_queue.runtime_stats().inserted_nodes;
+            if inserted_nodes >= next_beam_search {
+                next_beam_width = MAX_BEAM_WIDTH.min(2 * next_beam_width);
+                next_beam_search = 2 * inserted_nodes;
+                let nodes = batch
+                    .par_iter()
+                    .map(|&(state, score, node_idx)| beam_search::Node {
+                        state,
+                        score,
+                        actions: search_queue
+                            .get_actions_from_node_idx(node_idx)
+                            .into_iter()
+                            .collect(),
+                    })
+                    .collect();
+                let beam_solution = beam_search(
+                    &self.settings,
+                    quality_ub_solver,
+                    step_lb_solver,
+                    &self.interrupt_signal,
+                    next_beam_width,
+                    nodes,
+                )?;
+                if let Some(beam_solution) = beam_solution
+                    && solution
+                        .as_ref()
+                        .is_none_or(|best| best.score < beam_solution.score)
+                {
+                    min_accepted_score = beam_solution.score.0;
+                    search_queue.drop_nodes_below_score(min_accepted_score);
+                    (self.solution_callback)(&beam_solution.actions());
+                    solution = Some(beam_solution);
+                }
             }
 
             let create_worker_data = || WorkerData {

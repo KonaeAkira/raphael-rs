@@ -9,34 +9,34 @@ use super::pareto_front::ParetoFront;
 use super::search_queue::SearchScore;
 use super::solver::{Solution, score_child};
 use crate::actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo};
-use crate::utils::AtomicFlag;
+use crate::utils::{AtomicFlag, ScopedTimer};
 use crate::{QualityUbSolver, SolverException, SolverSettings, StepLbSolver};
 
-const BEAM_WIDTH: usize = 1000;
-
 #[derive(Clone)]
-struct Node {
-    state: SimulationState,
-    score: SearchScore,
-    actions: SmallVec<[ActionCombo; 24]>,
+pub struct Node {
+    pub state: SimulationState,
+    pub score: SearchScore,
+    pub actions: SmallVec<[ActionCombo; 24]>,
 }
 
+/// Returns the best solution found when starting from `starting_nodes`.
 pub fn beam_search(
     settings: &SolverSettings,
     quality_ub_solver: &QualityUbSolver,
     step_lb_solver: &StepLbSolver,
     interrupt_signal: &AtomicFlag,
-    initial_state: SimulationState,
+    beam_width: usize,
+    starting_nodes: Vec<Node>,
 ) -> Result<Option<Solution>, SolverException> {
-    let root = Node {
-        state: initial_state,
-        score: SearchScore::MAX,
-        actions: SmallVec::new(),
-    };
+    let _timer = ScopedTimer::new("Beam Search");
     let mut solution: Option<Solution> = None;
     let mut pareto_front = ParetoFront::default();
     // Unexpanded nodes, grouped by number of steps.
-    let mut layers = BTreeMap::from([(0, vec![root])]);
+    let mut layers: BTreeMap<u8, Vec<Node>> = BTreeMap::new();
+    for node in starting_nodes {
+        let layer = layers.entry(node.score.current_steps).or_default();
+        layer.push(node);
+    }
     while let Some((_steps, mut layer)) = layers.pop_first() {
         if interrupt_signal.is_set() {
             return Err(SolverException::Interrupted);
@@ -49,7 +49,7 @@ pub fn beam_search(
             .collect();
         // Many nodes have the same score, so the tie-break matters a lot.
         beam.par_sort_by_key(|node| Reverse((node.score, node.state.quality)));
-        beam.truncate(BEAM_WIDTH);
+        beam.truncate(beam_width);
 
         let children: Vec<Vec<Node>> = beam
             .par_iter()
@@ -57,7 +57,7 @@ pub fn beam_search(
             .collect::<Result<_, SolverException>>()?;
         for child in children.into_iter().flatten() {
             if child.state.progress < settings.max_progress() {
-                let layer: &mut Vec<Node> = layers.entry(child.score.current_steps).or_default();
+                let layer = layers.entry(child.score.current_steps).or_default();
                 layer.push(child);
                 continue;
             }
