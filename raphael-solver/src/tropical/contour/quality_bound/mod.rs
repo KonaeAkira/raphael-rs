@@ -9,12 +9,12 @@ mod table;
 pub(in crate::tropical) use select::ColumnWidth;
 pub(super) use solver::RootBound;
 pub(in crate::tropical) use solver::{QualityBound, QualityBoundPlan};
+pub(super) use table::Frozen;
 pub(in crate::tropical) use table::QualityRule;
-pub(super) use table::{BoxedView, Frozen};
 
-#[cfg(test)]
-pub(super) use select::ContourTable;
 #[cfg(test)]
 pub(super) use solver::tests::for_each_table;
 #[cfg(test)]
 pub(in crate::tropical) use state::{UNCOUNTED, craft};
+#[cfg(test)]
+pub(super) use table::Table;

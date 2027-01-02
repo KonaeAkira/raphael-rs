@@ -1,8 +1,8 @@
 //! The plan of the bound, the filled bound and its value at the start of the craft.
 use super::{
-    select::{self, ColumnWidth, ContourTable, PlannedContour, Selection, most_columns},
+    select::{self, ColumnWidth, PlannedContour, Selection, most_columns},
     state::CP_STEP,
-    table::{BoxedView, Frozen, QualityRule},
+    table::{Frozen, QualityRule, Table},
 };
 use crate::tropical::{
     CraftSettings, Statistics, TABLE_BYTES, TableCost, Updates, bound_table::BoundTable,
@@ -144,7 +144,7 @@ fn exception(error: BuildError) -> SolverException {
 // Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
 #[allow(clippy::large_enum_variant)]
 enum BuiltBound {
-    Table(ContourTable),
+    Table(Table),
     /// No table fits. The craft may still have a solution, so the search continues with the quality
     /// cap as the upper bound of every state.
     SearchWithoutTable,
@@ -241,7 +241,7 @@ impl QualityBound {
     }
 
     #[cfg(test)]
-    pub(in crate::tropical::contour) fn table(&self) -> &ContourTable {
+    pub(in crate::tropical::contour) fn table(&self) -> &Table {
         match &self.bound {
             BuiltBound::Table(table) => table,
             BuiltBound::SearchWithoutTable => panic!("test requires a pooled table"),
@@ -276,9 +276,9 @@ impl QualityBound {
 }
 
 impl<'a> BoundTable for &'a QualityBound {
-    type Frozen = Frozen<'a, BoxedView>;
+    type Frozen = Frozen<'a>;
 
-    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a, BoxedView>> {
+    fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a>> {
         match &self.bound {
             BuiltBound::Table(table) => table.freeze(effects),
             BuiltBound::SearchWithoutTable => None,

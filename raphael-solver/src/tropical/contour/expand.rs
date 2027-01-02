@@ -2,9 +2,8 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    Candidate, CheckedSettings, Label, LabelFields, QualityBound, Recorded,
-    progress::Breakpoints,
-    quality_bound::{BoxedView, Frozen},
+    Candidate, CheckedSettings, Label, LabelFields, QualityBound, Recorded, progress::Breakpoints,
+    quality_bound::Frozen,
 };
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
@@ -71,7 +70,7 @@ impl<'a> Expansion<'a> {
         self,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Frozen<'_, BoxedView>>,
+        shared: &SharedAction<Frozen<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;

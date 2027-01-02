@@ -1,11 +1,11 @@
 //! One table of the bound: the graph, the plan, the filled cells and the lookups.
-use super::state::{UNCOUNTED, craft};
+use super::state::{PooledTerms, UNCOUNTED, craft};
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
     template_graph::{
-        Amounts, Craft, Losses, MOST_LOSSES, PooledEdge, ReducedState, Rounding, Setup, Template,
-        Weights, numbers, pooled_graph, round_up, weigh,
+        Amounts, Losses, MOST_LOSSES, PooledEdge, ReducedState, Rounding, Setup, Template, Weights,
+        numbers, pooled_graph, round_up, weigh,
     },
 };
 use dp_tables::{
@@ -25,9 +25,9 @@ pub(in crate::tropical) type QualityRule =
     ) -> Result<Recurrence<Template, PooledEdge>, BuildError>;
 
 /// The graph with its budgets. The tables of all progress steps use the same one.
-pub(super) struct Merged<'g, V> {
+pub(super) struct Merged<'g> {
     setup: &'g Setup,
-    reduce: V,
+    terms: PooledTerms,
     weights: Weights,
     budget_step: i32,
     quality: Recurrence<Template, PooledEdge>,
@@ -42,19 +42,25 @@ const NOTHING: SimulationState = SimulationState {
     effects: Effects::new(),
 };
 
-impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
+impl<'g> Merged<'g> {
     pub(super) fn new(
         setup: &'g Setup,
-        reduce: V,
-        budget_step: i32,
+        terms: PooledTerms,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
         let settings = &setup.settings;
-        let (graph, weights) = pooled_graph(setup, reduce, budget_step, memory, stop)?;
+        let budget_step = terms.budget_step();
+        let (graph, weights) = pooled_graph(
+            setup,
+            |craft| terms.reduce(craft),
+            budget_step,
+            memory,
+            stop,
+        )?;
         let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let [pooled_cp, progress, _] = numbers(reduce(&start));
+        let [pooled_cp, progress, _] = numbers(terms.reduce(&start));
         let pooled_cp =
             u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
@@ -62,7 +68,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
             .node_order(|state| (state.loss, state.buffs.into_bits()))?;
         Ok(Self {
             setup,
-            reduce,
+            terms,
             weights,
             budget_step,
             quality,
@@ -79,11 +85,11 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
         bytes: usize,
         stop: &AtomicFlag,
         refusals: &mut Vec<Refusal>,
-        mut accept: impl FnMut(TablePlan<V>) -> Result<T, BuildError>,
+        mut accept: impl FnMut(TablePlan) -> Result<T, BuildError>,
     ) -> Result<Option<T>, BuildError> {
         let Self {
             setup,
-            reduce,
+            terms,
             weights,
             ..
         } = *self;
@@ -107,7 +113,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
             }
             let planned = TablePlan {
                 setup: setup.clone(),
-                reduce,
+                terms,
                 weights,
                 size,
                 cells,
@@ -136,42 +142,25 @@ pub(super) fn accepted<T>(
     }
 }
 
-pub(in crate::tropical) type BoxedView = Box<dyn Fn(&Craft) -> ReducedState + Send + Sync>;
-
 /// `Table` before it is filled.
-pub(super) struct TablePlan<V> {
+pub(super) struct TablePlan {
     setup: Setup,
-    reduce: V,
+    terms: PooledTerms,
     weights: Weights,
     size: Rounding,
     cells: Plan<Template, Capped>,
     estimate: Estimate,
 }
 
-impl<V: Fn(&Craft) -> ReducedState> TablePlan<V> {
-    /// The same plan with a type that has a name.
-    pub(super) fn boxed(self) -> TablePlan<BoxedView>
-    where
-        V: Send + Sync + 'static,
-    {
-        TablePlan {
-            setup: self.setup,
-            reduce: Box::new(self.reduce),
-            weights: self.weights,
-            size: self.size,
-            cells: self.cells,
-            estimate: self.estimate,
-        }
-    }
-
+impl TablePlan {
     pub(super) fn estimate(&self) -> Estimate {
         self.estimate
     }
 
-    pub(super) fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
+    pub(super) fn fill(self, stop: &AtomicFlag) -> Result<Table, BuildError> {
         Ok(Table {
             setup: self.setup,
-            reduce: self.reduce,
+            terms: self.terms,
             weights: self.weights,
             size: self.size,
             cells: self.cells.reserve()?.fill(stop)?,
@@ -179,17 +168,17 @@ impl<V: Fn(&Craft) -> ReducedState> TablePlan<V> {
     }
 }
 
-pub(in crate::tropical) struct Table<V> {
+pub(in crate::tropical) struct Table {
     setup: Setup,
-    reduce: V,
+    terms: PooledTerms,
     weights: Weights,
     size: Rounding,
     cells: Filled<Template, Capped>,
 }
 
 /// A table with everything that is the same for all crafts with some buffs.
-pub(in crate::tropical) struct Frozen<'t, V> {
-    table: &'t Table<V>,
+pub(in crate::tropical) struct Frozen<'t> {
+    table: &'t Table,
     /// The reduced state of a craft that has only the buffs.
     constants: [i32; 3],
     /// The place of each of `Setup::losses`, or `None` if the table does not have it.
@@ -200,13 +189,13 @@ pub(in crate::tropical) struct Frozen<'t, V> {
 /// Less than every bound.
 pub(super) const NO_WALK: i32 = -1;
 
-impl<V: Fn(&Craft) -> ReducedState> Table<V> {
+impl Table {
     /// Return `None` if the table has no crafts with these buffs.
-    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_, V>> {
+    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let settings = &self.setup.settings;
         // `craft` adds the turns of Manipulation to the durability.
         let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
-        let reduced = (self.reduce)(&craft);
+        let reduced = self.terms.reduce(&craft);
         let buffs = reduced.buffs;
         let node_map = self.cells.node_map();
         let losses = self.setup.losses;
@@ -233,7 +222,7 @@ impl<V: Fn(&Craft) -> ReducedState> Table<V> {
             budget,
             needs,
             value,
-        } = (self.reduce)(&craft(settings, &state, UNCOUNTED));
+        } = self.terms.reduce(&craft(settings, &state, UNCOUNTED));
         let budget = budget.div_euclid(self.size.budget);
         let demand = round_up(needs, self.size.needs);
         let [a, b] = losses.cases(state.unreliable_quality);
@@ -261,7 +250,7 @@ impl<V: Fn(&Craft) -> ReducedState> Table<V> {
     }
 }
 
-impl<V: Fn(&Craft) -> ReducedState> FrozenBound for Frozen<'_, V> {
+impl FrozenBound for Frozen<'_> {
     const FINISHED: Finished = Finished::Keep;
 
     /// `Table::upper` for crafts with the buffs.

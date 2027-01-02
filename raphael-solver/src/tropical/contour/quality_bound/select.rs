@@ -1,13 +1,12 @@
 //! The choice of the tightest table that fits.
 use super::{
-    state::{BUDGET_STEP, DurabilityPrice, contour},
-    table::{BoxedView, Merged, QualityRule, Table, TablePlan, accepted},
+    state::PooledTerms,
+    table::{Merged, QualityRule, TablePlan, accepted},
 };
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-    tropical::template_graph::{Craft, Losses, Setup},
-    utils::maximum_muscle_memory_utilization,
+    tropical::template_graph::{Losses, Setup},
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
@@ -21,11 +20,10 @@ const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // all of them, so a table shares cells only if it does not fit otherwise.
 // The limit was chosen by measuring 35 setups that need shared cells.
 const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
-pub(in crate::tropical) type ContourTable = Table<BoxedView>;
 
 pub(super) struct PlannedContour {
     pub(super) width: ColumnWidth,
-    pub(super) table: TablePlan<BoxedView>,
+    pub(super) table: TablePlan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,25 +90,12 @@ pub(super) fn select<T>(
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
-    let repair = DurabilityPrice::new(settings);
-    let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
-    let reduce = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
-    let merged = Merged::new(
-        &setup,
-        reduce,
-        BUDGET_STEP * repair.per,
-        memory,
-        stop,
-        quality,
-    );
+    let merged = Merged::new(&setup, PooledTerms::new(settings), memory, stop, quality);
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
-            let accept = |planned: TablePlan<_>| {
-                let table = planned.boxed();
-                accept(PlannedContour { width, table })
-            };
+            let accept = |table| accept(PlannedContour { width, table });
             let table =
                 merged.whole_table(needs_step, MOST_SHARED, bytes, stop, &mut refusals, accept);
             if let Some(table) = accepted(table, &mut refusals)?.flatten() {

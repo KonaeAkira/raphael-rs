@@ -38,7 +38,7 @@ impl QualityBoundPlan {
 /// Call `check` for the table of every width and every number of amounts of budget that share cells.
 pub(in crate::tropical::contour) fn for_each_table(
     settings: &SolverSettings,
-    mut check: impl FnMut(&ContourTable),
+    mut check: impl FnMut(&Table),
 ) {
     let stop = AtomicFlag::new();
     let mut tables = 0;

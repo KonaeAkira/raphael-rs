@@ -355,11 +355,11 @@ mod feasibility {
 mod stellar {
     use super::{independent::Rank, *};
     use crate::tropical::ProgressReporter;
-    use quality_bound::ContourTable;
+    use quality_bound::Table;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
-    fn exact(settings: &SolverSettings, s: SimulationState, bound: &ContourTable) -> Option<Rank> {
+    fn exact(settings: &SolverSettings, s: SimulationState, bound: &Table) -> Option<Rank> {
         if s.is_final(&settings.simulator_settings) {
             return (s.progress >= settings.max_progress()).then_some((
                 s.quality.min(settings.max_quality()),
