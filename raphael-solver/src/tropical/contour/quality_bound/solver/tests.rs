@@ -1,9 +1,9 @@
-use super::super::quality_with_cp_and_durability;
 use super::*;
 use crate::SolverSettings;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{
     bound_table::FrozenBound,
+    contour::quality_with_cp_and_durability,
     state_block::{StateBlock, States},
     tests::settings,
 };

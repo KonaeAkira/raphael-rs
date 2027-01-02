@@ -7,10 +7,9 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     MEMORY, Statistics, TableCost,
-    contour::{ColumnWidth, PlannedBound, PooledQualityBound},
+    contour::quality_bound::{ColumnWidth, PlannedBound, PooledQualityBound, QualityRule},
     horizon::RewardRule,
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
-    template_graph::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::MemoryBudget;

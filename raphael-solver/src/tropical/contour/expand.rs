@@ -4,13 +4,9 @@
 use super::{
     Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
     progress::Breakpoints,
+    quality_bound::{BoxedView, Frozen},
 };
-use crate::tropical::{
-    bound_table,
-    layer::PendingLabel,
-    shared_action::SharedAction,
-    template_graph::{BoxedView, Frozen},
-};
+use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
 use dp_tables::memory::OutOfMemory;
 

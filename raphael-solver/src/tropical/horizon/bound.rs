@@ -12,7 +12,7 @@ pub(super) use crate::tropical::template_graph::horizon::Axis;
 use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
-    contour::PlannedBound,
+    contour::quality_bound::PlannedBound,
     polyfill::{PERFECTION_UNITS, Repair},
     state_block::States,
     template_graph::{self, Change, Counted, Craft, Edge, Losses, Setup, Template, horizon::Terms},

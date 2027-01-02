@@ -1,17 +1,16 @@
-//! The function of Contour's table.
+//! The choice of the tightest table that fits.
 use super::{
-    Craft, Losses, ReducedState,
-    explore::Setup,
+    state::{BUDGET_STEP, Durability, contour},
     table::{BoxedView, Merged, Planned, QualityRule, Table, accepted},
 };
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-    tropical::polyfill::{self, Repair},
+    tropical::template_graph::{Craft, Losses, Setup},
     utils::maximum_muscle_memory_utilization,
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
-use raphael_sim::{ActionImpl, GreatStrides, Settings};
+use raphael_sim::Settings;
 use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
@@ -22,109 +21,15 @@ const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 // all of them, so a table shares cells only if it does not fit otherwise.
 // The limit was chosen by measuring 35 setups that need shared cells.
 const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
-/// Half CP in one CP. Most actions spend durability in pairs of 5 points, and prices in half CP can
-/// make their costs whole.
-const UNITS_PER_CP: i32 = 2;
-/// CP for one step of the budget. Steps of 1 CP give a tighter bound but take twice as long to fill.
-/// With them, 4,411 crafts that fill a table took 20% longer to solve.
-pub const CP_STEP: i32 = 2;
-const BUDGET_STEP: i32 = CP_STEP * UNITS_PER_CP;
-// CP for each use, because the table does not count the uses. Heart and Soul must cost more than the
-// 20 CP that Tricks of the Trade restores. Both were chosen by measurement.
-const HEART_AND_SOUL: i32 = 34;
-const QUICK_INNOVATION: i32 = 8;
-const TRICKS_CP: i32 = polyfill::TRICKS_OF_THE_TRADE_CP as i32;
-const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
+pub(in crate::tropical) type ContourTable = Table<BoxedView>;
 
-/// What 5 points of durability cost if the cheapest repair restores them.
-#[derive(Clone, Copy, Debug)]
-pub struct Durability {
-    /// In half CP, rounded.
-    pub price: i32,
-    /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
-    /// make up for that.
-    pub extra: i32,
-    pub per: i32,
-}
-
-impl Durability {
-    pub fn new(settings: &Settings) -> Self {
-        let repairs = Repair::options(settings);
-        let mut cheapest = Repair { cp: 100, units: 1 };
-        for repair in repairs.into_iter().flatten() {
-            if repair.cp * cheapest.units < cheapest.cp * repair.units {
-                cheapest = repair;
-            }
-        }
-        let Repair { cp, units } = cheapest;
-        let price = (UNITS_PER_CP * cp + units / 2) / units;
-        let (mut extra, mut per) = (0, 1);
-        for Repair { cp, units } in repairs.into_iter().flatten() {
-            let gain = units * price - UNITS_PER_CP * cp;
-            if gain * per > cp * extra {
-                (extra, per) = (gain, cp);
-            }
-        }
-        Self { price, extra, per }
-    }
-}
-
-pub fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> ReducedState {
-    let mut buffs = craft.buffs;
-    let mut durability = craft.durability;
-    let mut progress_left = craft.progress_left;
-    // Half CP.
-    let mut credit = 0;
-    let mut tricks = 0;
-
-    // These buffs are worth a fixed amount, so crafts with and without them can share cells.
-    if buffs.trained_perfection_available() || buffs.trained_perfection_active() {
-        durability += polyfill::PERFECTION_UNITS;
-    }
-    if buffs.muscle_memory() > 0 {
-        progress_left -= muscle_memory;
-    }
-    if buffs.heart_and_soul_available() {
-        credit += UNITS_PER_CP * HEART_AND_SOUL;
-    }
-    if buffs.quick_innovation_available() {
-        credit += UNITS_PER_CP * QUICK_INNOVATION;
-    }
-    if buffs.heart_and_soul_available() || buffs.heart_and_soul_active() {
-        tricks = TRICKS_CP;
-    }
-    // Most touches spend 10 durability and add a stack, so this keeps their costs on whole steps.
-    credit += (2 * repair.price * i32::from(buffs.inner_quiet())) % BUDGET_STEP;
-
-    buffs = buffs
-        .with_trained_perfection_available(false)
-        .with_trained_perfection_active(false)
-        .with_muscle_memory(0)
-        .with_heart_and_soul_available(false)
-        .with_quick_innovation_available(false);
-    // More turns of Great Strides are never worse.
-    if buffs.great_strides() > 0 {
-        buffs.set_great_strides(GreatStrides::EFFECT_SET_MASK.great_strides());
-    }
-
-    let half_cp = UNITS_PER_CP * craft.cp + repair.price * durability + credit;
-    ReducedState {
-        buffs,
-        budget: repair.per * half_cp + repair.extra * (craft.cp + tricks),
-        needs: 1000 * progress_left,
-        value: craft.quality,
-    }
-}
-
-pub type ContourTable = Table<BoxedView>;
-
-pub struct PlannedContour {
-    pub width: ColumnWidth,
-    pub table: Planned<BoxedView>,
+pub(super) struct PlannedContour {
+    pub(super) width: ColumnWidth,
+    pub(super) table: Planned<BoxedView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColumnWidth {
+pub(in crate::tropical) enum ColumnWidth {
     /// One of `WIDTHS`.
     Narrow,
     /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
@@ -148,16 +53,16 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
 }
 
 /// The columns of a layer in the table that is tried first.
-pub fn most_columns(settings: &Settings) -> u64 {
+pub(super) fn most_columns(settings: &Settings) -> u64 {
     let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
     let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
     columns.next_multiple_of(BLOCK as u64)
 }
 
-pub struct Selection<T> {
-    pub accepted: Option<T>,
+pub(super) struct Selection<T> {
+    pub(super) accepted: Option<T>,
     /// The reason for each table that was refused before the accepted one.
-    pub refusals: Vec<Refusal>,
+    pub(super) refusals: Vec<Refusal>,
 }
 
 fn setup(settings: &Settings) -> Setup {
@@ -178,7 +83,7 @@ fn setup(settings: &Settings) -> Setup {
 }
 
 /// Offer `accept` the tables that fit in `bytes`, the tightest one first, until it takes one.
-pub fn select<T>(
+pub(super) fn select<T>(
     settings: &Settings,
     bytes: usize,
     memory: &MemoryBudget,

@@ -1,11 +1,10 @@
 //! Exact all-length optimization, including strict full-quality queries.
 //! Each pass expands a limited number of labels per length. The others wait for the next pass.
 mod beam;
-mod bound;
 mod expand;
 mod layers;
 mod progress;
-mod quality_bound;
+pub(super) mod quality_bound;
 mod runs;
 
 #[cfg(test)]
@@ -34,15 +33,13 @@ use crate::{
     utils::ScopedTimer,
 };
 use beam::Beam;
-pub(super) use bound::{ColumnWidth, PlannedBound};
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition,
     memory::{Buffer, MemoryBudget, OutOfMemory},
     one_if as done_if,
 };
 use progress::Breakpoints;
-use quality_bound::Ceiling;
-pub(super) use quality_bound::PooledQualityBound;
+use quality_bound::{Ceiling, PooledQualityBound};
 use runs::Packed;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
@@ -357,7 +354,8 @@ mod feasibility {
 #[cfg(test)]
 mod stellar {
     use super::{independent::Rank, *};
-    use crate::tropical::{ProgressReporter, template_graph::ContourTable};
+    use crate::tropical::ProgressReporter;
+    use quality_bound::ContourTable;
 
     // In this alphabet every action consumes CP, durability or a charge.
     // Enumerate without dominance, progress classes or a time horizon.
@@ -431,7 +429,7 @@ mod stellar {
                     .unwrap()
                     .table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
-                bound::tests::for_each_table(&settings, |table| {
+                quality_bound::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
                 });
                 let actions = best_at_any_length(&mut query, &mut stats).unwrap().actions;

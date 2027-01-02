@@ -11,7 +11,7 @@ use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
     best_quality,
     bound_table::{self, BoundTable, FrozenBound},
-    contour::{ColumnWidth, PooledQualityBound},
+    contour::quality_bound::{ColumnWidth, PooledQualityBound},
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     polyfill, reversed,
     shared_action::SharedAction,

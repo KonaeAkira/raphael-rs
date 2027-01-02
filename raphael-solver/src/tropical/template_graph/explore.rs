@@ -154,7 +154,7 @@ pub(super) struct Edge {
 pub struct PooledEdge {
     pub cost: i32,
     pub progress: i32,
-    pub(super) quality: i32,
+    pub quality: i32,
     pub can_end: bool,
     pub min_cp: i32,
 }
@@ -788,7 +788,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tropical::template_graph::table::{UNCOUNTED, craft};
+    use crate::tropical::contour::quality_bound::{UNCOUNTED, craft};
 
     #[test]
     fn a_step_restores_as_many_units_as_the_simulator() {
