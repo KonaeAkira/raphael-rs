@@ -40,7 +40,9 @@ use std::cmp::Reverse;
 use std::hash::BuildHasher;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
-use step_bound::{Axis, Bound, BoundError, Child, ChildBound, Edge, Frozen, LayerBound, Verdict};
+use step_bound::{
+    BoundError, Child, ChildBound, Edge, Frozen, LayerBound, Requirement, StepBound, Verdict,
+};
 use tropical_algebra::Monomial;
 
 const DEFAULT_HORIZON: u8 = 30;
@@ -50,7 +52,7 @@ const NODE_LIMIT: usize = 24_000;
 const CHUNK: usize = 96;
 /// The number of cell updates (see `Estimate::updates`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
-/// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
+/// a GitHub runner. `StepBound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 const PART: usize = CHUNK * 512;
@@ -73,7 +75,7 @@ pub(super) type RewardRule =
 struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
-    bound: Bound,
+    bound: StepBound,
     timing: BoundTiming,
     /// The graph for `durability`, if it was explored before the table is needed.
     durability_graph: Option<DurabilityGraph>,
@@ -738,11 +740,12 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<Self>, SolverException> {
         let craft = query.settings();
         let settings = HorizonSettings::new(craft);
-        let axis = Axis::select(&craft.simulator_settings);
-        let bound = Self::price_bound(query, settings, axis, stats)?;
+        let requirement = Requirement::select(&craft.simulator_settings);
+        let bound = Self::price_bound(query, settings, requirement, stats)?;
         let first = bound.as_ref().map(|b| *b.candidate_lengths.start());
         let mut durability_graph = None;
-        if axis == Axis::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON) {
+        if requirement == Requirement::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON)
+        {
             // Even when Horizon has no candidate length, a progress proof can settle the craft.
             durability_graph = Self::check_progress(query, stats)?;
         }
@@ -763,9 +766,9 @@ impl<'a> HorizonSolver<'a> {
     fn price_bound(
         query: &Query<'_>,
         settings: HorizonSettings,
-        axis: Axis,
+        requirement: Requirement,
         stats: &mut Statistics,
-    ) -> Result<Option<Bound>, SolverException> {
+    ) -> Result<Option<StepBound>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
         let craft = query.settings();
         // The search retries a failed estimate when it needs Contour's bound.
@@ -777,9 +780,9 @@ impl<'a> HorizonSolver<'a> {
                     Err(_) => true,
                 }
         };
-        match Bound::build(
+        match StepBound::build(
             settings,
-            axis,
+            requirement,
             query.reward_rule(),
             contour_is_cheaper,
             query.memory(),
@@ -825,7 +828,7 @@ impl<'a> HorizonSolver<'a> {
         incoming: usize,
         stats: &mut Statistics,
     ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
-        if bound.axis() != Axis::Quality
+        if bound.requirement() != Requirement::Quality
             || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
             return Ok(None);

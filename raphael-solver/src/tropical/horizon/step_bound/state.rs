@@ -12,15 +12,15 @@ use wide::i32x8;
 
 /// The deficit that is the demand. The other one is the reward.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Axis {
+pub enum Requirement {
     Progress,
     Quality,
 }
 
-impl Axis {
+impl Requirement {
     // Policy only. A horizon of fully traited Basic Synthesis under
     // Veneration supplies 1.8 base units per step before rounding.
-    // For larger demands, take the smaller normalized axis as the demand.
+    // For larger demands, take the smaller normalized requirement as the demand.
     pub fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
             > 9 * u32::from(DEFAULT_HORIZON) * u32::from(sim.base_progress)
@@ -34,11 +34,11 @@ impl Axis {
     }
 }
 
-/// How actions and crafts look to the price tables: steps are the budget. The deficit on one axis is
-/// the demand, and the other one is the reward.
+/// How actions and crafts look to the price tables: steps are the budget. The deficit that
+/// `requirement` names is the demand, and the other one is the reward.
 #[derive(Clone, Copy)]
 pub struct Terms {
-    pub axis: Axis,
+    pub requirement: Requirement,
     /// The needs of a reduced state that are one unit of demand.
     pub base: i32,
     /// The most progress that Muscle Memory can add.
@@ -46,13 +46,13 @@ pub struct Terms {
 }
 
 impl Terms {
-    pub fn new(sim: &Settings, axis: Axis) -> Self {
-        let base = match axis {
-            Axis::Progress => sim.base_progress,
-            Axis::Quality => sim.base_quality,
+    pub fn new(sim: &Settings, requirement: Requirement) -> Self {
+        let base = match requirement {
+            Requirement::Progress => sim.base_progress,
+            Requirement::Quality => sim.base_quality,
         };
         Self {
-            axis,
+            requirement,
             base: 3 * i32::from(base),
             muscle_memory: i32::from(maximum_muscle_memory_utilization(sim)) + 1,
         }
@@ -96,9 +96,9 @@ impl Terms {
     /// The needs of a reduced state and the reward for an amount of progress and quality.
     #[inline]
     pub fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
-        let (amount, reward) = match self.axis {
-            Axis::Progress => (progress, quality),
-            Axis::Quality => (quality, progress),
+        let (amount, reward) = match self.requirement {
+            Requirement::Progress => (progress, quality),
+            Requirement::Quality => (quality, progress),
         };
         (amount * 20, reward)
     }
@@ -141,27 +141,27 @@ pub(super) struct Change {
     pub(super) quality: i32,
 }
 
-/// What a step changes besides the reduced state.
+/// What a step changes besides the reduced state. The amounts that it spends are negative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Way {
+pub(super) struct ResourceUsage {
     pub(super) reward: i32,
     pub(super) cp: i16,
     pub(super) units: i16,
     /// 1 for a step without an action. It pays for repairs and Trained Perfection.
-    pub(super) ticks: i8,
+    pub(super) waits: i8,
     pub(super) heart_and_soul: i8,
     pub(super) quick_innovation: i8,
     pub(super) charges: i16,
 }
 
-impl Way {
+impl ResourceUsage {
     /// One step in which only turns go down. This also stands for every action that does no more, such
     /// as a repair.
     pub(super) const WAIT: Self = Self {
         reward: 0,
         cp: 0,
         units: 0,
-        ticks: 1,
+        waits: 1,
         heart_and_soul: 0,
         quick_innovation: 0,
         charges: 0,
@@ -182,19 +182,19 @@ impl Way {
             reward,
             cp: change.cp as i16,
             units: change.durability as i16,
-            ticks: 0,
+            waits: 0,
             heart_and_soul: more(|e| e.heart_and_soul_available().into()) as i8,
             quick_innovation: quick_innovation as i8,
             charges: more(|e| e.stellar_steady_hand_charges().into()),
         }
     }
 
-    /// What the way spends and earns.
+    /// What the step spends and earns.
     pub(super) fn term(self) -> Term {
         let powers = [
             self.cp.into(),
             self.units.into(),
-            self.ticks.into(),
+            self.waits.into(),
             self.heart_and_soul.into(),
         ];
         Term::new(self.reward, powers)
@@ -204,16 +204,16 @@ impl Way {
 /// The final action can overdraw this many units of durability.
 const OVERDRAWN_UNITS: i32 = 1;
 
-// Powers are signed balances of CP, five-point durability units, ticks
+// Powers are signed balances of CP, five-point durability units, waits
 // and uses of Heart and Soul.
 pub(super) type Term<N = i32> = Monomial<4, N>;
-pub(super) const C: Term = Term::variable(0);
-pub(super) const D: Term = Term::variable(1);
-pub(super) const T: Term = Term::variable(2);
-pub(super) const H: Term = Term::variable(3);
+pub(super) const CP: Term = Term::variable(0);
+pub(super) const DURABILITY: Term = Term::variable(1);
+pub(super) const WAIT: Term = Term::variable(2);
+pub(super) const HEART_AND_SOUL: Term = Term::variable(3);
 
 pub(super) fn optional_perfection() -> Binomial<4> {
-    Term::ONE + D.powi(PERFECTION_UNITS) / T
+    Term::ONE + DURABILITY.powi(PERFECTION_UNITS) / WAIT
 }
 
 pub(super) fn perfection_index(effects: Effects) -> usize {
@@ -268,7 +268,8 @@ impl<N: Number> Resources<N> {
 pub(super) fn held(effects: Effects, k: u8) -> Term {
     // Manipulation cannot restore durability on the last action.
     let ticks = effects.manipulation().min(k.saturating_sub(1));
-    D.powi(OVERDRAWN_UNITS + i32::from(ticks)) * H.powi(effects.heart_and_soul_available().into())
+    DURABILITY.powi(OVERDRAWN_UNITS + i32::from(ticks))
+        * HEART_AND_SOUL.powi(effects.heart_and_soul_available().into())
 }
 
 /// What a state can spend in `k` steps.
@@ -284,16 +285,16 @@ mod tests {
 
     #[test]
     fn projection_matches_integer_division() {
-        for axis in [Axis::Progress, Axis::Quality] {
+        for requirement in [Requirement::Progress, Requirement::Quality] {
             for base in [1, 7, 100, 333, 1999, 2000] {
                 let mut sim = settings(&[Action::BasicSynthesis]).simulator_settings;
                 (sim.base_progress, sim.base_quality) = (base, base);
-                let terms = Terms::new(&sim, axis);
+                let terms = Terms::new(&sim, requirement);
                 for amount in 0..=2 * u32::from(u16::MAX) {
                     let expected = (amount * 20).div_ceil(3 * u32::from(base)) as i32;
-                    let (demand, reward) = match axis {
-                        Axis::Progress => terms.project(amount as i32, 5),
-                        Axis::Quality => terms.project(5, amount as i32),
+                    let (demand, reward) = match requirement {
+                        Requirement::Progress => terms.project(amount as i32, 5),
+                        Requirement::Quality => terms.project(5, amount as i32),
                     };
                     assert_eq!((demand, reward), (expected, 5));
                 }

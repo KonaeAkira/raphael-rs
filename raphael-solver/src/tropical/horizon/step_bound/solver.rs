@@ -1,10 +1,10 @@
 //! The price tables, and how the bound is built from them.
 use super::{
-    buff_classes::{CapCheck, Classes},
+    buff_classes::{BuffClasses, CapCheck},
     prices::{NO_WALK, PriceDomain, Prices, Proposal, RootCuts, UNIT},
     remaining_steps::RemainingLayers,
-    state::{Axis, Resources, Term, budget, held, optional_perfection, perfection_index},
-    template_graph::{Edge, NO_LOSS, Places, PriceGraph},
+    state::{Requirement, Resources, Term, budget, held, optional_perfection, perfection_index},
+    template_graph::{Edge, NO_LOSS, Places, TemplateGraph},
 };
 use crate::tropical::{
     Statistics, TABLE_BYTES, Updates,
@@ -103,7 +103,7 @@ impl Root {
 // The tables share the lengths in `plan`. Tables are added, extended and
 // dropped only here, so that they fit in the plan if there are more than `least_tables`.
 pub(super) struct PriceTables {
-    pub(super) graph: PriceGraph,
+    pub(super) graph: TemplateGraph,
     root: Root,
     domain: PriceDomain,
     plan: PricePlan,
@@ -113,7 +113,7 @@ pub(super) struct PriceTables {
 }
 
 impl PriceTables {
-    fn new(graph: PriceGraph, plan: PricePlan) -> Result<Self, BoundError> {
+    fn new(graph: TemplateGraph, plan: PricePlan) -> Result<Self, BoundError> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -304,11 +304,14 @@ pub(super) struct PriceTable {
 }
 
 impl PriceTable {
-    pub(super) fn new(graph: &PriceGraph, price: Prices) -> Result<Self, BuildError> {
+    pub(super) fn new(graph: &TemplateGraph, price: Prices) -> Result<Self, BuildError> {
         let shape = graph.for_prices(price);
         let plan = shape.earns(Points, |edge| {
-            let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
-            worths.max().expect("every edge has a way") - UNIT * edge.less_value()
+            let worths = edge
+                .usages(&graph.usages)
+                .iter()
+                .map(|&usage| price.worth(usage));
+            worths.max().expect("every edge has a usage") - UNIT * edge.less_value()
         })?;
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -370,7 +373,7 @@ impl PriceTable {
 
     /// The terms of `witness`, without and with Trained Perfection if it is available.
     /// The table must be filled up to `k`.
-    fn cuts(&mut self, graph: &PriceGraph, root: Root, k: u8) -> &[Term] {
+    fn cuts(&mut self, graph: &TemplateGraph, root: Root, k: u8) -> &[Term] {
         let cuts = match self.last_cuts.take() {
             Some((length, cuts)) if length == k => cuts,
             _ => match self.witness(graph, root, k) {
@@ -385,7 +388,7 @@ impl PriceTable {
 
     // Differentiate only along a maximizing walk. A tie supplies a valid supporting plane regardless
     // of which maximizing successor we take.
-    fn witness(&self, graph: &PriceGraph, root: Root, k: u8) -> Option<Term> {
+    fn witness(&self, graph: &TemplateGraph, root: Root, k: u8) -> Option<Term> {
         let start = Position {
             node: graph.root(),
             budget: k.into(),
@@ -394,10 +397,10 @@ impl PriceTable {
         let walk = self.table.best_walk(start).ok()?;
         let edges = walk.edges(&graph.graph);
         let term = edges.fold(budget(root.state, k), |term, edge| {
-            let ways = edge.ways(&graph.ways).iter();
-            let best = ways.max_by_key(|&&way| self.price.worth(way));
-            let way = best.expect("every edge has a way");
-            term * way.term() * Term::new(-edge.less_value(), [0; 4])
+            let usages = edge.usages(&graph.usages).iter();
+            let best = usages.max_by_key(|&&usage| self.price.worth(usage));
+            let usage = best.expect("every edge has a usage");
+            term * usage.term() * Term::new(-edge.less_value(), [0; 4])
         });
         assert_eq!(
             term.widen()
@@ -409,17 +412,17 @@ impl PriceTable {
     }
 }
 
-/// Whether a bound proves that no macro meets a requirement. The function that returns it says which
+/// Whether a bound proves that no macro meets a condition. The function that returns it says which
 /// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// No macro meets the requirement.
+    /// No macro meets the condition.
     Excluded,
     /// No proof was found, or finding one costs too much.
     Unknown,
 }
 
-pub struct Bound {
+pub struct StepBound {
     pub(super) prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
     pub(super) chosen_work: Updates,
@@ -428,7 +431,7 @@ pub struct Bound {
     pub candidate_lengths: RangeInclusive<u8>,
 }
 
-impl Bound {
+impl StepBound {
     pub fn free_least_useful(&mut self) -> Option<()> {
         self.prices.drop_oldest()
     }
@@ -442,22 +445,23 @@ impl Bound {
         self.prices.graph.exact.cells_per_budget()
     }
 
-    pub fn axis(&self) -> Axis {
-        self.prices.graph.model.terms.axis
+    pub fn requirement(&self) -> Requirement {
+        self.prices.graph.model.terms.requirement
     }
 
     /// Stop adding tables once `enough` returns true for the number of cell updates that filled the
     /// tables so far.
     pub fn build(
         settings: HorizonSettings,
-        axis: Axis,
+        requirement: Requirement,
         reward_in_exact_steps: RewardRule,
         enough: impl Fn(Updates) -> bool,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BoundError> {
-        let graph = PriceGraph::new(*settings, axis, reward_in_exact_steps, memory, stop)?;
+        let graph =
+            TemplateGraph::new(*settings, requirement, reward_in_exact_steps, memory, stop)?;
         let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut prices = PriceTables::new(graph, plan)?;
@@ -466,7 +470,7 @@ impl Bound {
         let mut current = 1;
         let mut stopped_early = false;
         let small_work =
-            PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
+            PlannedBound::small_work(&settings.simulator_settings, prices.graph.usage_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {
@@ -514,7 +518,7 @@ impl Bound {
             // The first price is enough for easy crafts. For the others, check whether a macro of
             // any length can reach the cap before building more tables.
             if first_price {
-                match Classes::new(&prices.graph).check_cap(stop) {
+                match BuffClasses::new(&prices.graph).prove_max_quality_unreachable(stop) {
                     CapCheck::Excluded(proof) => {
                         let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
                         return Err(BoundError::CapExcluded(proof));

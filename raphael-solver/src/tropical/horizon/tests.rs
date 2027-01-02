@@ -143,8 +143,8 @@ fn a_required_quality_out_of_reach_has_no_solution() {
         let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
-        let axis = Axis::select(&s.simulator_settings);
-        let bound = Bound::without_contour(settings, axis, &stop, &mut stats);
+        let requirement = Requirement::select(&s.simulator_settings);
+        let bound = StepBound::without_contour(settings, requirement, &stop, &mut stats);
         assert!(matches!(bound, Err(BoundError::CapExcluded(_))));
         match shortest_at_full_quality(&query, &mut stats) {
             Ok(HorizonResult::Handoff) => assert!(solvable),
@@ -158,7 +158,7 @@ fn a_required_quality_out_of_reach_has_no_solution() {
 fn an_exclusion_for_a_lowered_budget_is_not_an_answer() {
     // 150 uses of Basic Synthesis finish the craft, but the lowered durability allows fewer.
     // Without Groundwork, no length that Horizon tries has enough progress even for free, so
-    // `Bound::build` would stop before `Classes` checks the cap.
+    // `StepBound::build` would stop before `BuffClasses` checks the cap.
     let mut s = settings(&[Action::BasicSynthesis, Action::Groundwork]);
     s.allow_non_max_quality_solutions = false;
     let sim = &mut s.simulator_settings;
@@ -561,11 +561,11 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
 #[test]
 fn expansion_matches_the_simulator() {
     let mut rng = StdRng::seed_from_u64(0);
-    for (axis, max_progress, max_quality, adversarial) in [
-        (Axis::Progress, 2000, 5000, false),
-        (Axis::Quality, 6000, 1500, false),
-        (Axis::Progress, 2000, 5000, true),
-        (Axis::Quality, 6000, 1500, true),
+    for (requirement, max_progress, max_quality, adversarial) in [
+        (Requirement::Progress, 2000, 5000, false),
+        (Requirement::Quality, 6000, 1500, false),
+        (Requirement::Progress, 2000, 5000, true),
+        (Requirement::Quality, 6000, 1500, true),
     ] {
         let sim = Settings {
             max_cp: 400,
@@ -587,7 +587,8 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::without_contour(settings, axis, &stop, &mut stats).unwrap();
+        let mut bound =
+            StepBound::without_contour(settings, requirement, &stop, &mut stats).unwrap();
         let mut layers = bound
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
@@ -671,7 +672,7 @@ fn expansion_matches_the_simulator() {
                 let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
-                assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
+                assert_eq!(result, expected, "{requirement:?}, {remaining} steps left");
                 kept += result.len();
                 possible += labels.len() * FULL_SEARCH_ACTIONS.len();
             }
@@ -728,14 +729,15 @@ fn the_quality_bound_is_due_once_the_search_has_cost_as_much() {
     let stop = AtomicFlag::new();
     let mut stats = Statistics::default();
     let horizon = HorizonSettings::new(CraftSettings::new(s).unwrap());
-    let mut bound = Bound::without_contour(horizon, Axis::Quality, &stop, &mut stats).unwrap();
+    let mut bound =
+        StepBound::without_contour(horizon, Requirement::Quality, &stop, &mut stats).unwrap();
     let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let TableCost::Fill(Updates(work)) = query.quality_bound_cost().unwrap() else {
         panic!("a table should fit")
     };
     let enough = work.div_ceil(UPDATES_PER_LABEL) as usize;
     assert!(enough > 1);
-    let mut is_due = |bound: &mut Bound, expanded_labels| {
+    let mut is_due = |bound: &mut StepBound, expanded_labels| {
         let mut layers = bound
             .prepare(5.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
@@ -784,11 +786,11 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
     let switches = |query: Query<'_>, expanded| {
         let mut stats = Statistics::default();
         let settings = HorizonSettings::new(query.settings());
-        let axis = Axis::select(&s.simulator_settings);
+        let requirement = Requirement::select(&s.simulator_settings);
         let mut solver = HorizonSolver {
             query: &query,
             settings,
-            bound: Bound::without_contour(settings, axis, &stop, &mut stats).unwrap(),
+            bound: StepBound::without_contour(settings, requirement, &stop, &mut stats).unwrap(),
             timing: BoundTiming::BeforeLength,
             durability_graph: None,
             durability: OnceCell::new(),

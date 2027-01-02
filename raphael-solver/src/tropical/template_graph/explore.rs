@@ -834,7 +834,7 @@ mod tests {
     fn the_source_of_horizon_is_the_only_one() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::horizon::step_bound::state::{Axis, Terms},
+            tropical::horizon::step_bound::state::{Requirement, Terms},
         };
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
         let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
@@ -850,10 +850,10 @@ mod tests {
             settings.adversarial = has(1);
             settings.backload_progress = has(2);
             settings.stellar_steady_hand_charges = if has(3) { 3 } else { 0 };
-            let axis = if has(4) {
-                Axis::Progress
+            let requirement = if has(4) {
+                Requirement::Progress
             } else {
-                Axis::Quality
+                Requirement::Quality
             };
             (settings.base_progress, settings.base_quality) =
                 if has(5) { (100, 300) } else { (300, 100) };
@@ -862,7 +862,7 @@ mod tests {
                 actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
                 losses: Losses::NONE_AND_ANY,
             };
-            let terms = Terms::new(&settings, axis);
+            let terms = Terms::new(&settings, requirement);
             let mut explorer = Explorer::new(&setup, |craft| terms.reduce(craft));
             let memory = MemoryBudget::unlimited();
             let explored = explorer
@@ -889,7 +889,7 @@ mod tests {
     fn exploring_starts_again_if_the_sources_are_not_enough() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::horizon::step_bound::state::{Axis, Terms},
+            tropical::horizon::step_bound::state::{Requirement, Terms},
         };
         const GREAT_STRIDES: usize = 4;
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -899,7 +899,7 @@ mod tests {
             actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
             losses: Losses::NONE_AND_ANY,
         };
-        let terms = Terms::new(&settings, Axis::Quality);
+        let terms = Terms::new(&settings, Requirement::Quality);
         let reduce = |craft: &Craft| {
             let turns = craft.buffs.great_strides();
             let reduced = terms.reduce(craft);

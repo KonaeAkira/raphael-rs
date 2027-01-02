@@ -1,9 +1,9 @@
 //! The bounds of the labels that have a number of steps left.
 use super::{
     prices::UNIT,
-    solver::Bound,
-    state::{Axis, Resources},
-    template_graph::{ANY_LOSS, LOSSES, NO_LOSS, Places, PriceGraph},
+    solver::StepBound,
+    state::{Requirement, Resources},
+    template_graph::{ANY_LOSS, LOSSES, NO_LOSS, Places, TemplateGraph},
 };
 use crate::tropical::{
     Updates,
@@ -18,7 +18,7 @@ use wide::{CmpGt, CmpLt, i32x8};
 /// The bounds for the layers of one length, from the first layer to the last. The tables cover
 /// every length below `remaining`, the number of steps left for the labels of the next layer.
 pub struct RemainingLayers<'a> {
-    pub(super) bound: &'a mut Bound,
+    pub(super) bound: &'a mut StepBound,
     pub(super) remaining: u8,
 }
 
@@ -54,11 +54,11 @@ impl RemainingLayers<'_> {
     }
 }
 
-/// The bound for labels that have `remaining` steps left. `Bound::prepare` has extended the
+/// The bound for labels that have `remaining` steps left. `StepBound::prepare` has extended the
 /// tables to every shorter length.
 #[derive(Clone, Copy)]
 pub struct LayerBound<'a> {
-    pub(super) bound: &'a Bound,
+    pub(super) bound: &'a StepBound,
     remaining: NonZeroU8,
 }
 
@@ -70,7 +70,7 @@ pub enum Child<'a> {
 
 #[derive(Clone, Copy)]
 pub struct ChildBound<'a> {
-    bound: &'a Bound,
+    bound: &'a StepBound,
     steps_left: NonZeroU8,
 }
 
@@ -79,8 +79,8 @@ impl<'a> LayerBound<'a> {
         self.bound.layer_size()
     }
 
-    pub fn axis(self) -> Axis {
-        self.bound.axis()
+    pub fn requirement(self) -> Requirement {
+        self.bound.requirement()
     }
 
     pub fn chosen_work(self) -> Updates {
@@ -110,7 +110,7 @@ struct Cases {
 
 impl Cases {
     /// Return `None` if the graph has no node for the Normal case.
-    fn find(graph: &PriceGraph, effects: Effects) -> Option<Self> {
+    fn find(graph: &TemplateGraph, effects: Effects) -> Option<Self> {
         Some(Self {
             normal: graph.find(effects, NO_LOSS)?,
             poor: (graph.model.settings.simulator_settings.adversarial)

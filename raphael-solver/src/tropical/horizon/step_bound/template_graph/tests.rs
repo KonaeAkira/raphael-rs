@@ -3,14 +3,24 @@ use crate::SolverSettings;
 use crate::tropical::{horizon::reward_in_exact_steps, tests::settings};
 use raphael_sim::{Condition, SimulationState, SpecialQualityState};
 
-pub(in crate::tropical::horizon::step_bound) fn graph(s: SolverSettings, axis: Axis) -> PriceGraph {
+pub(in crate::tropical::horizon::step_bound) fn graph(
+    s: SolverSettings,
+    requirement: Requirement,
+) -> TemplateGraph {
     let s = CheckedSettings::new(s).unwrap();
     let memory = MemoryBudget::unlimited();
-    PriceGraph::new(s, axis, reward_in_exact_steps, &memory, &AtomicFlag::new()).unwrap()
+    TemplateGraph::new(
+        s,
+        requirement,
+        reward_in_exact_steps,
+        &memory,
+        &AtomicFlag::new(),
+    )
+    .unwrap()
 }
 
 /// The number of moves with two outcomes.
-pub(in crate::tropical::horizon::step_bound) fn pairs(g: &PriceGraph) -> usize {
+pub(in crate::tropical::horizon::step_bound) fn pairs(g: &TemplateGraph) -> usize {
     let moves = g.graph.nodes().flat_map(|(_, moves)| moves);
     moves
         .filter(|outcomes| matches!(outcomes, Outcomes::Worst(_)))
@@ -22,7 +32,7 @@ fn a_wait_covers_repairs_and_active_great_strides() {
     let mut s = settings(&[Action::GreatStrides, Action::MasterMend]);
     // Enough for Master's Mend to restore durability to more than a node starts with.
     s.simulator_settings.max_durability = 1000;
-    let g = graph(s, Axis::Progress);
+    let g = graph(s, Requirement::Progress);
     // The start, a node without effects and a node with Great Strides. Each has a wait.
     let mut moves: Vec<_> = g.graph.nodes().map(|(_, moves)| moves.count()).collect();
     moves.sort_unstable();
@@ -33,28 +43,28 @@ fn a_wait_covers_repairs_and_active_great_strides() {
 fn each_row_reads_its_own_ways() {
     use Action::{BasicSynthesis, CarefulSynthesis, MuscleMemory};
 
-    // On the quality axis the three syntheses share an edge. Only the first row
+    // If quality is the requirement, the three syntheses share an edge. Only the first row
     // can use Muscle Memory. Its CP cost distinguishes it from Careful Synthesis.
     let s = settings(&[BasicSynthesis, MuscleMemory, CarefulSynthesis]);
-    let g = graph(s, Axis::Quality);
+    let g = graph(s, Requirement::Quality);
     let rows = g.graph.nodes().map(|(_, moves)| {
         let mut edges = moves.map(|outcomes| {
             let Outcomes::Single((_, edge)) = outcomes else {
                 panic!("each synthesis has one outcome");
             };
-            edge.ways(&g.ways)
+            edge.usages(&g.usages)
         });
-        assert_eq!(edges.next().unwrap(), [Way::WAIT]);
+        assert_eq!(edges.next().unwrap(), [ResourceUsage::WAIT]);
         let synthesis = edges.next().unwrap();
         assert!(edges.next().is_none());
-        synthesis.iter().map(|way| way.cp).collect::<Vec<_>>()
+        synthesis.iter().map(|usage| usage.cp).collect::<Vec<_>>()
     });
     assert_eq!(rows.collect::<Vec<_>>(), [vec![0, -6, -7], vec![0, -7]]);
 }
 
 #[test]
 fn find_ignores_effects_that_the_graph_leaves_out() {
-    let g = graph(settings(&[Action::GreatStrides]), Axis::Progress);
+    let g = graph(settings(&[Action::GreatStrides]), Requirement::Progress);
     let find = |effects| {
         let places = g.find(effects, NO_LOSS);
         places.map(
@@ -88,7 +98,13 @@ fn a_graph_with_too_many_columns_is_declined() {
         let s = CheckedSettings::new(s).unwrap();
         let memory = MemoryBudget::unlimited();
         let stop = AtomicFlag::new();
-        let g = PriceGraph::new(s, Axis::Quality, reward_in_exact_steps, &memory, &stop);
+        let g = TemplateGraph::new(
+            s,
+            Requirement::Quality,
+            reward_in_exact_steps,
+            &memory,
+            &stop,
+        );
         assert_eq!(g.is_err(), declined, "{base_quality}");
     }
 }
@@ -97,7 +113,7 @@ fn a_graph_with_too_many_columns_is_declined() {
 fn a_touch_has_the_outcomes_of_both_conditions() {
     let mut s = settings(&[Action::BasicTouch, Action::Innovation, Action::GreatStrides]);
     s.simulator_settings.adversarial = true;
-    let g = graph(s, Axis::Progress);
+    let g = graph(s, Requirement::Progress);
     s.simulator_settings.adversarial = false;
     let mut checked = 0;
     for (node, moves) in g.graph.nodes() {
@@ -107,10 +123,10 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
         let touches = moves.filter_map(|outcomes| match outcomes {
             Outcomes::Single(_) => None,
             Outcomes::Worst(pair) => Some(pair.map(|(_, edge)| {
-                let [way] = edge.ways(&g.ways) else {
+                let [usage] = edge.usages(&g.usages) else {
                     panic!("only Basic Touch can be Poor");
                 };
-                way.reward - edge.less_value()
+                usage.reward - edge.less_value()
             })),
         });
         let touches: Vec<_> = touches.collect();

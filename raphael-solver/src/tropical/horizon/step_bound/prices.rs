@@ -1,5 +1,8 @@
 //! The prices of a table, and how the next prices follow from the cuts of the tables so far.
-use super::state::{C, D, H, Resources, T, Term, Way, durability_units, held, optional_perfection};
+use super::state::{
+    CP, DURABILITY, HEART_AND_SOUL, ResourceUsage, Resources, Term, WAIT, durability_units, held,
+    optional_perfection,
+};
 use crate::tropical::{
     horizon::MAX_HORIZON,
     polyfill::{PERFECTION_UNITS, Repair},
@@ -21,14 +24,14 @@ pub(super) const LARGEST_CREDIT: i32 = -NO_WALK / 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) struct Prices {
     pub(super) cp: i32,
-    pub(super) dur: i32,
-    pub(super) tick: i32,
-    pub(super) heart: i32,
+    pub(super) durability: i32,
+    pub(super) wait: i32,
+    pub(super) heart_and_soul: i32,
 }
 
 impl Prices {
     pub(super) fn coordinates(self) -> [i32; 4] {
-        [self.cp, self.dur, self.tick, self.heart]
+        [self.cp, self.durability, self.wait, self.heart_and_soul]
     }
 
     #[inline]
@@ -38,9 +41,9 @@ impl Prices {
 
     pub(super) fn perfection(self, effects: Effects) -> MaxPlus<i32> {
         if effects.trained_perfection_active() {
-            self.value(D.powi(PERFECTION_UNITS))
+            self.value(DURABILITY.powi(PERFECTION_UNITS))
         } else if effects.trained_perfection_available() {
-            // Spending the unused ability consumes one credited tick.
+            // Spending the unused ability consumes one credited wait.
             optional_perfection().eval(self.coordinates(), UNIT)
         } else {
             MaxPlus(0)
@@ -49,8 +52,8 @@ impl Prices {
 }
 
 impl Prices {
-    pub(super) fn worth(self, way: Way) -> i32 {
-        self.value(way.term()).0
+    pub(super) fn worth(self, usage: ResourceUsage) -> i32 {
+        self.value(usage.term()).0
     }
 }
 
@@ -67,19 +70,19 @@ impl PriceDomain {
         let repairs = Repair::options(sim);
         let mut constraints = Simplex::new();
         // A repair that restores at most m units for c CP requires
-        // tick >= m * dur - c * cp. All prices are nonnegative.
+        // wait >= m * durability - c * cp. All prices are nonnegative.
         for r in repairs.into_iter().flatten() {
-            constraints.forbid(D.powi(r.units) / (C.powi(r.cp) * T))?;
+            constraints.forbid(DURABILITY.powi(r.units) / (CP.powi(r.cp) * WAIT))?;
         }
         if !sim.is_action_allowed::<HeartAndSoul>() {
-            constraints.forbid(H)?;
+            constraints.forbid(HEART_AND_SOUL)?;
         }
         let full = Resources {
             cp: sim.max_cp.into(),
             units: durability_units(sim.max_durability.into()),
         };
         let most_held = held(Manipulation::EFFECT_SET_MASK, MAX_HORIZON);
-        let largest = full.term() * most_held * D.powi(PERFECTION_UNITS);
+        let largest = full.term() * most_held * DURABILITY.powi(PERFECTION_UNITS);
         let [cp, units, ..] = largest.powers;
         Ok(Self {
             constraints,
@@ -95,29 +98,29 @@ impl PriceDomain {
         let den = i128::from(solution.denominator);
         let round = |v: i64| i32::try_from((i128::from(v) * i128::from(UNIT) + den / 2) / den).ok();
         let cp = round(x[0])?;
-        let dur = round(x[1])?;
-        let mut tick = round(x[2])?;
-        let heart = round(x[3])?;
-        if cp > 100_000 || dur > 1_000_000 || heart > 9_000_000 {
+        let durability = round(x[1])?;
+        let mut wait = round(x[2])?;
+        let heart_and_soul = round(x[3])?;
+        if cp > 100_000 || durability > 1_000_000 || heart_and_soul > 9_000_000 {
             return None;
         }
         let [max_cp, max_units] = self.largest_budget;
-        let credit = i64::from(cp) * max_cp + i64::from(dur) * max_units;
+        let credit = i64::from(cp) * max_cp + i64::from(durability) * max_units;
         if credit > i64::from(LARGEST_CREDIT) {
             return None;
         }
         for r in self.repairs.into_iter().flatten() {
-            let gain = i64::from(r.units) * i64::from(dur) - i64::from(r.cp) * i64::from(cp);
-            tick = tick.max(i32::try_from(gain).ok()?);
+            let gain = i64::from(r.units) * i64::from(durability) - i64::from(r.cp) * i64::from(cp);
+            wait = wait.max(i32::try_from(gain).ok()?);
         }
-        if tick > 9_000_000 {
+        if wait > 9_000_000 {
             return None;
         }
         Some(Prices {
             cp,
-            dur,
-            tick,
-            heart,
+            durability,
+            wait,
+            heart_and_soul,
         })
     }
 
@@ -205,6 +208,6 @@ pub(super) mod tests {
             .lower(&[Term::new(100, [0, 0, 0, -2]), Term::new(40, [0, 0, 0, 1])])
             .unwrap();
         assert_eq!(lower.level, 60 * lower.denominator);
-        assert_eq!(domain.prices(lower).unwrap().heart, 20 * UNIT);
+        assert_eq!(domain.prices(lower).unwrap().heart_and_soul, 20 * UNIT);
     }
 }

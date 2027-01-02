@@ -11,6 +11,6 @@ mod template_graph;
 
 pub(super) use buff_classes::Excluded;
 pub(super) use remaining_steps::{Child, ChildBound, Frozen, LayerBound, RemainingLayers};
-pub(super) use solver::{Bound, BoundError, Verdict, optional};
-pub(super) use state::Axis;
+pub(super) use solver::{BoundError, StepBound, Verdict, optional};
+pub(super) use state::Requirement;
 pub(super) use template_graph::Edge;

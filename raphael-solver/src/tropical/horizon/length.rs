@@ -168,7 +168,7 @@ impl<'a> FixedLength<'a> {
 
     fn needs_contour(&self, stats: &Statistics) -> Result<bool, SolverException> {
         let bound = self.layers.current();
-        // The tables that `Bound::choose_prices` added are part of the cost of the search.
+        // The tables that `StepBound::choose_prices` added are part of the cost of the search.
         let work = search_work(stats).saturating_add(bound.chosen_work());
         // Any finish already proves the cap is reachable.
         Ok(self.frontier.fastest.is_none()

@@ -1,8 +1,8 @@
 //! A graph for tables that count steps. What a step is worth can differ from table to table, so each
-//! edge keeps all ways to take it.
+//! edge keeps the `ResourceUsage` of every step that it stands for.
 use super::{
     prices::Prices,
-    state::{Axis, Change, Terms, Way},
+    state::{Change, Requirement, ResourceUsage, Terms},
 };
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
@@ -29,9 +29,9 @@ pub(super) const ANY_LOSS: u8 = 1;
 /// as the best of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
-    /// An index into `PriceGraph::ways`.
-    ways: u32,
-    way_count: u32,
+    /// An index into `TemplateGraph::usages`.
+    usages: u32,
+    usage_count: u32,
     pub steps: u8,
     /// Progress or quality in the units of the selected target.
     pub toward_target: u16,
@@ -45,26 +45,26 @@ impl Edge {
         self.less_value
     }
 
-    pub(super) fn ways<'a>(&self, ways: &'a [Way]) -> &'a [Way] {
-        &ways[self.ways as usize..][..self.way_count as usize]
+    pub(super) fn usages<'a>(&self, usages: &'a [ResourceUsage]) -> &'a [ResourceUsage] {
+        &usages[self.usages as usize..][..self.usage_count as usize]
     }
 }
 
-/// The ways of the moves of one node, each with the index of its move.
-type WaysOfMoves = Vec<(u32, Way)>;
+/// The usages of the moves of one node, each with the index of its move.
+type UsagesOfMoves = Vec<(u32, ResourceUsage)>;
 
-/// The moves of `node` with their ways. `Edge::ways` counts from the first way of the node.
+/// The moves of `node` with their usages. `Edge::usages` counts from the first usage of the node.
 fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     needs_step: i32,
     node: Template,
     sources: &[SourceBuffs],
-    way: &impl Fn(Change) -> Way,
-) -> (Vec<Outcomes<(Template, Edge)>>, WaysOfMoves) {
+    usage: &impl Fn(Change) -> ResourceUsage,
+) -> (Vec<Outcomes<(Template, Edge)>>, UsagesOfMoves) {
     let waited = explorer.wait(node, sources[0].buffs);
     let wait_edge = Edge {
-        ways: 0,
-        way_count: 0,
+        usages: 0,
+        usage_count: 0,
         steps: 1,
         toward_target: 0,
         can_end: false,
@@ -74,8 +74,8 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     let combos = explorer.setup.actions.len();
     let mut edges = Vec::with_capacity(combos);
     edges.push(([waited; 2], [wait_edge; 2]));
-    let mut ways = Vec::with_capacity(combos);
-    ways.push((0, Way::WAIT));
+    let mut usages = Vec::with_capacity(combos);
+    usages.push((0, ResourceUsage::WAIT));
     explorer.each_step(node, sources, |step: &MergedStep| {
         let seen = explorer.edges(step);
         let to = step.losses.map(|loss| Template {
@@ -94,10 +94,10 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             return;
         }
         let edge = |seen: template_graph::Edge, less_value| Edge {
-            ways: 0,
-            way_count: 0,
+            usages: 0,
+            usage_count: 0,
             steps: seen.cost as u8,
-            // `PriceGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
+            // `TemplateGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
             toward_target: round_up(seen.cover.max(0), needs_step)
                 .try_into()
                 .unwrap_or(u16::MAX),
@@ -122,20 +122,20 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             progress: -progress_left,
             quality,
         };
-        ways.push((index as u32, way(change)));
+        usages.push((index as u32, usage(change)));
     });
-    // `Classes` looks at the ways in the order of the actions.
-    ways.sort_by_key(|&(edge, _)| edge);
-    ways.dedup();
-    let mut found = ways.chunk_by(|(a, _), (b, _)| a == b);
+    // `BuffClasses` looks at the usages in the order of the actions.
+    usages.sort_by_key(|&(edge, _)| edge);
+    usages.dedup();
+    let mut found = usages.chunk_by(|(a, _), (b, _)| a == b);
     let mut first = 0;
     let moves = edges.into_iter().map(|(to, both)| {
-        let of_edge = found.next().expect("every edge has a way");
-        let ways = first;
+        let of_edge = found.next().expect("every edge has a usage");
+        let usages = first;
         first += of_edge.len() as u32;
         let [a, b] = both.map(|edge| Edge {
-            ways,
-            way_count: of_edge.len() as u32,
+            usages,
+            usage_count: of_edge.len() as u32,
             ..edge
         });
         if to[0] == to[1] {
@@ -144,10 +144,10 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             Outcomes::Worst([(to[0], a), (to[1], b)])
         }
     });
-    (moves.collect(), ways)
+    (moves.collect(), usages)
 }
 
-/// The budget of the function must be the steps. `way` gets every step.
+/// The budget of the function must be the steps. `usage` gets every step.
 #[expect(clippy::too_many_arguments)]
 fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
     setup: &Setup,
@@ -157,30 +157,30 @@ fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
     stop: &AtomicFlag,
     reduce: V,
     source: Source<'_>,
-    way: impl Fn(Change) -> Way + Sync,
-) -> Result<(Graph<Template, Edge>, Buffer<Way>), BuildError> {
+    usage: impl Fn(Change) -> ResourceUsage + Sync,
+) -> Result<(Graph<Template, Edge>, Buffer<ResourceUsage>), BuildError> {
     let explorer = Explorer::new(setup, reduce);
     let expand = |node: Template| {
         let sources = [explorer.source(source(node.buffs))];
-        moves(&explorer, needs_step, node, &sources, &way)
+        moves(&explorer, needs_step, node, &sources, &usage)
     };
-    let mut ways = memory.buffer(0)?;
+    let mut usages = memory.buffer(0)?;
     let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
     while let Some(batch) = graph.next_batch() {
         batch.expand_with(expand, |(row, of_node)| {
-            let first = ways.len() as u32;
-            for (_, way) in of_node {
-                ways.push_or_grow(way)?;
+            let first = usages.len() as u32;
+            for (_, usage) in of_node {
+                usages.push_or_grow(usage)?;
             }
             let numbered = move |(to, edge): (Template, Edge)| {
-                let ways = first + edge.ways;
-                (to, Edge { ways, ..edge })
+                let usages = first + edge.usages;
+                (to, Edge { usages, ..edge })
             };
             Ok(row.into_iter().map(move |both| both.map(numbered)))
         })?;
     }
-    ways.shrink_to_fit();
-    Ok((graph.finish()?, ways))
+    usages.shrink_to_fit();
+    Ok((graph.finish()?, usages))
 }
 
 /// What the graph and the lookups need to know about the craft.
@@ -190,8 +190,8 @@ pub(super) struct Model {
 }
 
 impl Model {
-    fn new(settings: CheckedSettings, axis: Axis) -> Self {
-        let terms = Terms::new(&settings.simulator_settings, axis);
+    fn new(settings: CheckedSettings, requirement: Requirement) -> Self {
+        let terms = Terms::new(&settings.simulator_settings, requirement);
         Self { settings, terms }
     }
 
@@ -204,11 +204,11 @@ impl Model {
 }
 
 /// The graph of a craft, and what the tables with all prices have in common.
-pub(super) struct PriceGraph {
+pub(super) struct TemplateGraph {
     pub(super) model: Model,
     pub(super) graph: Graph<Template, Edge>,
-    /// See `Edge::ways`.
-    pub(super) ways: Buffer<Way>,
+    /// See `Edge::usages`.
+    pub(super) usages: Buffer<ResourceUsage>,
     pub(super) exact: Shape<Template, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
@@ -218,16 +218,16 @@ pub(super) struct PriceGraph {
     pub(super) bytes: usize,
 }
 
-impl PriceGraph {
+impl TemplateGraph {
     pub(super) fn new(
         settings: CheckedSettings,
-        axis: Axis,
+        requirement: Requirement,
         reward_in_exact_steps: RewardRule,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
-        let model = Model::new(settings, axis);
+        let model = Model::new(settings, requirement);
         let (target, _) = model.terms.root(sim);
         let target = u16::try_from(target).map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
@@ -250,7 +250,7 @@ impl PriceGraph {
             losses: LOSSES,
         };
         let initial = Effects::initial(&setup.settings);
-        let (graph, ways) = explore(
+        let (graph, usages) = explore(
             &setup,
             model.terms.base,
             NODE_LIMIT,
@@ -258,7 +258,7 @@ impl PriceGraph {
             stop,
             |craft| model.terms.reduce(craft),
             &|buffs| Terms::source(buffs, initial),
-            |change| Way::new(&change, model.terms),
+            |change| ResourceUsage::new(&change, model.terms),
         )?;
         let scratch = Scratch {
             bytes: TABLE_BYTES,
@@ -276,17 +276,17 @@ impl PriceGraph {
                 + exact.cost_and_cover_bytes()
                 + exact.bytes()
                 + free_durability.bytes()
-                + ways.bytes(),
+                + usages.bytes(),
             model,
             graph,
-            ways,
+            usages,
             exact,
             free_durability,
         })
     }
 
     pub(super) fn for_prices(&self, price: Prices) -> &Shape<Template, Edge> {
-        if price.dur == 0 {
+        if price.durability == 0 {
             &self.free_durability
         } else {
             &self.exact
@@ -298,13 +298,13 @@ impl PriceGraph {
         root
     }
 
-    /// The number of moves if each way is a move of its own. A move with two outcomes counts twice.
-    pub(super) fn way_count(&self) -> usize {
+    /// The number of moves if each usage is a move of its own. A move with two outcomes counts twice.
+    pub(super) fn usage_count(&self) -> usize {
         let moves = self.graph.nodes().flat_map(|(_, moves)| moves);
         let counts = moves.map(|outcomes| match outcomes {
-            Outcomes::Single((_, edge)) => edge.ways(&self.ways).len(),
+            Outcomes::Single((_, edge)) => edge.usages(&self.usages).len(),
             Outcomes::Worst(pair) => pair
-                .map(|(_, edge)| edge.ways(&self.ways).len())
+                .map(|(_, edge)| edge.usages(&self.usages).len())
                 .iter()
                 .sum(),
         });
@@ -336,7 +336,7 @@ pub(super) struct Places {
 impl Places {
     #[inline]
     pub(super) fn for_prices(self, price: Prices) -> Place {
-        if price.dur == 0 {
+        if price.durability == 0 {
             self.free_durability
         } else {
             self.exact
