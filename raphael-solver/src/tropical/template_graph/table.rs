@@ -1,8 +1,10 @@
 //! The tables of Contour.
 use super::{
     Amounts, Craft, Losses, MOST_LOSSES, ReducedState, Steps, Template, Weights,
-    explore::{Explorer, NODE_LIMIT, PooledEdge, Setup},
-    numbers, round_up, weigh,
+    explore::{Explorer, Setup},
+    numbers,
+    pooled::{NODE_LIMIT, PooledEdge},
+    round_up, weigh,
 };
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},

@@ -2,7 +2,9 @@
 //! edge keeps all ways to take it.
 use super::{
     Amounts, Craft, ReducedState, Source, Template,
-    explore::{self, Explorer, MergedStep, Setup, SourceBuffs},
+    actions::MergedStep,
+    buffs::SourceBuffs,
+    explore::{self, Explorer, Setup},
     round_up,
 };
 use crate::AtomicFlag;

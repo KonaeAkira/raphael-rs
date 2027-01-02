@@ -1,16 +1,20 @@
 //! A table of bounds from one function, which says what the table sees when it looks at a craft.
 //! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal reduced states
 //! and builds the graph.
+mod actions;
+mod buffs;
 pub(super) mod contour;
 mod counted;
 mod explore;
 pub(super) mod horizon;
+mod pooled;
 mod table;
 
 use crate::actions::finish_combo;
 pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::{PooledEdge, Setup};
+pub(super) use explore::Setup;
+pub(super) use pooled::PooledEdge;
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
     StellarSteadyHand,
