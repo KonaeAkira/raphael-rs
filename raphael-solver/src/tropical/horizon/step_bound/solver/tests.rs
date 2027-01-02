@@ -382,7 +382,7 @@ fn credit_counts_only_effects_that_the_state_has() {
     }
 }
 
-/// Compute every value again from the usages of each move.
+/// Compute every value again from the changes of each move.
 fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
     let width = craft_root(g).demand as usize + 1;
     let ids: FxHashMap<Template, usize> =
@@ -402,14 +402,14 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
                     value => value,
                 }
             };
-            let usages = edge.usages(&g.usages).iter().map(|usage| {
-                UNIT * usage.reward
-                    + x.cp * i32::from(usage.cp)
-                    + x.durability * i32::from(usage.units)
-                    + x.wait * i32::from(usage.waits)
-                    + x.heart_and_soul * i32::from(usage.heart_and_soul)
+            let changes = edge.changes(&g.changes).iter().map(|change| {
+                UNIT * change.reward
+                    + x.cp * i32::from(change.cp)
+                    + x.durability * i32::from(change.durability)
+                    + x.wait * i32::from(change.waits)
+                    + x.heart_and_soul * i32::from(change.heart_and_soul)
             });
-            Some(value + usages.max().unwrap() - UNIT * edge.less_value())
+            Some(value + changes.max().unwrap() - UNIT * edge.less_value())
         };
         for (node, moves) in g.graph.nodes() {
             let best = moves.filter_map(|outcomes| match outcomes {

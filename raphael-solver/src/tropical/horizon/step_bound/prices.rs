@@ -1,6 +1,6 @@
 //! The prices of a table, and how the next prices follow from the cuts of the tables so far.
 use super::state::{
-    CP, DURABILITY, HEART_AND_SOUL, ResourceUsage, Resources, Term, WAIT, durability_units, held,
+    CP, DURABILITY, HEART_AND_SOUL, ResourceChange, Resources, Term, WAIT, durability_units, held,
     optional_perfection,
 };
 use crate::tropical::{
@@ -52,8 +52,8 @@ impl Prices {
 }
 
 impl Prices {
-    pub(super) fn worth(self, usage: ResourceUsage) -> i32 {
-        self.value(usage.term()).0
+    pub(super) fn worth(self, change: ResourceChange) -> i32 {
+        self.value(change.term()).0
     }
 }
 

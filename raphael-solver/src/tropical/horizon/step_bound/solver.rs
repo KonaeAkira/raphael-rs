@@ -343,10 +343,10 @@ impl PriceTable {
         let shape = graph.for_prices(price);
         let plan = shape.earns(Points, |edge| {
             let worths = edge
-                .usages(&graph.usages)
+                .changes(&graph.changes)
                 .iter()
-                .map(|&usage| price.worth(usage));
-            worths.max().expect("every edge has a usage") - UNIT * edge.less_value()
+                .map(|&change| price.worth(change));
+            worths.max().expect("every edge has a change") - UNIT * edge.less_value()
         })?;
         let mut perfection = [MaxPlus(0); 4];
         for (available, active) in [(false, false), (true, false), (false, true), (true, true)] {
@@ -432,10 +432,10 @@ impl PriceTable {
         let walk = self.table.best_walk(start).ok()?;
         let edges = walk.edges(&graph.graph);
         let term = edges.fold(budget(root.state, k), |term, edge| {
-            let usages = edge.usages(&graph.usages).iter();
-            let best = usages.max_by_key(|&&usage| self.price.worth(usage));
-            let usage = best.expect("every edge has a usage");
-            term * usage.term() * Term::new(-edge.less_value(), [0; 4])
+            let changes = edge.changes(&graph.changes).iter();
+            let best = changes.max_by_key(|&&change| self.price.worth(change));
+            let change = best.expect("every edge has a change");
+            term * change.term() * Term::new(-edge.less_value(), [0; 4])
         });
         assert_eq!(
             term.widen()
@@ -522,7 +522,7 @@ impl StepBound {
         let mut current = 1;
         let mut stopped_early = false;
         let small_work =
-            QualityBoundPlan::small_work(&settings.simulator_settings, prices.graph.usage_count());
+            QualityBoundPlan::small_work(&settings.simulator_settings, prices.graph.change_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {

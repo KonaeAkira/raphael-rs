@@ -52,12 +52,12 @@ fn each_row_reads_its_own_ways() {
             let Outcomes::Single((_, edge)) = outcomes else {
                 panic!("each synthesis has one outcome");
             };
-            edge.usages(&g.usages)
+            edge.changes(&g.changes)
         });
-        assert_eq!(edges.next().unwrap(), [ResourceUsage::WAIT]);
+        assert_eq!(edges.next().unwrap(), [ResourceChange::WAIT]);
         let synthesis = edges.next().unwrap();
         assert!(edges.next().is_none());
-        synthesis.iter().map(|usage| usage.cp).collect::<Vec<_>>()
+        synthesis.iter().map(|change| change.cp).collect::<Vec<_>>()
     });
     assert_eq!(rows.collect::<Vec<_>>(), [vec![0, -6, -7], vec![0, -7]]);
 }
@@ -123,10 +123,10 @@ fn a_touch_has_the_outcomes_of_both_conditions() {
         let touches = moves.filter_map(|outcomes| match outcomes {
             Outcomes::Single(_) => None,
             Outcomes::Worst(pair) => Some(pair.map(|(_, edge)| {
-                let [usage] = edge.usages(&g.usages) else {
+                let [change] = edge.changes(&g.changes) else {
                     panic!("only Basic Touch can be Poor");
                 };
-                usage.reward - edge.less_value()
+                change.reward - edge.less_value()
             })),
         });
         let touches: Vec<_> = touches.collect();

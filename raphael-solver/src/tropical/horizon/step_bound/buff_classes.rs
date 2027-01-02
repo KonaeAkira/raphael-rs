@@ -6,7 +6,7 @@
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! value at any prices is an upper bound.
 use super::{
-    state::{ResourceUsage, budget},
+    state::{ResourceChange, budget},
     template_graph::TemplateGraph,
 };
 use crate::{
@@ -136,7 +136,7 @@ impl<'a> Partition<'a> {
                 nodes[node.class].push((node, moves));
             }
         }
-        let usages = &self.graph.usages;
+        let changes = &self.graph.changes;
         let moves = nodes.into_iter().map(move |nodes| {
             nodes.into_iter().flat_map(move |(node, moves)| {
                 let before = node.turns.powi(-1);
@@ -145,9 +145,9 @@ impl<'a> Partition<'a> {
                         outcomes;
                     debug_assert_eq!(child.unreliable_level, 0);
                     let turns = before * child.turns;
-                    edge.usages(usages).iter().map(move |usage| Move {
+                    edge.changes(changes).iter().map(move |change| Move {
                         child: child.class,
-                        term: holdings(usage, edge.toward_target) * turns,
+                        term: holdings(change, edge.toward_target) * turns,
                     })
                 })
             })
@@ -156,20 +156,20 @@ impl<'a> Partition<'a> {
     }
 }
 
-/// What `usage` adds to the holdings of a state, without the turns.
-fn holdings(usage: &ResourceUsage, gain: u16) -> Holdings {
+/// What `change` adds to the holdings of a state, without the turns.
+fn holdings(change: &ResourceChange, gain: u16) -> Holdings {
     let powers = [
-        usage.cp.into(),
-        usage.units.into(),
+        change.cp.into(),
+        change.durability.into(),
         gain.into(),
-        usage.charges.into(),
-        usage.heart_and_soul.into(),
-        usage.quick_innovation.into(),
+        change.charges.into(),
+        change.heart_and_soul.into(),
+        change.quick_innovation.into(),
         0,
         0,
         0,
     ];
-    Holdings::new(usage.reward, powers)
+    Holdings::new(change.reward, powers)
 }
 
 /// Prices with a common denominator. `u32` makes formal verification easier, because the product

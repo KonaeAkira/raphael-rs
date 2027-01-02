@@ -1,8 +1,8 @@
 //! A graph for tables that count steps. What a step is worth can differ from table to table, so each
-//! edge keeps the `ResourceUsage` of every step that it stands for.
+//! edge keeps the `ResourceChange` of every step that it stands for.
 use super::{
     prices::Prices,
-    state::{Requirement, ResourceUsage, Terms},
+    state::{Requirement, ResourceChange, Terms},
 };
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
@@ -29,9 +29,9 @@ pub(super) const AFTER_POOR: u8 = 1;
 /// as the best of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
-    /// An index into `TemplateGraph::usages`.
-    usages: u32,
-    usage_count: u32,
+    /// An index into `TemplateGraph::changes`.
+    changes: u32,
+    change_count: u32,
     pub steps: u8,
     /// Progress or quality in the units of the selected target.
     pub toward_target: u16,
@@ -45,25 +45,25 @@ impl Edge {
         self.less_value
     }
 
-    pub(super) fn usages<'a>(&self, usages: &'a [ResourceUsage]) -> &'a [ResourceUsage] {
-        &usages[self.usages as usize..][..self.usage_count as usize]
+    pub(super) fn changes<'a>(&self, changes: &'a [ResourceChange]) -> &'a [ResourceChange] {
+        &changes[self.changes as usize..][..self.change_count as usize]
     }
 }
 
-/// The usages of the moves of one node, each with the index of its move.
-type UsagesOfMoves = Vec<(u32, ResourceUsage)>;
+/// The changes of the moves of one node, each with the index of its move.
+type ChangesOfMoves = Vec<(u32, ResourceChange)>;
 
-/// The moves of `node` with their usages. `Edge::usages` counts from the first usage of the node.
+/// The moves of `node` with their changes. `Edge::changes` counts from the first change of the node.
 fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     terms: Terms,
     node: Template,
     representatives: &[Representative],
-) -> (Vec<Outcomes<(Template, Edge)>>, UsagesOfMoves) {
+) -> (Vec<Outcomes<(Template, Edge)>>, ChangesOfMoves) {
     let waited = explorer.wait(node, representatives[0].buffs);
     let wait_edge = Edge {
-        usages: 0,
-        usage_count: 0,
+        changes: 0,
+        change_count: 0,
         steps: 1,
         toward_target: 0,
         can_end: false,
@@ -73,8 +73,8 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     let combos = explorer.setup.actions.len();
     let mut edges = Vec::with_capacity(combos);
     edges.push(([waited; 2], [wait_edge; 2]));
-    let mut usages = Vec::with_capacity(combos);
-    usages.push((0, ResourceUsage::WAIT));
+    let mut changes = Vec::with_capacity(combos);
+    changes.push((0, ResourceChange::WAIT));
     explorer.each_step(node, representatives, |step: &MergedStep| {
         let seen = explorer.edges(step);
         let to = step.unreliable_levels.map(|unreliable_level| Template {
@@ -92,8 +92,8 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             return;
         }
         let edge = |seen: template_graph::Edge, less_value| Edge {
-            usages: 0,
-            usage_count: 0,
+            changes: 0,
+            change_count: 0,
             steps: seen.cost as u8,
             // `TemplateGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
             toward_target: round_up(seen.cover.max(0), terms.base)
@@ -112,20 +112,20 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             edges.push((to, both));
             edges.len() - 1
         });
-        usages.push((index as u32, ResourceUsage::new(step, terms)));
+        changes.push((index as u32, ResourceChange::new(step, terms)));
     });
-    // `BuffClasses` looks at the usages in the order of the actions.
-    usages.sort_by_key(|&(edge, _)| edge);
-    usages.dedup();
-    let mut found = usages.chunk_by(|(a, _), (b, _)| a == b);
+    // `BuffClasses` looks at the changes in the order of the actions.
+    changes.sort_by_key(|&(edge, _)| edge);
+    changes.dedup();
+    let mut found = changes.chunk_by(|(a, _), (b, _)| a == b);
     let mut first = 0;
     let moves = edges.into_iter().map(|(to, both)| {
-        let of_edge = found.next().expect("every edge has a usage");
-        let usages = first;
+        let of_edge = found.next().expect("every edge has a change");
+        let changes = first;
         first += of_edge.len() as u32;
         let [a, b] = both.map(|edge| Edge {
-            usages,
-            usage_count: of_edge.len() as u32,
+            changes,
+            change_count: of_edge.len() as u32,
             ..edge
         });
         if to[0] == to[1] {
@@ -134,39 +134,39 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             Outcomes::Worst([(to[0], a), (to[1], b)])
         }
     });
-    (moves.collect(), usages)
+    (moves.collect(), changes)
 }
 
-/// The graph of `terms`, and the usages that its edges refer to.
+/// The graph of `terms`, and the changes that its edges refer to.
 fn explore(
     setup: &Setup,
     terms: Terms,
     memory: &MemoryBudget,
     stop: &AtomicFlag,
-) -> Result<(Graph<Template, Edge>, Buffer<ResourceUsage>), BuildError> {
+) -> Result<(Graph<Template, Edge>, Buffer<ResourceChange>), BuildError> {
     let explorer = Explorer::new(setup, |craft| terms.reduce(craft));
     let initial = Effects::initial(&setup.settings);
     let expand = |node: Template| {
         let buffs = Terms::representative(node.buffs, initial);
         moves(&explorer, terms, node, &[explorer.representative(buffs)])
     };
-    let mut usages = memory.buffer(0)?;
+    let mut changes = memory.buffer(0)?;
     let mut graph = GraphBuilder::new(explorer.root(), NODE_LIMIT, memory, stop)?;
     while let Some(batch) = graph.next_batch() {
         batch.expand_with(expand, |(row, of_node)| {
-            let first = usages.len() as u32;
-            for (_, usage) in of_node {
-                usages.push_or_grow(usage)?;
+            let first = changes.len() as u32;
+            for (_, change) in of_node {
+                changes.push_or_grow(change)?;
             }
             let numbered = move |(to, edge): (Template, Edge)| {
-                let usages = first + edge.usages;
-                (to, Edge { usages, ..edge })
+                let changes = first + edge.changes;
+                (to, Edge { changes, ..edge })
             };
             Ok(row.into_iter().map(move |both| both.map(numbered)))
         })?;
     }
-    usages.shrink_to_fit();
-    Ok((graph.finish()?, usages))
+    changes.shrink_to_fit();
+    Ok((graph.finish()?, changes))
 }
 
 /// What the graph and the lookups need to know about the craft.
@@ -193,8 +193,8 @@ impl Model {
 pub(super) struct TemplateGraph {
     pub(super) model: Model,
     pub(super) graph: Graph<Template, Edge>,
-    /// See `Edge::usages`.
-    pub(super) usages: Buffer<ResourceUsage>,
+    /// See `Edge::changes`.
+    pub(super) changes: Buffer<ResourceChange>,
     pub(super) exact: Shape<Template, Edge>,
     /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
     /// a state without it has every move of the state with it at the same price. Its value is an upper
@@ -235,7 +235,7 @@ impl TemplateGraph {
                 .collect(),
             unreliable_levels: UNRELIABLE_LEVELS,
         };
-        let (graph, usages) = explore(&setup, model.terms, memory, stop)?;
+        let (graph, changes) = explore(&setup, model.terms, memory, stop)?;
         let scratch = Scratch {
             bytes: TABLE_BYTES,
             stop,
@@ -252,10 +252,10 @@ impl TemplateGraph {
                 + exact.cost_and_cover_bytes()
                 + exact.bytes()
                 + free_durability.bytes()
-                + usages.bytes(),
+                + changes.bytes(),
             model,
             graph,
-            usages,
+            changes,
             exact,
             free_durability,
         })
@@ -274,13 +274,13 @@ impl TemplateGraph {
         root
     }
 
-    /// The number of moves if each usage is a move of its own. A move with two outcomes counts twice.
-    pub(super) fn usage_count(&self) -> usize {
+    /// The number of moves if each change is a move of its own. A move with two outcomes counts twice.
+    pub(super) fn change_count(&self) -> usize {
         let moves = self.graph.nodes().flat_map(|(_, moves)| moves);
         let counts = moves.map(|outcomes| match outcomes {
-            Outcomes::Single((_, edge)) => edge.usages(&self.usages).len(),
+            Outcomes::Single((_, edge)) => edge.changes(&self.changes).len(),
             Outcomes::Worst(pair) => pair
-                .map(|(_, edge)| edge.usages(&self.usages).len())
+                .map(|(_, edge)| edge.changes(&self.changes).len())
                 .iter()
                 .sum(),
         });

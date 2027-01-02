@@ -84,10 +84,9 @@ impl Terms {
     }
 
     /// The one set of buffs that represents the reduced state `buffs` in the graph of a craft that
-    /// starts with `initial`. A wrong set can invalidate the bounds. A craft that can
-    /// still use Heart and Soul, Quick Innovation and all charges has every move of one that
-    /// cannot. The reduced state already pays for Muscle Memory, and Trained Perfection must not be
-    /// allowed.
+    /// starts with `initial`. A wrong set can invalidate the bounds. A craft that can still use
+    /// Heart and Soul, Quick Innovation and all charges has every move of one that cannot. The
+    /// reduced state already pays for Muscle Memory, and Trained Perfection must not be allowed.
     pub fn representative(buffs: Effects, initial: Effects) -> Effects {
         buffs
             .with_heart_and_soul_available(initial.heart_and_soul_available())
@@ -131,12 +130,14 @@ impl Terms {
     }
 }
 
-/// What a step changes besides the reduced state. The amounts that it spends are negative.
+/// What a step changes besides the reduced state. Spent amounts are negative, unlike in the
+/// `ResourceUsage` of the stock solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ResourceUsage {
+pub(super) struct ResourceChange {
     pub(super) reward: i32,
     pub(super) cp: i16,
-    pub(super) units: i16,
+    /// In units of 5 points.
+    pub(super) durability: i16,
     /// 1 for a step without an action. It pays for repairs and Trained Perfection.
     pub(super) waits: i8,
     pub(super) heart_and_soul: i8,
@@ -144,13 +145,13 @@ pub(super) struct ResourceUsage {
     pub(super) charges: i16,
 }
 
-impl ResourceUsage {
+impl ResourceChange {
     /// One step in which only turns go down. This also stands for every action that does no more, such
     /// as a repair.
     pub(super) const WAIT: Self = Self {
         reward: 0,
         cp: 0,
-        units: 0,
+        durability: 0,
         waits: 1,
         heart_and_soul: 0,
         quick_innovation: 0,
@@ -172,7 +173,7 @@ impl ResourceUsage {
         Self {
             reward,
             cp: change.cp as i16,
-            units: change.durability as i16,
+            durability: change.durability as i16,
             waits: 0,
             heart_and_soul: more(|e| e.heart_and_soul_available().into()) as i8,
             quick_innovation: quick_innovation as i8,
@@ -184,7 +185,7 @@ impl ResourceUsage {
     pub(super) fn term(self) -> Term {
         let powers = [
             self.cp.into(),
-            self.units.into(),
+            self.durability.into(),
             self.waits.into(),
             self.heart_and_soul.into(),
         ];
