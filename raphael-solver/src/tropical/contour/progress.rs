@@ -1,60 +1,43 @@
 //! Two live prefixes reach the first terminal progress on exactly the
 //! same suffix step if no possible future progress sum separates them.
 use super::*;
+use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 
 pub(super) struct Breakpoints {
     ordinary: Vec<u16>,
     specialist: Vec<u16>,
 }
 
-// Exclude the opener and Muscle Memory at lookup. All later progress
-// depends only on the action, Veneration and whether Groundwork can
-// pay its durability cost. Sample the simulator's gain directly so
-// temporary execution guards cannot remove a future increment.
-fn record<A: ActionImpl>(
-    sim: &Settings,
-    durability: u16,
-    veneration: u8,
-    increments: &mut Vec<usize>,
-) {
-    let state = SimulationState {
-        cp: 0,
-        durability,
-        progress: 0,
-        quality: 0,
-        unreliable_quality: 0,
-        effects: Effects::new().with_veneration(veneration),
-    };
-    let gain = usize::from(A::progress_increase(&state, sim));
-    if gain != 0 && !increments.contains(&gain) {
-        increments.push(gain);
-    }
-}
-
-fn sample<A: ActionImpl>(sim: &Settings, durability: u16, increments: &mut Vec<usize>) {
-    if sim.is_action_allowed::<A>() {
-        record::<A>(sim, durability, 0, increments);
-        record::<A>(sim, durability, 1, increments);
-    }
-}
-
-fn ordinary_gains(sim: &Settings) -> Vec<usize> {
+fn gains_without_muscle_memory(
+    settings: CheckedSettings,
+    heart_and_soul_available: bool,
+) -> Vec<usize> {
+    let mut settings = *settings;
+    let sim = &mut settings.simulator_settings;
+    sim.max_progress = u16::MAX;
+    let effects = Effects::initial(sim)
+        .with_combo(Combo::None)
+        .with_heart_and_soul_available(heart_and_soul_available)
+        .with_stellar_steady_hand(u8::from(sim.stellar_steady_hand_charges != 0));
     let mut gains = Vec::new();
-    sample::<BasicSynthesis>(sim, 100, &mut gains);
-    sample::<CarefulSynthesis>(sim, 100, &mut gains);
-    sample::<DelicateSynthesis>(sim, 100, &mut gains);
-    sample::<PrudentSynthesis>(sim, 100, &mut gains);
-    sample::<Groundwork>(sim, 5, &mut gains);
-    sample::<Groundwork>(sim, 100, &mut gains);
-    if sim.stellar_steady_hand_charges != 0 {
-        sample::<RapidSynthesis>(sim, 100, &mut gains);
+    for combo in FULL_SEARCH_ACTIONS {
+        for (durability, veneration) in [(5, 0), (5, 1), (100, 0), (100, 1)] {
+            let state = SimulationState {
+                cp: u16::MAX,
+                durability,
+                progress: 0,
+                quality: 0,
+                unreliable_quality: 0,
+                effects: effects.with_veneration(veneration),
+            };
+            if let Ok(child) = use_action_combo(&settings, state, combo) {
+                let gain = usize::from(child.progress);
+                if gain != 0 && !gains.contains(&gain) {
+                    gains.push(gain);
+                }
+            }
+        }
     }
-    gains
-}
-
-fn specialist_gains(sim: &Settings) -> Vec<usize> {
-    let mut gains = Vec::new();
-    sample::<IntensiveSynthesis>(sim, 100, &mut gains);
     gains
 }
 
@@ -77,7 +60,7 @@ impl Breakpoints {
         let sim = &settings.simulator_settings;
         let mut sums = vec![false; usize::from(sim.max_progress)];
         sums[0] = true;
-        for g in ordinary_gains(sim) {
+        for g in gains_without_muscle_memory(settings, false) {
             for x in g..sums.len() {
                 sums[x] |= sums[x - g];
             }
@@ -86,7 +69,7 @@ impl Breakpoints {
         // An Intensive Synthesis can spend the single Heart and Soul.
         // Read from the ordinary row so we can add it at most once.
         let mut larger = sums.clone();
-        for g in specialist_gains(sim) {
+        for g in gains_without_muscle_memory(settings, true) {
             for x in g..sums.len() {
                 larger[x] |= sums[x - g];
             }
@@ -109,5 +92,37 @@ impl Breakpoints {
             &self.ordinary
         };
         ids[usize::from(s.progress)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gains_are_those_of_the_simulator() {
+        use Action::*;
+        let mut settings = crate::tropical::tests::settings(&[
+            BasicSynthesis,
+            DelicateSynthesis,
+            Groundwork,
+            HeartAndSoul,
+            IntensiveSynthesis,
+            RapidSynthesis,
+            StellarSteadyHand,
+        ]);
+        settings.simulator_settings.base_progress = 100;
+        settings.simulator_settings.stellar_steady_hand_charges = 1;
+        let settings = CheckedSettings::new(settings).unwrap();
+        let sorted = |heart_and_soul_available| {
+            let mut gains = gains_without_muscle_memory(settings, heart_and_soul_available);
+            gains.sort_unstable();
+            gains
+        };
+        assert_eq!(sorted(false), [120, 150, 180, 225, 270, 360, 500, 540, 750]);
+        assert_eq!(
+            sorted(true),
+            [120, 150, 180, 225, 270, 360, 400, 500, 540, 600, 750]
+        );
     }
 }
