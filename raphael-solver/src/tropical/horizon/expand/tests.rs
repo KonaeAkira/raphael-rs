@@ -5,8 +5,8 @@ use crate::{
     tropical::{
         CraftSettings, Statistics,
         horizon::{
-            bound::{Axis, Bound},
             settings::WasteNotRule,
+            step_bound::{Requirement, StepBound},
         },
         layer::{QueuedLayer, pruned},
         tests::settings,
@@ -56,11 +56,11 @@ fn parts_keep_the_labels_that_one_prune_keeps() {
 #[test]
 fn expansion_matches_the_simulator() {
     let mut rng = StdRng::seed_from_u64(0);
-    for (axis, max_progress, max_quality, adversarial) in [
-        (Axis::Progress, 2000, 5000, false),
-        (Axis::Quality, 6000, 1500, false),
-        (Axis::Progress, 2000, 5000, true),
-        (Axis::Quality, 6000, 1500, true),
+    for (requirement, max_progress, max_quality, adversarial) in [
+        (Requirement::Progress, 2000, 5000, false),
+        (Requirement::Quality, 6000, 1500, false),
+        (Requirement::Progress, 2000, 5000, true),
+        (Requirement::Quality, 6000, 1500, true),
     ] {
         let sim = Settings {
             max_cp: 400,
@@ -82,7 +82,8 @@ fn expansion_matches_the_simulator() {
         let stop = AtomicFlag::new();
         let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
-        let mut bound = Bound::without_contour(settings, axis, &stop, &mut stats).unwrap();
+        let mut bound =
+            StepBound::without_contour(settings, requirement, &stop, &mut stats).unwrap();
         let mut layers = bound
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();
@@ -166,7 +167,7 @@ fn expansion_matches_the_simulator() {
                 let result: Vec<_> = (expansion.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
-                assert_eq!(result, expected, "{axis:?}, {remaining} steps left");
+                assert_eq!(result, expected, "{requirement:?}, {remaining} steps left");
                 kept += result.len();
                 possible += labels.len() * FULL_SEARCH_ACTIONS.len();
             }

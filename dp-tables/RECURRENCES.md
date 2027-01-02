@@ -111,7 +111,7 @@ exhausted, so a faster macro at that length can still win.
 #### Record the transitions
 
 Usually the target is progress and the reward is quality. Horizon can
-also target quality and maximize progress. The [projection](../raphael-solver/src/tropical/view/horizon.rs)
+also target quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/step_bound/state.rs)
 chooses which quantity to subtract from the target. The same recurrence
 handles both choices.
 
@@ -134,7 +134,7 @@ pub(super) fn reward_in_exact_steps(
 }
 ```
 
-[The counted graph](../raphael-solver/src/tropical/view/counted.rs)
+[Horizon's graph](../raphael-solver/src/tropical/horizon/step_bound/template_graph.rs)
 groups different ways of taking a step. All tables at different prices
 can share the resulting layout.
 
@@ -163,25 +163,25 @@ let free_durability = exact.stand_in(|node| State {
 })?;
 ```
 
-At each price, `PriceGraph::for_prices` selects one of these layouts.
+At each price, `TemplateGraph::for_prices` selects one of these layouts.
 
 ```rust
 let shape = graph.for_prices(price);
 let plan = shape.earns(Points, |edge| {
-    let worths = edge.ways(&graph.ways).iter().map(|&way| price.worth(way));
-    worths.max().expect("every edge has a way") - UNIT * edge.less_value()
+    let worths = edge.usages(&graph.usages).iter().map(|&usage| price.worth(usage));
+    worths.max().expect("every edge has a usage") - UNIT * edge.less_value()
 })?;
 let mut table = plan.into_growing()?;
 table.extend_to(steps, stop)?;
 ```
 
-Each edge retains its own slice of ways. Different prices may favor
-different ways. All price tables for a layout share the packed
+Each edge retains its own slice of usages. Different prices may favor
+different usages. All price tables for a layout share the packed
 transitions. Each table owns its weights and cells.
 
 #### Read eight bounds
 
-[Horizon](../raphael-solver/src/tropical/horizon/bound.rs) resolves
+[Horizon](../raphael-solver/src/tropical/horizon/step_bound/remaining_steps.rs) resolves
 places for the two layouts and each possible loss when it freezes the
 lookup. One place can be reused across prices within its layout.
 

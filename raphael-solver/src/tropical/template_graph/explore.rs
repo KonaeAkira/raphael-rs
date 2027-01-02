@@ -24,15 +24,15 @@ pub struct Setup {
 
 /// A step in the units of the reduced state, before rounding.
 #[derive(Clone, Copy)]
-pub(super) struct Edge {
+pub struct Edge {
     pub cost: i32,
     pub cover: i32,
     pub earns: i32,
     pub can_end: bool,
 }
 
-pub(super) struct Explorer<'g, V> {
-    pub(super) setup: &'g Setup,
+pub struct Explorer<'g, V> {
+    pub setup: &'g Setup,
     pub(super) reduce: V,
     pub(super) initial: Effects,
     pub(super) weights: Weights,
@@ -42,7 +42,7 @@ pub(super) struct Explorer<'g, V> {
 }
 
 impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
-    pub(super) fn new(setup: &'g Setup, reduce: V) -> Self {
+    pub fn new(setup: &'g Setup, reduce: V) -> Self {
         let settings = &setup.settings;
         let initial = Effects::initial(settings);
         let mut buffs = BUFFS.each_ref().map(|buff| {
@@ -102,7 +102,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         }
     }
 
-    pub(super) fn root(&self) -> Template {
+    pub fn root(&self) -> Template {
         Template {
             buffs: self.constant(self.initial).buffs,
             loss: 0,
@@ -113,13 +113,13 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         (self.reduce)(&Craft::empty(buffs))
     }
 
-    pub(super) fn source(&self, buffs: Effects) -> SourceBuffs {
+    pub fn source(&self, buffs: Effects) -> SourceBuffs {
         let reduced = self.constant(buffs);
         SourceBuffs { buffs, reduced }
     }
 
     /// The node after a step without an action.
-    pub(super) fn wait(&self, node: Template, buffs: Effects) -> Template {
+    pub fn wait(&self, node: Template, buffs: Effects) -> Template {
         let after = buffs.tick_down().with_combo(Combo::None);
         let loss = if buffs.adversarial_guard_active() {
             node.loss
@@ -155,7 +155,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         }
     }
 
-    pub(super) fn edges(&self, step: &MergedStep) -> [Edge; 2] {
+    pub fn edges(&self, step: &MergedStep) -> [Edge; 2] {
         let edge = |change: &_| self.edge(step.from, step.to, change, step.can_end);
         let first = edge(&step.changes[0]);
         if step.is_pair() {
@@ -193,7 +193,7 @@ mod tests {
     fn the_source_of_horizon_is_the_only_one() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::template_graph::horizon::{Axis, Terms},
+            tropical::horizon::step_bound::state::{Requirement, Terms},
         };
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
         let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
@@ -209,10 +209,10 @@ mod tests {
             settings.adversarial = has(1);
             settings.backload_progress = has(2);
             settings.stellar_steady_hand_charges = if has(3) { 3 } else { 0 };
-            let axis = if has(4) {
-                Axis::Progress
+            let requirement = if has(4) {
+                Requirement::Progress
             } else {
-                Axis::Quality
+                Requirement::Quality
             };
             (settings.base_progress, settings.base_quality) =
                 if has(5) { (100, 300) } else { (300, 100) };
@@ -221,7 +221,7 @@ mod tests {
                 actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
                 losses: Losses::NONE_AND_ANY,
             };
-            let terms = Terms::new(&settings, axis);
+            let terms = Terms::new(&settings, requirement);
             let mut explorer = Explorer::new(&setup, |craft| terms.reduce(craft));
             let memory = MemoryBudget::unlimited();
             let explored = explorer
@@ -248,7 +248,7 @@ mod tests {
     fn exploring_starts_again_if_the_sources_are_not_enough() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::template_graph::horizon::{Axis, Terms},
+            tropical::horizon::step_bound::state::{Requirement, Terms},
         };
         const GREAT_STRIDES: usize = 4;
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -258,7 +258,7 @@ mod tests {
             actions: FULL_SEARCH_ACTIONS.map(ActionCombo::actions).to_vec(),
             losses: Losses::NONE_AND_ANY,
         };
-        let terms = Terms::new(&settings, Axis::Quality);
+        let terms = Terms::new(&settings, Requirement::Quality);
         let reduce = |craft: &Craft| {
             let turns = craft.buffs.great_strides();
             let reduced = terms.reduce(craft);

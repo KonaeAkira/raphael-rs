@@ -3,14 +3,13 @@
 //! and builds the graph.
 mod actions;
 mod buffs;
-mod counted;
 mod explore;
-pub(super) mod horizon;
 mod pooled;
 
 use crate::actions::finish_combo;
-pub(super) use counted::{Change, Counted, Edge, Way};
-pub(super) use explore::Setup;
+pub(super) use actions::MergedStep;
+pub(super) use buffs::SourceBuffs;
+pub(super) use explore::{Edge, Explorer, Setup};
 pub(super) use pooled::{PooledEdge, pooled_graph};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
@@ -35,7 +34,7 @@ pub struct ReducedState {
     pub value: i32,
 }
 
-/// The one set of buffs that represents a reduced state in `Counted::explore`. Choosing the wrong set
+/// The one set of buffs that represents a reduced state in Horizon's graph. Choosing the wrong set
 /// can invalidate the bounds. Contour searches for its own sources.
 pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 

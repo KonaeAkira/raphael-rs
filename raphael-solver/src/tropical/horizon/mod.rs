@@ -1,21 +1,20 @@
 //! Exact fixed-length search for macros that reach the quality cap. The simulator decides which
 //! actions are legal, and the bounds can only rule out macros. If Horizon gives up at a length,
 //! Contour solves the whole craft from the start.
-mod bound;
 mod expand;
 mod length;
 mod pareto_front;
 mod progress_bound;
 mod quality_limit;
 mod settings;
+pub(super) mod step_bound;
 
 use super::{
     CheckedSettings, CraftSettings, Query, Solution, Statistics, TableCost, Updates,
-    contour::quality_bound::ColumnWidth,
-    template_graph::{Edge, Template},
+    contour::quality_bound::ColumnWidth, template_graph::Template,
 };
 use crate::{SolverException, actions::FULL_SEARCH_ACTIONS, utils::ScopedTimer};
-use bound::{Axis, Bound, BoundError, LayerBound, Verdict};
+
 use dp_tables::{
     BuildError, Graph, Recurrence, Transition, memory::OutOfMemory, one_if as done_if,
 };
@@ -25,6 +24,7 @@ use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::num::NonZeroU8;
 use std::ops::AddAssign;
+use step_bound::{BoundError, Edge, LayerBound, Requirement, StepBound, Verdict};
 
 const DEFAULT_HORIZON: u8 = 30;
 const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
@@ -32,7 +32,7 @@ const MAX_HORIZON: u8 = 2 * DEFAULT_HORIZON;
 const NODE_LIMIT: usize = 24_000;
 /// The number of cell updates (see `Estimate::updates`) that filling Contour's table does in the
 /// time in which Horizon expands one label. This is the median of 476 crafts in a native build on
-/// a GitHub runner. `Bound::choose_prices` assumes that updates of Horizon's tables take as long.
+/// a GitHub runner. `StepBound::choose_prices` assumes that updates of Horizon's tables take as long.
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 pub(super) enum HorizonResult {
@@ -53,7 +53,7 @@ pub(super) type RewardRule =
 struct HorizonSolver<'a> {
     query: &'a Query<'a>,
     settings: HorizonSettings,
-    bound: Bound,
+    bound: StepBound,
     timing: BoundTiming,
     /// The graph for `progress_bound`, if it was explored before the table is needed.
     progress_graph: Option<ProgressGraph>,
@@ -286,11 +286,12 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<Self>, SolverException> {
         let craft = query.settings();
         let settings = HorizonSettings::new(craft);
-        let axis = Axis::select(&craft.simulator_settings);
-        let bound = Self::price_bound(query, settings, axis, stats)?;
+        let requirement = Requirement::select(&craft.simulator_settings);
+        let bound = Self::price_bound(query, settings, requirement, stats)?;
         let first = bound.as_ref().map(|b| *b.candidate_lengths.start());
         let mut progress_graph = None;
-        if axis == Axis::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON) {
+        if requirement == Requirement::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON)
+        {
             // Even when Horizon has no candidate length, a progress proof can settle the craft.
             progress_graph = Self::check_progress(query, stats)?;
         }
@@ -311,9 +312,9 @@ impl<'a> HorizonSolver<'a> {
     fn price_bound(
         query: &Query<'_>,
         settings: HorizonSettings,
-        axis: Axis,
+        requirement: Requirement,
         stats: &mut Statistics,
-    ) -> Result<Option<Bound>, SolverException> {
+    ) -> Result<Option<StepBound>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Bound");
         let craft = query.settings();
         // The search retries a failed estimate when it needs Contour's bound.
@@ -325,9 +326,9 @@ impl<'a> HorizonSolver<'a> {
                     Err(_) => true,
                 }
         };
-        match Bound::build(
+        match StepBound::build(
             settings,
-            axis,
+            requirement,
             query.reward_rule(),
             contour_is_cheaper,
             query.memory(),
@@ -349,13 +350,13 @@ impl<'a> HorizonSolver<'a> {
     ) -> Result<Option<ProgressGraph>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let stop = query.stop();
-        let graph = bound::optional(ProgressGraph::explore(
+        let graph = step_bound::optional(ProgressGraph::explore(
             query.settings(),
             query.memory(),
             stop,
         ))?;
         if let Some(graph) = &graph
-            && bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
+            && step_bound::optional(graph.check_progress(stop, stats))? == Some(Verdict::Excluded)
         {
             return Err(SolverException::NoSolution);
         }
@@ -373,7 +374,7 @@ impl<'a> HorizonSolver<'a> {
         incoming: usize,
         stats: &mut Statistics,
     ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
-        if bound.axis() != Axis::Quality
+        if bound.requirement() != Requirement::Quality
             || stats.expanded_labels + incoming <= 4 * bound.layer_size()
         {
             return Ok(None);
@@ -388,7 +389,7 @@ impl<'a> HorizonSolver<'a> {
                     None => ProgressGraph::explore(query.settings(), query.memory(), stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
-                let built = bound::optional(built)?;
+                let built = step_bound::optional(built)?;
                 progress_bound.get_or_init(|| built)
             }
         };

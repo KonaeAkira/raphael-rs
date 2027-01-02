@@ -1,12 +1,12 @@
 //! At one fixed length, every finish reaches the cap. Minimize its duration.
 use super::{
     AtLength, BoundTiming, HorizonSolver, LabelCounts,
-    bound::{self, RemainingLayers, Verdict},
     expand::{CHUNK, Expansion, PART, into_parts},
     pareto_front::Label,
     progress_bound::{ProgressGraph, ProgressInSteps},
     quality_bound_is_due, search_work,
     settings::HorizonSettings,
+    step_bound::{self, RemainingLayers, Verdict},
 };
 use crate::{
     SolverException,
@@ -51,7 +51,7 @@ impl<'a> FixedLength<'a> {
         stats: &mut Statistics,
     ) -> Result<Option<Self>, SolverException> {
         let prepared = solver.bound.prepare(steps, solver.query.stop(), stats);
-        let Some(layers) = bound::optional(prepared)? else {
+        let Some(layers) = step_bound::optional(prepared)? else {
             return Ok(None);
         };
         let frontier = Frontier::from_root(solver.settings, solver.query.memory())?;
@@ -180,7 +180,7 @@ impl<'a> FixedLength<'a> {
 
     fn needs_contour(&self, stats: &Statistics) -> Result<bool, SolverException> {
         let bound = self.layers.current();
-        // The tables that `Bound::choose_prices` added are part of the cost of the search.
+        // The tables that `StepBound::choose_prices` added are part of the cost of the search.
         let work = search_work(stats).saturating_add(bound.chosen_work());
         // Any finish already proves the cap is reachable.
         Ok(self.frontier.fastest.is_none()

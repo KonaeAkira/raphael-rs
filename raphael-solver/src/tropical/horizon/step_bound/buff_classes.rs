@@ -5,7 +5,10 @@
 //! macro is a walk through the classes, apart from repairs. The term of a move is what a state
 //! holds after it divided by what it held before. Unused resources have nonnegative value, so the
 //! value at any prices is an upper bound.
-use super::{PriceGraph, Way, budget};
+use super::{
+    state::{ResourceUsage, budget},
+    template_graph::TemplateGraph,
+};
 use crate::{
     AtomicFlag,
     tropical::{
@@ -29,7 +32,7 @@ const DURABILITY: Holdings = Holdings::variable(1);
 /// The demand that is covered beyond that of the craft.
 const GAIN: Holdings = Holdings::variable(2);
 const STEADY_HAND: Holdings = Holdings::variable(3);
-const HEART: Holdings = Holdings::variable(4);
+const HEART_AND_SOUL: Holdings = Holdings::variable(4);
 const QUICK_INNOVATION: Holdings = Holdings::variable(5);
 /// Turns left of a buff.
 const WASTE_NOT: Holdings = Holdings::variable(6);
@@ -86,7 +89,7 @@ struct Member {
 }
 
 struct Partition<'a> {
-    graph: &'a PriceGraph,
+    graph: &'a TemplateGraph,
     ids: FxHashMap<Key, usize>,
     keys: Vec<Key>,
     /// In the order of `Graph::nodes`.
@@ -94,7 +97,7 @@ struct Partition<'a> {
 }
 
 impl<'a> Partition<'a> {
-    fn new(graph: &'a PriceGraph) -> Self {
+    fn new(graph: &'a TemplateGraph) -> Self {
         let mut ids = FxHashMap::default();
         let mut keys = Vec::new();
         let members = graph.graph.nodes().map(|(node, _)| {
@@ -133,7 +136,7 @@ impl<'a> Partition<'a> {
                 nodes[node.class].push((node, moves));
             }
         }
-        let ways = &self.graph.ways;
+        let usages = &self.graph.usages;
         let moves = nodes.into_iter().map(move |nodes| {
             nodes.into_iter().flat_map(move |(node, moves)| {
                 let before = node.turns.powi(-1);
@@ -142,9 +145,9 @@ impl<'a> Partition<'a> {
                         outcomes;
                     debug_assert_eq!(child.loss, 0);
                     let turns = before * child.turns;
-                    edge.ways(ways).iter().map(move |way| Move {
+                    edge.usages(usages).iter().map(move |usage| Move {
                         child: child.class,
-                        term: holdings(way, edge.toward_target) * turns,
+                        term: holdings(usage, edge.toward_target) * turns,
                     })
                 })
             })
@@ -153,20 +156,20 @@ impl<'a> Partition<'a> {
     }
 }
 
-/// What a way adds to the holdings of a state, without the turns.
-fn holdings(way: &Way, gain: u16) -> Holdings {
+/// What `usage` adds to the holdings of a state, without the turns.
+fn holdings(usage: &ResourceUsage, gain: u16) -> Holdings {
     let powers = [
-        way.cp.into(),
-        way.units.into(),
+        usage.cp.into(),
+        usage.units.into(),
         gain.into(),
-        way.charges.into(),
-        way.heart_and_soul.into(),
-        way.quick_innovation.into(),
+        usage.charges.into(),
+        usage.heart_and_soul.into(),
+        usage.quick_innovation.into(),
         0,
         0,
         0,
     ];
-    Holdings::new(way.reward, powers)
+    Holdings::new(usage.reward, powers)
 }
 
 /// Prices with a common denominator. `u32` makes formal verification easier, because the product
@@ -212,9 +215,9 @@ fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
 }
 
 /// A proof that no macro of any length reaches the progress and the quality cap with the settings
-/// of the graph. Only `Classes` can create it.
+/// of the graph. Only `BuffClasses` can create it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::tropical::horizon) struct Excluded(());
+pub struct Excluded(());
 
 /// What prices show about the progress and the quality cap of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,13 +233,13 @@ pub(super) enum CapCheck {
 const CLASSES_PER_TASK: usize = 256;
 
 /// The memory budget does not count the classes. `NODE_LIMIT` keeps them small.
-pub(super) struct Classes<'a> {
-    graph: &'a PriceGraph,
+pub(super) struct BuffClasses<'a> {
+    graph: &'a TemplateGraph,
     moves: Vec<Vec<Move>>,
 }
 
-impl<'a> Classes<'a> {
-    pub(super) fn new(graph: &'a PriceGraph) -> Self {
+impl<'a> BuffClasses<'a> {
+    pub(super) fn new(graph: &'a TemplateGraph) -> Self {
         let partition = Partition::new(graph);
         let keys = &partition.keys;
         let free = |child| Move {
@@ -286,7 +289,7 @@ impl<'a> Classes<'a> {
     ///
     /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
     /// than the craft, so longer macros can still reach the reward.
-    pub(super) fn check_cap(&self, stop: &AtomicFlag) -> CapCheck {
+    pub(super) fn prove_max_quality_unreachable(&self, stop: &AtomicFlag) -> CapCheck {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
         // excludes the cap.
         self.search(stop).unwrap_or(CapCheck::Unknown)
@@ -425,15 +428,15 @@ fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
 /// What a craft holds before its first action.
 fn start(sim: &Settings) -> Holdings {
     let state = SimulationState::new(sim);
-    let [cp, mut units, 0, heart] = budget(state, 1).powers else {
-        unreachable!("a state holds no ticks");
+    let [cp, mut units, 0, heart_and_soul] = budget(state, 1).powers else {
+        unreachable!("a state holds no waits");
     };
     if state.effects.trained_perfection_available() {
         units += PERFECTION_UNITS;
     }
     CP.powi(cp)
         * DURABILITY.powi(units)
-        * HEART.powi(heart)
+        * HEART_AND_SOUL.powi(heart_and_soul)
         * STEADY_HAND.powi(sim.stellar_steady_hand_charges.into())
         * QUICK_INNOVATION.powi(state.effects.quick_innovation_available().into())
 }

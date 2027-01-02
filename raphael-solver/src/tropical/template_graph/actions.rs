@@ -9,14 +9,14 @@ use crate::tropical::polyfill;
 use raphael_sim::{Action, Effects, SimulationState};
 
 #[derive(Clone, Copy)]
-pub(super) struct MergedStep {
-    pub(super) before: Effects,
+pub struct MergedStep {
+    pub before: Effects,
     pub(super) from: ReducedState,
-    pub(super) to: ReducedState,
-    pub(super) after: Effects,
-    pub(super) losses: [u8; 2],
-    pub(super) changes: [Amounts<i32>; 2],
-    pub(super) can_end: bool,
+    pub to: ReducedState,
+    pub after: Effects,
+    pub losses: [u8; 2],
+    pub changes: [Amounts<i32>; 2],
+    pub can_end: bool,
 }
 
 impl MergedStep {
@@ -40,7 +40,7 @@ impl MergedStep {
 impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
     /// Calls `add` for the steps of the crafts that `sources` stands for. It leaves out some that
     /// are the same as a step of the first source.
-    pub(super) fn each_step(
+    pub fn each_step(
         &self,
         node: Template,
         sources: &[SourceBuffs],

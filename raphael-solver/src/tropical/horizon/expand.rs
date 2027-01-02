@@ -1,10 +1,10 @@
 //! Expand the labels of one layer in parts.
 use super::{
     LabelCounts,
-    bound::{Child, ChildBound, Frozen, LayerBound},
     pareto_front::Label,
     progress_bound::ProgressInSteps,
     settings::HorizonSettings,
+    step_bound::{Child, ChildBound, Frozen, LayerBound},
 };
 use crate::tropical::{
     bound_table::{self, BoundTable, FrozenBound},

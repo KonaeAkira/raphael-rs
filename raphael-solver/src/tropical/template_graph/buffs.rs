@@ -159,7 +159,7 @@ pub(super) fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
 
 /// A set of buffs that stands for others with the same reduced state, see `Explorer::sources`.
 #[derive(Clone, Copy)]
-pub(super) struct SourceBuffs {
+pub struct SourceBuffs {
     pub buffs: Effects,
     /// The reduced state of a craft that has only these buffs.
     pub(super) reduced: ReducedState,
