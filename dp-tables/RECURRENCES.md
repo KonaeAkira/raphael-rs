@@ -52,12 +52,12 @@ or a Boolean from the edge. Rust's `&&` would require a runtime `bool`.
 ## Crafting solvers
 
 [The Tropical solver](../raphael-solver/src/tropical/mod.rs) gives
-one query both rules. First look for the shortest macro that reaches
-full quality. If Horizon hands the craft back, search all lengths with
+one context both rules. First look for the shortest macro that reaches
+max quality. If Horizon hands the craft back, search all lengths with
 Contour. Replay the winning macro in the simulator.
 
 ```rust
-let mut query = Query::with_bounds(
+let mut context = SolveContext::with_bounds(
     self.settings,
     &self.interrupt_signal,
     ProgressReporter::new(&*self.progress_callback),
@@ -65,11 +65,11 @@ let mut query = Query::with_bounds(
     contour::quality_with_cp_and_durability,
 )?;
 let stats = &mut self.last_solve_runtime_stats;
-let winner = match horizon::shortest_at_full_quality(&query, stats)? {
-    HorizonResult::Solved(candidate) => candidate,
-    HorizonResult::Handoff => contour::best_at_any_length(&mut query, stats)?,
+let winner = match horizon::shortest_at_max_quality(&context, stats)? {
+    HorizonResult::Solved(solution) => solution,
+    HorizonResult::Handoff => contour::best_at_any_length(&mut context, stats)?,
 };
-let actions = query.replay(winner)?;
+let actions = context.replay(winner)?;
 ```
 
 Horizon can ask for an estimate, build Contour's table, or leave it
@@ -110,25 +110,25 @@ exhausted, so a faster macro at that length can still win.
 
 #### Record the transitions
 
-Usually the target is progress and the reward is quality. Horizon can
-also target quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/step_bound/state.rs)
-chooses which quantity to subtract from the target. The same recurrence
+Usually the demand is progress and the reward is quality. Horizon can
+also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/step_bound/state.rs)
+chooses which quantity to subtract from the demand. The same recurrence
 handles both choices.
 
 ```rust
 pub(super) fn reward_in_exact_steps(
-    graph: &Graph<State, Edge>,
-    target: u16,
-) -> Result<Recurrence<State, Edge>, BuildError> {
+    graph: &Graph<Template, Edge>,
+    demand: u16,
+) -> Result<Recurrence<Template, Edge>, BuildError> {
     dp_tables::all(graph)
         .budget(MAX_HORIZON.into())
-        .demand(target)
-        .max_plus(|actions, steps, target_left, reward| {
+        .demand(demand)
+        .max_plus(|actions, steps, demand_left, reward| {
             actions.best(|Transition { to, edge, gain }| {
                 let steps = steps - edge.steps;
-                let target_left = target_left.saturating_sub(edge.toward_target);
-                let can_stop = steps.is_zero() & target_left.is_zero() & edge.can_end;
-                gain * (reward(to, steps, target_left) + done_if(can_stop))
+                let demand_left = demand_left.saturating_sub(edge.toward_demand);
+                let can_stop = steps.is_zero() & demand_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, demand_left) + done_if(can_stop))
             })
         })
 }
@@ -139,7 +139,7 @@ groups different ways of taking a step. All tables at different prices
 can share the resulting layout.
 
 ```rust
-let exact = reward_in_exact_steps(&graph, target)?
+let exact = reward_in_exact_steps(&graph, demand)?
     .layout(&scratch)?
     .move_storage(MoveStorage::SharedShape)?;
 ```
@@ -157,7 +157,7 @@ least as much at **every price** used with this layout. Debug builds
 check the move comparison when scoring.
 
 ```rust
-let free_durability = exact.stand_in(|node| State {
+let free_durability = exact.stand_in(|node| Template {
     buffs: node.buffs.with_waste_not(0),
     ..*node
 })?;
@@ -168,15 +168,15 @@ At each price, `TemplateGraph::for_prices` selects one of these layouts.
 ```rust
 let shape = graph.for_prices(price);
 let plan = shape.earns(Points, |edge| {
-    let worths = edge.usages(&graph.usages).iter().map(|&usage| price.worth(usage));
-    worths.max().expect("every edge has a usage") - UNIT * edge.less_value()
+    let worths = edge.changes(&graph.changes).iter().map(|&change| price.worth(change));
+    worths.max().expect("every edge has a change") - UNIT * edge.less_value()
 })?;
 let mut table = plan.into_growing()?;
 table.extend_to(steps, stop)?;
 ```
 
-Each edge retains its own slice of usages. Different prices may favor
-different usages. All price tables for a layout share the packed
+Each edge retains its own slice of changes. Different prices may favor
+different changes. All price tables for a layout share the packed
 transitions. Each table owns its weights and cells.
 
 #### Read eight bounds
@@ -231,10 +231,10 @@ finish with CP left in that pool.
 
 ```rust
 pub(super) fn quality_with_cp_and_durability(
-    graph: &Graph<State, PooledEdge>,
+    graph: &Graph<Template, PooledEdge>,
     pooled_cp: u16,
     progress: i32,
-) -> Result<Recurrence<State, PooledEdge>, BuildError> {
+) -> Result<Recurrence<Template, PooledEdge>, BuildError> {
     dp_tables::from_root(graph)
         .budget(pooled_cp)
         // For a refund, turns_left must fall by more than the CP returned.
@@ -257,11 +257,14 @@ width for the prefixes still waiting. If no table fits, the quality cap
 is still a valid upper bound and the search starts at full width.
 
 ```rust
-fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
-    let quality = query.quality_with_cp_and_durability(stats)?;
-    let mut beam = Beam::from_root(query, quality);
+fn solve(
+    context: &SolveContext<'_>,
+    stats: &mut Statistics,
+) -> Result<Option<Solution>, SolverException> {
+    let quality = context.quality_bound(stats)?;
+    let mut beam = Beam::from_root(context, quality)?;
     let mut width = beam.initial_width();
-    while beam.has_waiting_prefixes() {
+    while beam.has_waiting_labels() {
         beam.search_pass(width, stats)?;
         width = width.saturating_mul(TWICE);
     }
@@ -278,13 +281,15 @@ pub fn search_pass(
     width: NonZeroUsize,
     stats: &mut Statistics,
 ) -> Result<(), SolverException> {
-    self.pending = Pending::new();
-    let ceiling = self.quality_bound.ceiling();
-    while let Some(layer) = self.next_length()? {
+    self.pending = Pending::new(self.context.memory());
+    let root_bound = self.quality_bound.root_bound();
+    while let Some(layer) = self.next_length(width)? {
         let depth = layer.depth();
-        let cut = self.score_to_beat();
-        let best = self.layers.take_best(layer, width, cut, ceiling)?;
-        self.expand(best.as_slice(), depth, cut, stats)?;
+        let score_to_beat = self.score_to_beat();
+        let best = self
+            .search_queue
+            .take_best(layer, width, score_to_beat, root_bound)?;
+        self.expand(&best, depth, score_to_beat, stats)?;
     }
     Ok(())
 }
@@ -298,7 +303,7 @@ quality. A prefix that cannot beat the incumbent can be discarded.
 
 #### Build the bound once
 
-[The graph builder](../raphael-solver/src/tropical/template_graph/explore.rs)
+[The graph builder](../raphael-solver/src/tropical/contour/quality_bound/template_graph.rs)
 merges equal nodes once in adversarial mode. `from_root` requests the
 positions a walk from the root can read. The planner groups states to
 estimate reachable progress ranges and orders nodes for locality.
