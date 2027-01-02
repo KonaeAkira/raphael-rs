@@ -9,7 +9,7 @@ use super::{
     Breakpoints, Candidate, Label, Pending, PooledQualityBound, Query, QueuedLayer, Score,
     Statistics, Trace,
     expand::{BATCH, Cut, Expansion},
-    layers::{Layers, SortedLabels},
+    search_queue::{Layers, SortedLabels},
 };
 use crate::tropical::bound_table::most_child_bytes;
 use dp_tables::memory::{OutOfMemory, Reservation};

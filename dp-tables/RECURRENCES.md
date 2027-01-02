@@ -198,7 +198,7 @@ give a wrong answer. The inner loop checks identity in debug builds.
 
 #### Measure progress at four CP prices
 
-[Horizon’s second table](../raphael-solver/src/tropical/horizon/durability.rs)
+[Horizon’s second table](../raphael-solver/src/tropical/horizon/progress_bound.rs)
 has no demand. Stopping at any time earns zero additional progress.
 
 ```rust

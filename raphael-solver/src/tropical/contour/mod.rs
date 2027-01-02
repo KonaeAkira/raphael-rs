@@ -3,10 +3,10 @@
 mod beam;
 mod bound;
 mod expand;
-mod layers;
+mod pareto_front;
 mod progress;
 mod quality_bound;
-mod runs;
+mod search_queue;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -40,10 +40,10 @@ use dp_tables::{
     memory::{Buffer, MemoryBudget, OutOfMemory},
     one_if as done_if,
 };
+use pareto_front::Packed;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
-use runs::Packed;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
@@ -148,7 +148,12 @@ impl PendingLabel for Label {
         ceiling: Ceiling,
         memory: &MemoryBudget,
     ) -> Result<Buffer<u32>, OutOfMemory> {
-        runs::join(labels.labels(), runs::Older::default(), ceiling, memory)
+        pareto_front::join(
+            labels.labels(),
+            pareto_front::Older::default(),
+            ceiling,
+            memory,
+        )
     }
 }
 

@@ -1,12 +1,16 @@
 //! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
 //! quality, which only removes constraints.
-use super::*;
-use crate::tropical::{TABLE_BYTES, polyfill};
+use super::{DEFAULT_HORIZON, NODE_LIMIT, bound::Verdict};
+use crate::{
+    AtomicFlag,
+    actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
+    tropical::{CraftSettings, Statistics, TABLE_BYTES, polyfill},
+};
 use dp_tables::{
     Bound, BuildError, Cost, Cover, End, FourPoints, Graph, MayHaveWalk, Position, Scratch, Table,
-    memory::MemoryBudget, one,
+    Transition, memory::MemoryBudget, one,
 };
-use raphael_sim::{Effects, Settings, SpecialQualityState};
+use raphael_sim::{Action, Effects, Settings, SimulationState, SpecialQualityState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Node {

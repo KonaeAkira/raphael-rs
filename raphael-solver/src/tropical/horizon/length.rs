@@ -1,16 +1,27 @@
 //! At one fixed length, every finish reaches the cap. Minimize its duration.
 use super::{
-    AtLength, BoundTiming, CHUNK, Candidate, Checks, DurabilityGraph, HorizonSettings,
-    HorizonSolver, Label, LabelCounts, MemoryBudget, OnceCell, OutOfMemory, PART, Pending,
-    ProgressInSteps, PrunedLayer, Query, Score, SimulationState, SolverException, Statistics,
-    Trace, Verdict,
-    bound::{self, RemainingLayers},
-    into_parts, polyfill, quality_bound_is_due, search_work,
+    AtLength, BoundTiming, HorizonSolver, LabelCounts,
+    bound::{self, RemainingLayers, Verdict},
+    expand::{CHUNK, Checks, PART, into_parts},
+    pareto_front::Label,
+    progress_bound::{DurabilityGraph, ProgressInSteps},
+    quality_bound_is_due, search_work,
+    settings::HorizonSettings,
 };
-use crate::tropical::{bound_table::most_child_bytes, layer::copy_bytes};
-use dp_tables::memory::Reservation;
+use crate::{
+    SolverException,
+    tropical::{
+        Candidate, Query, Score, Statistics,
+        bound_table::most_child_bytes,
+        layer::{Pending, PrunedLayer, copy_bytes},
+        polyfill,
+        trace::Trace,
+    },
+};
+use dp_tables::memory::{MemoryBudget, OutOfMemory, Reservation};
+use raphael_sim::SimulationState;
 use rayon::prelude::*;
-use std::num::NonZeroU8;
+use std::{cell::OnceCell, num::NonZeroU8};
 
 pub(super) struct FixedLength<'a> {
     steps: NonZeroU8,

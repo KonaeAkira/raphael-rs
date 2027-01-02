@@ -7,7 +7,7 @@ use tropical_algebra::{
     skyline::{Kept, Skyline},
 };
 
-use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::Ceiling};
+use super::{Label, Steps, TermFields, quality_bound::Ceiling, search_queue::Sorted};
 use crate::tropical::{
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
