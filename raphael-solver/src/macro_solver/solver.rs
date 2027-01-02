@@ -35,6 +35,7 @@ impl Solution {
 /// A lower number reduces the number of workers but deteriorates load balancing.
 const CHUNKS_PER_THREAD: usize = 16;
 
+const MAX_BEAM_WIDTH: usize = 8_000;
 const INITIAL_BEAM_WIDTH: usize = 1_000;
 const INITIAL_BEAM_INTERVAL: usize = 1_000_000;
 
@@ -173,11 +174,10 @@ impl<'a> MacroSolver<'a> {
             // so look for a better one whenever many nodes have been inserted.
             let inserted_nodes = search_queue.runtime_stats().inserted_nodes;
             if inserted_nodes >= next_beam_search {
-                next_beam_width = 2 * next_beam_width;
+                next_beam_width = MAX_BEAM_WIDTH.min(2 * next_beam_width);
                 next_beam_search = 2 * inserted_nodes;
                 let nodes = batch
                     .par_iter()
-                    // .take(next_beam_width)
                     .map(|&(state, score, node_idx)| beam_search::Node {
                         state,
                         score,
