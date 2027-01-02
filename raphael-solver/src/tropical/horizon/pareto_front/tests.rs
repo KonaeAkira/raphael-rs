@@ -122,7 +122,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 !labels
                     .iter()
                     .enumerate()
-                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().covers(x.term()))
+                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().dominates(x.term()))
             );
         }
     }
@@ -162,7 +162,7 @@ fn random_settings(rng: &mut StdRng) -> Settings {
 /// better label if the worse one has no Steady Hand. The worse label cannot use Expedience then,
 /// and the better one loses it before the next Steady Hand.
 #[test]
-fn a_label_still_covers_after_each_action() {
+fn a_label_still_dominates_after_each_action() {
     let label = |state| Label {
         state,
         slow_steps: 0,

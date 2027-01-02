@@ -1,6 +1,6 @@
 //! The fill in its simplest form: every node and every demand with every budget, one thread and no
 //! buffers. Tests compare `Reserved::fill` with it.
-use crate::{Bound, Encoding, Node, Plan, Position, stages::Move};
+use crate::{Bound, Encoding, Node, Plan, Position, packed_moves::Move};
 
 /// The rows of a layer, each with its columns.
 type Layer<V> = Vec<Vec<V>>;

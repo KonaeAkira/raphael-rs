@@ -93,7 +93,7 @@ impl Label {
     pub(super) fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
     }
-    /// A label is not needed if the term of another label with the same key covers its term.
+    /// A label is not needed if the term of another label with the same key dominates its term.
     fn term(&self) -> Monomial<3> {
         let best = best_quality(self.state);
         term(self.state.quality, best, self.state.cp, self.slow_steps)
@@ -116,7 +116,7 @@ impl Label {
         effects == other_effects
             && self.state.progress == other.state.progress
             && self.state.durability >= other.state.durability
-            && self.term().covers(other.term())
+            && self.term().dominates(other.term())
             && manipulation >= other_timers.manipulation
             && great_strides >= other_timers.great_strides
             && stellar_steady_hand >= other_timers.stellar_steady_hand
@@ -177,10 +177,10 @@ fn prune(
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
             // `best` holds only `quality`, which is enough to dominate a label without
-            // `unreliable_quality`. For the others, look for one label that covers both.
+            // `unreliable_quality`. For the others, look for one label that dominates both.
             if best[t] >= q
                 && (x.unreliable_quality() == 0
-                    || (order[group..used].iter().rev()).any(|y| y.term().covers(x.term())))
+                    || (order[group..used].iter().rev()).any(|y| y.term().dominates(x.term())))
             {
                 continue;
             }

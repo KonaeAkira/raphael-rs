@@ -264,7 +264,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
                 .filter(|l| {
                     !before
                         .iter()
-                        .any(|a| a.key() == l.key() && a.term(steps).covers(l.term(steps)))
+                        .any(|a| a.key() == l.key() && a.term(steps).dominates(l.term(steps)))
                 })
                 .map(fields)
                 .collect();

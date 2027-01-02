@@ -219,7 +219,7 @@ impl Label {
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
     // are greater then the final quality is greater, unless both final qualities reach the cap.
-    /// A label is not needed if the term of another label with the same key covers its term.
+    /// A label is not needed if the term of another label with the same key dominates its term.
     fn term(self, steps: Steps) -> Monomial<4> {
         TermFields {
             cp: self.cp,
@@ -281,7 +281,7 @@ mod independent;
 mod tests;
 
 #[test]
-fn a_label_covers_another_one() {
+fn a_label_dominates_another_one() {
     let root = RootBound::from_root(10, Some(10)).unwrap();
     let below = RootBound::from_root(10, Some(5)).unwrap();
     let max = u16::MAX;
@@ -313,8 +313,8 @@ fn a_label_covers_another_one() {
         ([0, 0, max, max, max], [0, 0, 0, 0, 0], [false, true, true]),
     ] {
         let steps = [Steps::Same(root), Steps::Same(below), Steps::Fewer];
-        let covers = steps.map(|steps| label(a).term(steps).covers(label(b).term(steps)));
-        assert_eq!(covers, expected, "{a:?} {b:?}");
+        let dominates = steps.map(|steps| label(a).term(steps).dominates(label(b).term(steps)));
+        assert_eq!(dominates, expected, "{a:?} {b:?}");
     }
 }
 

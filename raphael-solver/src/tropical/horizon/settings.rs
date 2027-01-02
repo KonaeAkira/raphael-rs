@@ -11,7 +11,7 @@ pub(super) struct HorizonSettings {
     budget: Budget,
 }
 
-/// Whether a label with more turns of Waste Not can cover one with fewer.
+/// Whether a label with more turns of Waste Not can dominate one with fewer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum WasteNotRule {
     /// Waste Not prevents Prudent Touch and Prudent Synthesis. Basic Touch and Careful Synthesis

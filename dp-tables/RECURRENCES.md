@@ -745,7 +745,7 @@ filled, and two bytes for each row while `reserve` runs.
 The recorder reserves one contiguous vector for all outcomes. Its
 entries follow the graph's edge numbering. Unit demand resolution
 shares this vector. Coarser resolutions materialize a rounded copy.
-The [planner](src/stages.rs) and the fill do not depend on the rule
+The [planner](src/shape.rs) and the fill do not depend on the rule
 closure.
 
 [The encoding](src/cells.rs) determines the cell, weight and score

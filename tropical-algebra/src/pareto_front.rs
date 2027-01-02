@@ -1,18 +1,18 @@
-//! Remove the items that another item of the same run covers.
+//! Remove the items that another item of the same run dominates.
 use super::Monomial;
 use wide::{CmpGt, i32x8};
 
 const LANES: usize = 8;
 
-/// An item that `remove_covered` can compare. `same_run` must be an equivalence relation.
-pub trait Skyline<const N: usize>: Copy {
+/// An item that `remove_dominated` can compare. `same_run` must be an equivalence relation.
+pub trait Dominance<const N: usize>: Copy {
     /// What `term` needs besides the item.
     type Context: Copy;
 
     fn same_run(self, other: Self) -> bool;
 
-    /// An item is not needed if the term of another item of its run covers its term.
-    /// `Monomial::covers` is a product order, so formal verification needs only one proof that
+    /// An item is not needed if the term of another item of its run dominates its term.
+    /// `Monomial::dominates` is a product order, so formal verification needs only one proof that
     /// it is transitive.
     fn term(self, context: Self::Context) -> Monomial<N>;
 }
@@ -39,9 +39,9 @@ impl<const N: usize> Terms<N> {
         Monomial::new(self.coefficient.as_array()[lane], powers)
     }
 
-    /// `Monomial::covers` in each lane, as one bit for each.
+    /// `Monomial::dominates` in each lane, as one bit for each.
     #[inline]
-    fn covers(&self, other: &Self) -> u32 {
+    fn dominates(&self, other: &Self) -> u32 {
         let powers = self.powers.iter().zip(&other.powers);
         let fails = powers.fold(
             other.coefficient.simd_gt(self.coefficient),
@@ -51,21 +51,21 @@ impl<const N: usize> Terms<N> {
     }
 }
 
-/// Terms of which none covers another.
-pub struct Kept<const N: usize> {
+/// Terms of which none dominates another.
+pub struct ParetoFront<const N: usize> {
     /// The lanes after the last term hold terms that were kept earlier. Each of them is still kept
-    /// or is covered by a kept term, so comparing with them does not change the result.
+    /// or is dominated by a kept term, so comparing with them does not change the result.
     blocks: Vec<Terms<N>>,
     len: usize,
 }
 
-impl<const N: usize> Default for Kept<N> {
+impl<const N: usize> Default for ParetoFront<N> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<const N: usize> Kept<N> {
+impl<const N: usize> ParetoFront<N> {
     pub fn new() -> Self {
         Self {
             blocks: Vec::new(),
@@ -86,17 +86,17 @@ impl<const N: usize> Kept<N> {
         self.len += 1;
     }
 
-    pub fn covers(&self, term: Monomial<N>) -> bool {
+    pub fn dominates(&self, term: Monomial<N>) -> bool {
         let term = Terms::splat(term);
-        self.blocks.iter().any(|kept| kept.covers(&term) != 0)
+        self.blocks.iter().any(|kept| kept.dominates(&term) != 0)
     }
 
-    /// The index of the first term, starting at block `from_block`, that `term` covers.
-    fn first_covered_by(&self, term: Monomial<N>, from_block: usize) -> Option<usize> {
+    /// The index of the first term, starting at block `from_block`, that `term` dominates.
+    fn first_dominated_by(&self, term: Monomial<N>, from_block: usize) -> Option<usize> {
         let term = Terms::splat(term);
         let mut blocks = self.blocks.iter().enumerate().skip(from_block);
         let (i, lanes) = blocks.find_map(|(i, kept)| {
-            let lanes = term.covers(kept);
+            let lanes = term.dominates(kept);
             (lanes != 0).then_some((i, lanes))
         })?;
         let index = i * LANES + lanes.trailing_zeros() as usize;
@@ -111,12 +111,15 @@ impl<const N: usize> Kept<N> {
     }
 }
 
-/// Move the items to keep to the front, and return their number. Each removed item is covered by a
-/// kept item of its run. If two items cover each other, only one is kept. The items of each run
+/// Move the items to keep to the front, and return their number. Each removed item is dominated by a
+/// kept item of its run. If two items dominate each other, only one is kept. The items of each run
 /// must be next to each other.
 #[must_use = "the items after the kept ones must be removed"]
-pub fn remove_covered<T: Skyline<N>, const N: usize>(v: &mut [T], context: T::Context) -> usize {
-    let mut kept = Kept::new();
+pub fn remove_dominated<T: Dominance<N>, const N: usize>(
+    v: &mut [T],
+    context: T::Context,
+) -> usize {
+    let mut kept = ParetoFront::new();
     let mut start = 0;
     for i in 0..v.len() {
         let item = v[i];
@@ -125,11 +128,11 @@ pub fn remove_covered<T: Skyline<N>, const N: usize>(v: &mut [T], context: T::Co
             kept.clear();
         }
         let term = item.term(context);
-        if kept.covers(term) {
+        if kept.dominates(term) {
             continue;
         }
         let mut block = 0;
-        while let Some(index) = kept.first_covered_by(term, block) {
+        while let Some(index) = kept.first_dominated_by(term, block) {
             v[start + index] = v[start + kept.len - 1];
             kept.swap_remove(index);
             block = index / LANES;
@@ -144,7 +147,7 @@ pub fn remove_covered<T: Skyline<N>, const N: usize>(v: &mut [T], context: T::Co
 mod tests {
     use super::*;
 
-    impl Skyline<1> for (u8, i32, i32) {
+    impl Dominance<1> for (u8, i32, i32) {
         type Context = ();
 
         fn same_run(self, other: Self) -> bool {
@@ -157,14 +160,14 @@ mod tests {
     }
 
     fn kept(mut v: Vec<(u8, i32, i32)>) -> Vec<(u8, i32, i32)> {
-        let kept = remove_covered(&mut v, ());
+        let kept = remove_dominated(&mut v, ());
         v.truncate(kept);
         v.sort_unstable();
         v
     }
 
     #[test]
-    fn only_items_that_no_other_covers_are_kept() {
+    fn only_items_that_no_other_dominates_are_kept() {
         for len in 0..40 {
             let stairs: Vec<_> = (0..len).map(|i| (0, i, len - i)).collect();
             assert_eq!(kept(stairs.clone()), stairs);

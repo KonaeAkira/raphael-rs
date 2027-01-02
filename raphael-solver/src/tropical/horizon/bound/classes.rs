@@ -243,9 +243,9 @@ impl<'a> Classes<'a> {
             child,
             term: Holdings::ONE,
         };
-        let covers =
-            |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.covers(b.term);
-        // Keep only the moves that no other move covers.
+        let dominates =
+            |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.dominates(b.term);
+        // Keep only the moves that no other move dominates.
         let keep = |(class, moves)| {
             let mut kept = Vec::new();
             // The nodes of a class have similar moves in the same order, so continue each search
@@ -253,16 +253,16 @@ impl<'a> Classes<'a> {
             let mut next = 0;
             // `for_each` runs the nested iterators as nested loops. A `for` loop is slower here.
             Iterator::for_each(moves, |m| {
-                // Staying in the class or a step that only drops buffs covers this move.
-                if covers(&free(class), &m) {
+                // Staying in the class or a step that only drops buffs dominates this move.
+                if dominates(&free(class), &m) {
                     return;
                 }
                 let (before, after) = kept.split_at(next);
                 let mut candidates = after.iter().zip(next..).chain(before.iter().zip(0..));
-                if let Some((_, i)) = candidates.find(|(a, _)| covers(a, &m)) {
+                if let Some((_, i)) = candidates.find(|(a, _)| dominates(a, &m)) {
                     next = i + 1;
                 } else {
-                    kept.retain(|b| !covers(&m, b));
+                    kept.retain(|b| !dominates(&m, b));
                     kept.push(m);
                     next = kept.len();
                 }

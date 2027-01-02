@@ -14,7 +14,7 @@ use std::{
     num::NonZeroUsize,
     sync::Arc,
 };
-use tropical_algebra::skyline::Kept;
+use tropical_algebra::pareto_front::ParetoFront;
 
 /// Labels in the groups of a `Layer`, each sorted by `Label::key`. The groups are separate, so that
 /// each step copies only a few of them at a time.
@@ -175,7 +175,7 @@ impl SortedLabels {
 fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
     let mut rest = dominating.as_slice();
-    let mut kept = Kept::new();
+    let mut kept = ParetoFront::new();
     let mut last = None;
     labels.retain(|label| {
         let key = label.key();
@@ -187,7 +187,7 @@ fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: S
                 .take_while(|a| a.key() == key)
                 .for_each(|a| kept.push(a.term(steps)));
         }
-        !kept.covers(label.term(steps))
+        !kept.dominates(label.term(steps))
     });
 }
 

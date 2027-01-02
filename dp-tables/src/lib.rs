@@ -19,11 +19,15 @@ mod graph;
 mod layout;
 pub mod memory;
 mod most_cover;
+mod packed_moves;
 #[cfg(test)]
 mod plain;
+mod plan;
 mod reach;
 pub mod recurrence;
-mod stages;
+mod rows;
+mod schedule;
+mod shape;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -31,13 +35,17 @@ mod tests;
 pub use atomic_flag::AtomicFlag;
 pub use cells::{BLOCK, Capped, Encoding, FourPoints, OneScore, Points};
 pub use graph::{
-    Batch, Graph, GraphBuilder, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk,
+    Graph, KnownNode, Moves, Node, NodeMap, Outcomes, Position, Walk,
+    builder::{Batch, GraphBuilder},
 };
+pub use plan::{Estimate, Plan};
 pub use reach::MayHaveWalk;
 pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
-pub(crate) use stages::{Complete, Scope, Time};
-pub use stages::{Cost, Cover, End, MoveStorage, Scratch, Shape};
-pub use table::{Bound, Bounds, Estimate, Growing, Place, Plan, Reserved, Table};
+pub use rows::Place;
+pub use schedule::Cost;
+pub(crate) use schedule::{Complete, Scope, Time};
+pub use shape::{Cover, End, MoveStorage, Scratch, Shape};
+pub use table::{Bound, Bounds, Growing, Reserved, Table};
 
 pub type X8 = [i32; 8];
 

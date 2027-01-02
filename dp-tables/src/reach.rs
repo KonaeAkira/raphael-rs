@@ -1,9 +1,8 @@
 //! Whether a position may have a complete walk, without a table.
 use crate::{
     BuildError, Cost, Cover, Graph, NoWalk, Node, Outcomes, Position, Refusal, Scratch,
-    graph::{EdgeId, NodeId, Parts},
+    graph::{EdgeId, NodeId, Parts, read_edges},
     most_cover::{self, Merged},
-    stages::read_edges,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

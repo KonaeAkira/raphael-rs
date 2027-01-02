@@ -4,7 +4,7 @@ use crate::{
     graph::EdgeId,
     layout::Strip,
     memory::{Buffer, MemoryBudget, OutOfMemory},
-    stages::{Move, Packed},
+    packed_moves::{Move, Packed},
 };
 use rayon::prelude::*;
 use std::{ops::Range, sync::Arc};
