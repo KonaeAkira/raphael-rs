@@ -81,6 +81,19 @@ impl PricePlan {
         let keep = prices.saturating_sub(1).max(1);
         (self.lengths / keep - 1).min(usize::from(MAX_HORIZON)) as u8
     }
+
+    /// The last length to try once every length up to `horizon` is excluded, or `None` if the bound
+    /// is of no use then.
+    fn horizon_after(self, horizon: u8) -> Option<u8> {
+        // The search cannot use a bound that excludes every length up to the
+        // horizon. Keep the exclusions and continue at the next length.
+        if horizon != DEFAULT_HORIZON {
+            return None;
+        }
+        let limit = self.price_limit(horizon);
+        let extended = self.extended_horizon(limit);
+        (extended > horizon).then_some(extended)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +284,28 @@ impl PriceTables {
         }
     }
 
+    /// Whether a table excludes length `k`. This extends the tables to `k` until one does.
+    fn check_length(
+        &mut self,
+        k: u8,
+        stop: &AtomicFlag,
+        stats: &mut Statistics,
+    ) -> Result<Verdict, BuildError> {
+        let root = self.root;
+        let mut ceiling = i32::MAX;
+        // Later prices are usually tighter. Tables skipped here are
+        // extended once a length survives.
+        self.extend_to(k, stop, stats, |table| {
+            ceiling = ceiling.min(root.upper(table, k));
+            ceiling >= root.target
+        })?;
+        Ok(if ceiling >= root.target {
+            Verdict::Unknown
+        } else {
+            Verdict::Excluded
+        })
+    }
+
     // Extend the newest price first, for as long as `more` returns true.
     // Drop a price only when tables of this length do not all fit, starting
     // with the oldest. Until `replace` drops it, that is the table whose prices
@@ -422,6 +457,22 @@ pub enum Verdict {
     Unknown,
 }
 
+/// Return an error if no macro of any length can reach the cap.
+fn check_max_quality(
+    settings: HorizonSettings,
+    graph: &TemplateGraph,
+    stop: &AtomicFlag,
+) -> Result<(), BoundError> {
+    match BuffClasses::new(graph).prove_max_quality_unreachable(stop) {
+        CapCheck::Excluded(proof) => {
+            let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
+            Err(BoundError::CapExcluded(proof))
+        }
+        CapCheck::Interrupted => Err(BoundError::Interrupted),
+        CapCheck::Unknown => Ok(()),
+    }
+}
+
 pub struct StepBound {
     pub(super) prices: PriceTables,
     /// The cell updates that `choose_prices` has allowed for so far.
@@ -465,7 +516,6 @@ impl StepBound {
         let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
         let mut horizon = DEFAULT_HORIZON;
         let mut prices = PriceTables::new(graph, plan)?;
-        let root = prices.root;
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
@@ -480,29 +530,10 @@ impl StepBound {
             }
             // A length excluded at any price never becomes feasible again.
             // Only the first surviving length supplies the next price cuts.
-            loop {
-                let mut ceiling = i32::MAX;
-                // Later prices are usually tighter. Tables skipped here are
-                // extended once a length survives.
-                prices.extend_to(current, stop, stats, |table| {
-                    ceiling = ceiling.min(root.upper(table, current));
-                    ceiling >= root.target
-                })?;
-                if ceiling >= root.target {
-                    break;
-                }
+            while prices.check_length(current, stop, stats)? == Verdict::Excluded {
                 current += 1;
                 if current > horizon {
-                    // The search cannot use a bound that excludes every length up to the
-                    // horizon. Keep the exclusions and continue at the next length.
-                    if horizon != DEFAULT_HORIZON {
-                        return Err(BoundError::Unavailable);
-                    }
-                    let limit = plan.price_limit(horizon);
-                    horizon = plan.extended_horizon(limit);
-                    if current > horizon {
-                        return Err(BoundError::Unavailable);
-                    }
+                    horizon = plan.horizon_after(horizon).ok_or(BoundError::Unavailable)?;
                 }
             }
             let work = prices.filled_work();
@@ -518,14 +549,7 @@ impl StepBound {
             // The first price is enough for easy crafts. For the others, check whether a macro of
             // any length can reach the cap before building more tables.
             if first_price {
-                match BuffClasses::new(&prices.graph).prove_max_quality_unreachable(stop) {
-                    CapCheck::Excluded(proof) => {
-                        let proof = settings.exclude_cap(proof).ok_or(BoundError::Unavailable)?;
-                        return Err(BoundError::CapExcluded(proof));
-                    }
-                    CapCheck::Interrupted => return Err(BoundError::Interrupted),
-                    CapCheck::Unknown => {}
-                }
+                check_max_quality(settings, &prices.graph, stop)?;
             }
         }
         if prices.tables.is_empty() {
