@@ -241,7 +241,26 @@ impl<'a> HorizonSolver<'a> {
         if !self.settings.allow_non_max_quality_solutions {
             return Ok(false);
         }
+        let too_expensive = self.length_is_too_expensive(steps, previous, stats)?;
+        if !stalled && !self.bound.stopped_early && !too_expensive {
+            return Ok(false);
+        }
+        let bytes = self.query.quality_bound_bytes()?;
+        let bound = &mut self.bound;
+        let free = || bound.free_least_useful().ok_or(OutOfMemory);
+        self.query.memory().make_room(bytes, free)?;
+        let quality = self.query.quality_with_cp_and_durability(stats)?;
+        Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
+    }
 
+    /// Whether to build Contour's bound before the search of this length, because the search is
+    /// expected to be large.
+    fn length_is_too_expensive(
+        &mut self,
+        steps: NonZeroU8,
+        previous: Option<LabelCounts>,
+        stats: &Statistics,
+    ) -> Result<bool, SolverException> {
         const MISSES: u8 = 4;
         let first = *self.bound.candidate_lengths.start();
         let expensive = self.timing == BoundTiming::BeforeLength
@@ -258,16 +277,7 @@ impl<'a> HorizonSolver<'a> {
         if expensive && self.query.quality_bound_column_width()? == Some(ColumnWidth::Wide) {
             self.timing = BoundTiming::AfterEqualWork;
         }
-        let due = expensive && self.timing == BoundTiming::BeforeLength;
-        if !stalled && !self.bound.stopped_early && !due {
-            return Ok(false);
-        }
-        let bytes = self.query.quality_bound_bytes()?;
-        let bound = &mut self.bound;
-        let free = || bound.free_least_useful().ok_or(OutOfMemory);
-        self.query.memory().make_room(bytes, free)?;
-        let quality = self.query.quality_with_cp_and_durability(stats)?;
-        Ok(!quality.root_may_reach_cap() || stalled && !quality.has_table())
+        Ok(expensive && self.timing == BoundTiming::BeforeLength)
     }
 
     fn with_exact_step_bounds(
