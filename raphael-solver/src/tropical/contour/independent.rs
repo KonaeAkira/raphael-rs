@@ -91,7 +91,7 @@ fn compare(sim: Settings) {
             let context = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
-                match context.quality_with_cp_and_durability(&mut stats) {
+                match context.quality_bound(&mut stats) {
                     Ok(bound) => assert!(bound.has_table() || !supported),
                     Err(SolverException::NoSolution) => {
                         assert_eq!(optimum, None, "incorrect bound for {sim:?}");

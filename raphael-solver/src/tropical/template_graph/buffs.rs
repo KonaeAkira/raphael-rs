@@ -163,7 +163,7 @@ pub(super) fn gives(credit: [i32; 3], gain: [i32; 3]) -> bool {
 pub struct Representative {
     pub buffs: Effects,
     /// The reduced state of a craft that has only these buffs.
-    pub(super) reduced: ReducedState,
+    pub reduced: ReducedState,
 }
 
 /// What `Explorer::representatives` found for one reduced state.

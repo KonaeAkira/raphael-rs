@@ -6,11 +6,13 @@ mod buff_classes;
 mod prices;
 mod remaining_steps;
 mod solver;
-pub(in crate::tropical) mod state;
+mod state;
 mod template_graph;
 
 pub(super) use buff_classes::Excluded;
 pub(super) use remaining_steps::{Child, ChildBound, Frozen, LayerBound, RemainingLayers};
 pub(super) use solver::{BoundError, StepBound, Verdict, optional};
-pub(super) use state::Requirement;
+pub(in crate::tropical) use state::Requirement;
+#[cfg(test)]
+pub(in crate::tropical) use state::Terms;
 pub(super) use template_graph::Edge;

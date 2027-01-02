@@ -7,7 +7,7 @@
 //! value at any prices is an upper bound.
 use super::{
     state::{ResourceChange, budget},
-    template_graph::TemplateGraph,
+    template_graph::{AFTER_NORMAL, TemplateGraph},
 };
 use crate::{
     AtomicFlag,
@@ -126,13 +126,13 @@ impl<'a> Partition<'a> {
     }
 
     /// The moves of each class. A touch that Poor can hit is worth the smaller of its two outcomes,
-    /// so the move for Normal alone gives an upper bound. Only Poor leads to the nodes with a
-    /// possible `unreliable_level`, so their moves are left out. With more than two
-    /// `UNRELIABLE_LEVELS`, both outcomes could have a possible `unreliable_level`.
+    /// so the move for Normal alone gives an upper bound. Only Poor leads to the nodes at
+    /// `AFTER_POOR`, so their moves are left out. This needs exactly two `UNRELIABLE_LEVELS`. With
+    /// more, both outcomes could lead to such nodes.
     fn moves(&self) -> Vec<impl Iterator<Item = Move> + Send> {
         let mut nodes: Vec<_> = self.keys.iter().map(|_| Vec::new()).collect();
         for (node, moves) in self.graph.graph.nodes_as(&self.members) {
-            if node.unreliable_level == 0 {
+            if node.unreliable_level == AFTER_NORMAL {
                 nodes[node.class].push((node, moves));
             }
         }
@@ -143,11 +143,11 @@ impl<'a> Partition<'a> {
                 moves.flat_map(move |outcomes| {
                     let (Outcomes::Single((child, edge)) | Outcomes::Worst([(child, edge), _])) =
                         outcomes;
-                    debug_assert_eq!(child.unreliable_level, 0);
+                    debug_assert_eq!(child.unreliable_level, AFTER_NORMAL);
                     let turns = before * child.turns;
                     edge.changes(changes).iter().map(move |change| Move {
                         child: child.class,
-                        term: holdings(change, edge.toward_target) * turns,
+                        term: holdings(change, edge.toward_demand) * turns,
                     })
                 })
             })

@@ -1,8 +1,5 @@
 //! The choice of the tightest table that fits.
-use super::{
-    state::PooledTerms,
-    table::{Merged, QualityRule, TablePlan, accepted},
-};
+use super::table::{Merged, QualityRule, TablePlan, accepted};
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS},
@@ -81,7 +78,7 @@ pub(super) fn select<T>(
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
     let mut refusals = Vec::new();
-    let merged = Merged::new(&setup, PooledTerms::new(settings), memory, stop, quality);
+    let merged = Merged::new(&setup, memory, stop, quality);
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);

@@ -307,7 +307,7 @@ fn prune_removes_a_label_with_shorter_timers() {
 }
 
 #[test]
-fn prune_removes_exactly_the_covered_labels() {
+fn prune_removes_exactly_the_dominated_labels() {
     let mut rng = StdRng::seed_from_u64(0);
     let sim = settings(&[Action::BasicSynthesis]).simulator_settings;
     let (mut other_cp, mut shorter, mut chains) = (0, 0, 0);

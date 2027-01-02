@@ -216,7 +216,7 @@ impl<'a> SolveContext<'a> {
     }
 
     // A cache hit must not charge construction work to the second search.
-    pub(super) fn quality_with_cp_and_durability(
+    pub(super) fn quality_bound(
         &self,
         stats: &mut Statistics,
     ) -> Result<&QualityBound, SolverException> {

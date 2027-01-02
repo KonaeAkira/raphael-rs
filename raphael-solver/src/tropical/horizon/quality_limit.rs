@@ -51,7 +51,7 @@ fn repair_price(sim: &Settings) -> Option<u16> {
 
 /// `Excluded` if no macro of any length finishes the craft and reaches max quality. This includes
 /// crafts that no macro finishes.
-pub(super) fn rules_out_max_quality(settings: &CraftSettings) -> Verdict {
+pub(super) fn max_quality_verdict(settings: &CraftSettings) -> Verdict {
     let sim = &settings.simulator_settings;
     // The table has no prices for these actions.
     if sim.is_action_allowed::<TrainedEye>() || sim.stellar_steady_hand_charges > 0 {

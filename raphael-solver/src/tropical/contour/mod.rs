@@ -1,4 +1,4 @@
-//! Exact all-length optimization, including strict full-quality queries.
+//! Exact all-length optimization, also for crafts that must reach max quality.
 //! Each pass expands a limited number of labels per length. The others wait for the next pass.
 mod beam;
 mod expand;
@@ -27,7 +27,7 @@ use crate::{
         CheckedSettings, Score, Solution, SolveContext, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
-        template_graph::{PooledEdge, Template},
+        template_graph::Template,
         trace::{Entry, Recorded, Trace},
     },
     utils::ScopedTimer,
@@ -41,7 +41,7 @@ use dp_tables::{
 use pareto_front::SortEntry;
 use progress::Breakpoints;
 pub(super) use quality_bound::QualityBound;
-use quality_bound::RootBound;
+use quality_bound::{PooledEdge, RootBound};
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
@@ -71,7 +71,7 @@ fn solve(
     context: &SolveContext<'_>,
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
-    let quality = context.quality_with_cp_and_durability(stats)?;
+    let quality = context.quality_bound(stats)?;
     let mut beam = Beam::from_root(context, quality)?;
     let mut width = beam.initial_width();
     while beam.has_waiting_labels() {
@@ -436,10 +436,7 @@ mod stellar {
                 let mut stats = Statistics::default();
                 let mut context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = context
-                    .quality_with_cp_and_durability(&mut stats)
-                    .unwrap()
-                    .table();
+                let bound = context.quality_bound(&mut stats).unwrap().table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
                 quality_bound::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
@@ -499,7 +496,7 @@ mod stellar {
                 let mut stats = Statistics::default();
                 let context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let quality = context.quality_with_cp_and_durability(&mut stats).unwrap();
+                let quality = context.quality_bound(&mut stats).unwrap();
                 let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
                 else {
                     continue;

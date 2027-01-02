@@ -176,7 +176,7 @@ fn ties_are_split_in_the_order_of_their_keys() {
 }
 
 #[test]
-fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
+fn small_and_large_layers_lose_the_labels_that_expanded_labels_dominate() {
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     // No two labels have the same key.
     let label = |i: u32| {

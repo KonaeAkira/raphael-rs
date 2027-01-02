@@ -8,8 +8,8 @@ use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
     horizon::{NODE_LIMIT, RewardRule},
     template_graph::{
-        self, Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, Setup, Template,
-        UnreliableLevels, round_up,
+        Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, Setup, Template,
+        UnreliableLevels, UnroundedEdge, round_up,
     },
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
@@ -33,8 +33,8 @@ pub struct Edge {
     changes: u32,
     change_count: u32,
     pub steps: u8,
-    /// Progress or quality in the units of the selected target.
-    pub toward_target: u16,
+    /// Progress or quality in units of the demand.
+    pub toward_demand: u16,
     pub can_end: bool,
     /// How much less value the step gives than with the first outcome.
     less_value: i32,
@@ -65,7 +65,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         changes: 0,
         change_count: 0,
         steps: 1,
-        toward_target: 0,
+        toward_demand: 0,
         can_end: false,
         less_value: 0,
     };
@@ -91,12 +91,12 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         if to == [waited; 2] && steps_left == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
             return;
         }
-        let edge = |seen: template_graph::Edge, less_value| Edge {
+        let edge = |seen: UnroundedEdge, less_value| Edge {
             changes: 0,
             change_count: 0,
             steps: seen.cost as u8,
             // `TemplateGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-            toward_target: round_up(seen.cover.max(0), terms.base)
+            toward_demand: round_up(seen.cover.max(0), terms.base)
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,
@@ -214,8 +214,8 @@ impl TemplateGraph {
     ) -> Result<Self, BuildError> {
         let sim = &settings.simulator_settings;
         let model = Model::new(settings, requirement);
-        let (target, _) = model.terms.root(sim);
-        let target = u16::try_from(target).map_err(|_| Refusal::TooLarge)?;
+        let (demand, _) = model.terms.root(sim);
+        let demand = u16::try_from(demand).map_err(|_| Refusal::TooLarge)?;
         // A wait pays for these. `Prices::perfection` counts what Trained Perfection saves.
         let paid = [
             Action::Observe,
@@ -240,7 +240,7 @@ impl TemplateGraph {
             bytes: TABLE_BYTES,
             stop,
         };
-        let exact = reward_in_exact_steps(&graph, target)?
+        let exact = reward_in_exact_steps(&graph, demand)?
             .layout(&scratch)?
             .move_storage(MoveStorage::SharedShape)?;
         let free_durability = exact.stand_in(|node| Template {

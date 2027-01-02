@@ -1,11 +1,15 @@
 //! One table of the bound: the graph, the plan, the filled cells and the lookups.
-use super::{select::ColumnWidth, state::PooledTerms};
+use super::{
+    select::ColumnWidth,
+    state::PooledTerms,
+    template_graph::{PooledEdge, explore},
+};
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
     template_graph::{
-        Amounts, Craft, MOST_UNRELIABLE_LEVELS, PooledEdge, ReducedState, Rounding, Setup,
-        Template, UNCOUNTED, UnreliableLevels, Weights, numbers, pooled_graph, round_up, weigh,
+        Amounts, Craft, MOST_UNRELIABLE_LEVELS, ReducedState, Rounding, Setup, Template, UNCOUNTED,
+        UnreliableLevels, Weights, numbers, round_up, weigh,
     },
 };
 use dp_tables::{
@@ -50,20 +54,14 @@ const NOTHING: SimulationState = SimulationState {
 impl<'g> Merged<'g> {
     pub(super) fn new(
         setup: &'g Setup,
-        terms: PooledTerms,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
         let settings = &setup.settings;
+        let terms = PooledTerms::new(settings);
         let budget_step = terms.budget_step();
-        let (graph, weights) = pooled_graph(
-            setup,
-            |craft| terms.reduce(craft),
-            budget_step,
-            memory,
-            stop,
-        )?;
+        let (graph, weights) = explore(setup, terms, memory, stop)?;
         let start = Craft::from_simulation(settings, &SimulationState::new(settings), UNCOUNTED);
         let [pooled_cp, progress, _] = numbers(terms.reduce(&start));
         let pooled_cp =
@@ -98,7 +96,7 @@ impl<'g> Merged<'g> {
             weights,
             ..
         } = *self;
-        let size = Rounding {
+        let rounding = Rounding {
             budget: self.budget_step,
             needs: needs_step,
         };
@@ -121,7 +119,7 @@ impl<'g> Merged<'g> {
                 setup: setup.clone(),
                 terms,
                 weights,
-                size,
+                rounding,
                 cells,
                 estimate,
             };
@@ -154,7 +152,7 @@ pub(super) struct TablePlan {
     setup: Setup,
     terms: PooledTerms,
     weights: Weights,
-    size: Rounding,
+    rounding: Rounding,
     cells: Plan<Template, Capped>,
     estimate: Estimate,
 }
@@ -169,7 +167,7 @@ impl TablePlan {
             setup: self.setup,
             terms: self.terms,
             weights: self.weights,
-            size: self.size,
+            rounding: self.rounding,
             cells: self.cells.reserve()?.fill(stop)?,
         })
     }
@@ -179,7 +177,7 @@ pub(in crate::tropical) struct Table {
     setup: Setup,
     terms: PooledTerms,
     weights: Weights,
-    size: Rounding,
+    rounding: Rounding,
     cells: Filled<Template, Capped>,
 }
 
@@ -208,7 +206,9 @@ impl Table {
         let node_map = self.cells.node_map();
         let unreliable_levels = self.setup.unreliable_levels;
         let mut places = [None; MOST_UNRELIABLE_LEVELS];
-        for (unreliable_level, place) in (0..unreliable_levels.count as u8).zip(&mut places) {
+        for (unreliable_level, place) in
+            (0..unreliable_levels.values().len() as u8).zip(&mut places)
+        {
             *place = (node_map.find(&Template {
                 buffs,
                 unreliable_level,
@@ -238,8 +238,8 @@ impl Table {
         } = self
             .terms
             .reduce(&Craft::from_simulation(settings, &state, UNCOUNTED));
-        let budget = budget.div_euclid(self.size.budget);
-        let demand = round_up(needs, self.size.needs);
+        let budget = budget.div_euclid(self.rounding.budget);
+        let demand = round_up(needs, self.rounding.needs);
         let [a, b] = unreliable_levels.cases(state.unreliable_quality);
         let read = |(unreliable_level, more): (u8, i32)| {
             let most = i32::from(settings.max_quality);
@@ -277,7 +277,7 @@ impl FrozenBound for Frozen<'_> {
         let Table {
             setup,
             weights,
-            size,
+            rounding,
             cells,
             ..
         } = self.table;
@@ -295,10 +295,10 @@ impl FrozenBound for Frozen<'_> {
         let weighed = weigh(weights, amounts);
         let [budget, needs, value] = std::array::from_fn(|k| weighed[k] + self.constants[k]);
         let is_dead = budget.simd_lt(i32x8::ZERO);
-        let budget = budget.at_least(0).quotient(size.budget);
+        let budget = budget.at_least(0).quotient(rounding.budget);
         let budget = is_dead.blend(i32x8::splat(-1), budget).to_array();
-        let demand = (needs.at_least(0) + (size.needs - 1))
-            .quotient(size.needs)
+        let demand = (needs.at_least(0) + (rounding.needs - 1))
+            .quotient(rounding.needs)
             .to_array();
         if !states.unreliable_quality.simd_gt(i32x8::ZERO).any() {
             let Some(place) = self.places[0] else {
@@ -327,10 +327,10 @@ impl FrozenBound for Frozen<'_> {
         i32x8::new(std::array::from_fn(|i| {
             let level = self.unreliable_levels.level(unreliable[i]);
             let upper = read(i, self.places[level], 0);
-            if i32::from(self.unreliable_levels.values[level]) == unreliable[i] {
+            if self.unreliable_levels.value(level) == unreliable[i] {
                 return upper;
             }
-            let more = unreliable[i] - i32::from(self.unreliable_levels.values[level - 1]);
+            let more = unreliable[i] - self.unreliable_levels.value(level - 1);
             upper.min(read(i, self.places[level - 1], more))
         }))
     }

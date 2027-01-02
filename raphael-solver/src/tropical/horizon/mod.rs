@@ -64,17 +64,17 @@ struct HorizonSolver<'a> {
 /// Charge each action for the CP and durability it spends.
 pub(super) fn reward_in_exact_steps(
     graph: &Graph<Template, Edge>,
-    target: u16,
+    demand: u16,
 ) -> Result<Recurrence<Template, Edge>, BuildError> {
     dp_tables::all(graph)
         .budget(MAX_HORIZON.into())
-        .demand(target)
-        .max_plus(|actions, steps, target_left, reward| {
+        .demand(demand)
+        .max_plus(|actions, steps, demand_left, reward| {
             actions.best(|Transition { to, edge, gain }| {
                 let steps = steps - edge.steps;
-                let target_left = target_left.saturating_sub(edge.toward_target);
-                let can_stop = steps.is_zero() & target_left.is_zero() & edge.can_end;
-                gain * (reward(to, steps, target_left) + done_if(can_stop))
+                let demand_left = demand_left.saturating_sub(edge.toward_demand);
+                let can_stop = steps.is_zero() & demand_left.is_zero() & edge.can_end;
+                gain * (reward(to, steps, demand_left) + done_if(can_stop))
             })
         })
 }
@@ -124,7 +124,7 @@ pub(super) fn shortest_at_max_quality(
     // solution.
     let settings = context.settings();
     if settings.allow_non_max_quality_solutions
-        && quality_limit::rules_out_max_quality(&settings) == Verdict::Excluded
+        && quality_limit::max_quality_verdict(&settings) == Verdict::Excluded
     {
         return Ok(HorizonResult::Handoff);
     }
@@ -249,12 +249,12 @@ impl<'a> HorizonSolver<'a> {
         let bound = &mut self.bound;
         let free = || bound.free_least_useful().ok_or(OutOfMemory);
         self.context.memory().make_room(bytes, free)?;
-        let quality = self.context.quality_with_cp_and_durability(stats)?;
+        let quality = self.context.quality_bound(stats)?;
         Ok(!quality.root_may_reach_max_quality() || stalled && !quality.has_table())
     }
 
     /// Whether to build Contour's bound before the search of this length, because the search is
-    /// expected to be large.
+    /// expected to be large. If the bound has wide columns, this postpones it through `timing`.
     fn length_is_too_expensive(
         &mut self,
         steps: NonZeroU8,

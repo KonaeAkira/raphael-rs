@@ -124,7 +124,7 @@ impl<'a> FixedLength<'a> {
             if self.needs_contour(stats)? {
                 let bytes = self.context.quality_bound_bytes()?;
                 memory.make_room(bytes, || self.free_memory())?;
-                let quality = self.context.quality_with_cp_and_durability(stats)?;
+                let quality = self.context.quality_bound(stats)?;
                 if !quality.root_may_reach_max_quality() {
                     return Ok(Verdict::Excluded);
                 }

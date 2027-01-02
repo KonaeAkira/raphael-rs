@@ -1,16 +1,13 @@
-//! A table of bounds from one function, which says what the table sees when it looks at a craft.
-//! `dp_tables` knows no game. This layer plays the actions, merges the crafts with equal reduced states
-//! and builds the graph.
+//! What the template graphs of Horizon and Contour share. A function reduces each craft to what a
+//! table sees of it. This module plays the actions and merges the crafts with equal reduced states.
 mod actions;
 mod buffs;
 mod explore;
-mod pooled;
 
 use crate::actions::finish_combo;
 pub(super) use actions::MergedStep;
 pub(super) use buffs::Representative;
-pub(super) use explore::{Edge, Explorer, Setup};
-pub(super) use pooled::{PooledEdge, pooled_graph};
+pub(super) use explore::{Explorer, Setup, UnroundedEdge};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
     StellarSteadyHand,
@@ -29,7 +26,7 @@ pub struct ReducedState {
     pub budget: i32,
     /// What the craft must still reach. At most 0 at the end.
     pub needs: i32,
-    /// What the craft has. For a `ContourTable`, this must be in points of quality, and at the end at
+    /// What the craft has. For Contour, this must be in points of quality, and at the end at
     /// least the quality of the craft.
     pub value: i32,
 }
@@ -231,8 +228,8 @@ pub(super) const MOST_UNRELIABLE_LEVELS: usize = 5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnreliableLevels {
     /// In ascending order. The places from `count` on are `u16::MAX`.
-    pub values: [u16; MOST_UNRELIABLE_LEVELS],
-    pub count: usize,
+    values: [u16; MOST_UNRELIABLE_LEVELS],
+    count: usize,
 }
 
 impl UnreliableLevels {
@@ -266,6 +263,12 @@ impl UnreliableLevels {
 
     pub fn values(&self) -> &[u16] {
         &self.values[..self.count]
+    }
+
+    /// `u16::MAX` from the last level on.
+    #[inline]
+    pub fn value(&self, level: usize) -> i32 {
+        self.values[level].into()
     }
 
     /// The first level that is at least `unreliable`. A search would be hard to predict.

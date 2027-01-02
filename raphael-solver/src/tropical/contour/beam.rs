@@ -252,9 +252,7 @@ mod tests {
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context
-            .quality_with_cp_and_durability(&mut Statistics::default())
-            .unwrap();
+        let quality = context.quality_bound(&mut Statistics::default()).unwrap();
         // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
         // is expanded.
         let labels: Vec<_> = (0..10)
@@ -285,9 +283,7 @@ mod tests {
         let context = SolveContext::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context
-            .quality_with_cp_and_durability(&mut Statistics::default())
-            .unwrap();
+        let quality = context.quality_bound(&mut Statistics::default()).unwrap();
         let labels = (0..1000)
             .map(|progress| Label {
                 progress,

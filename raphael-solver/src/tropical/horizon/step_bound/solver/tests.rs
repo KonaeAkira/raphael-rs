@@ -393,7 +393,7 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
         let after = |(child, edge): (&Template, &Edge)| {
             let steps = usize::from(edge.steps);
             let rest = k.checked_sub(steps)?;
-            let demand = demand.saturating_sub(edge.toward_target.into());
+            let demand = demand.saturating_sub(edge.toward_demand.into());
             let value = if rest == 0 {
                 (demand == 0 && edge.can_end).then_some(0)?
             } else {
@@ -427,7 +427,7 @@ fn scalar_check(table: &PriceTable, g: &TemplateGraph) {
 }
 
 #[test]
-fn tables_match_the_ways_one_at_a_time_and_attaining_walks() {
+fn tables_match_the_changes_one_at_a_time_and_attaining_walks() {
     use Action::*;
     let mut s = settings(&[
         Groundwork,

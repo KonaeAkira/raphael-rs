@@ -24,7 +24,7 @@ pub struct Setup {
 
 /// A step in the units of the reduced state, before rounding.
 #[derive(Clone, Copy)]
-pub struct Edge {
+pub struct UnroundedEdge {
     pub cost: i32,
     pub cover: i32,
     pub earns: i32,
@@ -35,7 +35,7 @@ pub struct Explorer<'g, V> {
     pub setup: &'g Setup,
     pub(super) reduce: V,
     pub(super) initial: Effects,
-    pub(super) weights: Weights,
+    pub weights: Weights,
     pub(super) roomy: Settings,
     /// In the order of `BUFFS`.
     pub(super) buffs: [BuffUse; BUFFS.len()],
@@ -109,7 +109,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         }
     }
 
-    pub(super) fn constant(&self, buffs: Effects) -> ReducedState {
+    pub fn constant(&self, buffs: Effects) -> ReducedState {
         (self.reduce)(&Craft::empty(buffs))
     }
 
@@ -135,7 +135,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
 
     /// The graph of the nodes that the start of the craft can reach. `expand` returns the moves of a
     /// node.
-    pub(super) fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(Template, E)>>>(
+    pub fn explore<E: Counted + Send, R: IntoIterator<Item = Outcomes<(Template, E)>>>(
         &mut self,
         node_limit: usize,
         memory: &MemoryBudget,
@@ -158,7 +158,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         }
     }
 
-    pub fn edges(&self, step: &MergedStep) -> [Edge; 2] {
+    pub fn edges(&self, step: &MergedStep) -> [UnroundedEdge; 2] {
         let edge = |change: &_| self.edge(step.from, step.to, change, step.can_end);
         let first = edge(&step.changes[0]);
         if step.is_pair() {
@@ -174,11 +174,11 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         to: ReducedState,
         change: &Amounts<i32>,
         can_end: bool,
-    ) -> Edge {
+    ) -> UnroundedEdge {
         let weighed = weigh(&self.weights, *change);
         let [from, to] = [from, to].map(numbers);
         let [budget, needs, earns] = std::array::from_fn(|k| to[k] - from[k] + weighed[k]);
-        Edge {
+        UnroundedEdge {
             cost: -budget,
             cover: -needs,
             earns,
@@ -190,17 +190,17 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tropical::template_graph::pooled::{NODE_LIMIT, PooledEdge};
+    use crate::tropical::contour::quality_bound::{NODE_LIMIT, PooledEdge, moves};
 
     #[test]
     fn the_representative_of_horizon_is_the_only_one() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::horizon::step_bound::state::{Requirement, Terms},
+            tropical::horizon::step_bound::{Requirement, Terms},
         };
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
         let all = raphael_sim::ActionMask::all().remove(Action::TrainedPerfection);
-        let mut views = 0;
+        let mut nodes = 0;
         for i in 0..64 {
             let has = |bit| i >> bit & 1 == 1;
             settings.allowed_actions = all;
@@ -238,13 +238,13 @@ mod tests {
                             .map(|representative| representative.buffs)
                             .collect();
                         assert_eq!(buffs, [Terms::representative(node.buffs, explorer.initial)]);
-                        explorer.moves(node, representatives, 1)
+                        moves(explorer, node, representatives, 1)
                     },
                 )
                 .unwrap();
-            views += explored.node_count();
+            nodes += explored.node_count();
         }
-        assert!(views > 10_000, "{views}");
+        assert!(nodes > 10_000, "{nodes}");
     }
 
     /// The reduced state hides Great Strides. The number of its turns matters only with 10 Inner
@@ -254,7 +254,7 @@ mod tests {
     fn exploring_starts_again_if_the_representatives_are_not_enough() {
         use crate::{
             actions::{ActionCombo, FULL_SEARCH_ACTIONS},
-            tropical::horizon::step_bound::state::{Requirement, Terms},
+            tropical::horizon::step_bound::{Requirement, Terms},
         };
         const GREAT_STRIDES: usize = 4;
         let mut settings = crate::tropical::tests::settings(&[]).simulator_settings;
@@ -289,7 +289,7 @@ mod tests {
                 NODE_LIMIT,
                 &memory,
                 &stop,
-                |explorer, node, representatives| explorer.moves(node, representatives, 1),
+                |explorer, node, representatives| moves(explorer, node, representatives, 1),
             );
             assert!(!explorer.buffs[GREAT_STRIDES].fewer);
             explored.unwrap()

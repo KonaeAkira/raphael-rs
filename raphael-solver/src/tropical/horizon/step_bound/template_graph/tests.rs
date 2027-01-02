@@ -40,7 +40,7 @@ fn a_wait_covers_repairs_and_active_great_strides() {
 }
 
 #[test]
-fn each_row_reads_its_own_ways() {
+fn each_row_reads_its_own_changes() {
     use Action::{BasicSynthesis, CarefulSynthesis, MuscleMemory};
 
     // If quality is the requirement, the three syntheses share an edge. Only the first row

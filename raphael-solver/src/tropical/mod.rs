@@ -134,7 +134,7 @@ impl<'a> TropicalSolver<'a> {
         )?;
         let stats = &mut self.last_solve_runtime_stats;
         let winner = match horizon::shortest_at_max_quality(&context, stats)? {
-            HorizonResult::Solved(candidate) => candidate,
+            HorizonResult::Solved(solution) => solution,
             HorizonResult::Handoff => contour::best_at_any_length(&mut context, stats)?,
         };
         let actions = context.replay(winner)?;
