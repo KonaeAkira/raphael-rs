@@ -10,21 +10,11 @@ use crate::{
 };
 use dp_tables::{BLOCK, BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::Settings;
-use std::num::NonZeroUsize;
 
 // The widths of a column in thousandths of the base progress, the best one first. Most actions are a
 // multiple of the first. Rapid Synthesis is a multiple of the other two. `widths` also has wider ones.
 const WIDTHS: [i32; 3] = [300, 625, 1250];
 const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
-// The most amounts of budget that can share cells. A lookup can then round the budget up by almost
-// all of them, so a table shares cells only if it does not fit otherwise.
-// The limit was chosen by measuring 35 setups that need shared cells.
-const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
-
-pub(super) struct PlannedContour {
-    pub(super) width: ColumnWidth,
-    pub(super) table: TablePlan,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tropical) enum ColumnWidth {
@@ -87,7 +77,7 @@ pub(super) fn select<T>(
     memory: &MemoryBudget,
     stop: &AtomicFlag,
     quality: QualityRule,
-    mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
+    mut accept: impl FnMut(TablePlan) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
     let mut refusals = Vec::new();
@@ -95,9 +85,8 @@ pub(super) fn select<T>(
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
-            let accept = |table| accept(PlannedContour { width, table });
             let table =
-                merged.whole_table(needs_step, MOST_SHARED, bytes, stop, &mut refusals, accept);
+                merged.whole_table(needs_step, width, bytes, stop, &mut refusals, &mut accept);
             if let Some(table) = accepted(table, &mut refusals)?.flatten() {
                 return Ok(Selection {
                     accepted: Some(table),
@@ -150,7 +139,7 @@ mod tests {
                 &MemoryBudget::unlimited(),
                 &stop,
                 quality_with_cp_and_durability,
-                |planned| planned.table.fill(&stop),
+                |planned| planned.fill(&stop),
             );
             let table = table.unwrap().accepted.unwrap();
             let solver = crate::SolverSettings {
@@ -198,7 +187,7 @@ mod tests {
             &AtomicFlag::new(),
             quality_with_cp_and_durability,
             |planned| {
-                tried.push((planned.width, planned.table.estimate().budget_rounding));
+                tried.push((planned.width, planned.estimate().budget_rounding));
                 Err::<(), _>(Refusal::OutOfMemory.into())
             },
         )

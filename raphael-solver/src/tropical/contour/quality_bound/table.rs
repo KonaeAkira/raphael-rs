@@ -1,5 +1,8 @@
 //! One table of the bound: the graph, the plan, the filled cells and the lookups.
-use super::state::{PooledTerms, UNCOUNTED, craft};
+use super::{
+    select::ColumnWidth,
+    state::{PooledTerms, UNCOUNTED, craft},
+};
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
@@ -23,6 +26,11 @@ pub(in crate::tropical) type QualityRule =
         u16,
         i32,
     ) -> Result<Recurrence<Template, PooledEdge>, BuildError>;
+
+// The most amounts of budget that can share cells. A lookup can then round the budget up by almost
+// all of them, so a table shares cells only if it does not fit otherwise.
+// The limit was chosen by measuring 35 setups that need shared cells.
+const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
 /// The graph with its budgets. The tables of all progress steps use the same one.
 pub(super) struct Merged<'g> {
@@ -75,13 +83,13 @@ impl<'g> Merged<'g> {
         })
     }
 
-    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `most_shared`
+    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `MOST_SHARED`
     /// amounts of budget share their cells, and the first table shares none. `refusals` gets the
     /// reason for each table that is refused.
     pub(super) fn whole_table<T>(
         &self,
         needs_step: i32,
-        most_shared: NonZeroUsize,
+        width: ColumnWidth,
         bytes: usize,
         stop: &AtomicFlag,
         refusals: &mut Vec<Refusal>,
@@ -99,12 +107,12 @@ impl<'g> Merged<'g> {
         };
         let scratch = Scratch { bytes, stop };
         let cells = self.quality.layout_at(needs_step, &scratch)?;
-        if cells.cell_bytes::<Capped>(most_shared)? > bytes {
+        if cells.cell_bytes::<Capped>(MOST_SHARED)? > bytes {
             return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
-        for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
+        for shared in (1..=MOST_SHARED.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared)?;
             let estimate = cells.estimate();
             if estimate.peak_bytes > bytes {
@@ -112,6 +120,7 @@ impl<'g> Merged<'g> {
                 continue;
             }
             let planned = TablePlan {
+                width,
                 setup: setup.clone(),
                 terms,
                 weights,
@@ -144,6 +153,7 @@ pub(super) fn accepted<T>(
 
 /// `Table` before it is filled.
 pub(super) struct TablePlan {
+    pub(super) width: ColumnWidth,
     setup: Setup,
     terms: PooledTerms,
     weights: Weights,

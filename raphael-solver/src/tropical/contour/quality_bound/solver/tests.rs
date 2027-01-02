@@ -48,7 +48,7 @@ pub(in crate::tropical::contour) fn for_each_table(
         &MemoryBudget::unlimited(),
         &stop,
         |planned| {
-            check(&planned.table.fill(&stop)?);
+            check(&planned.fill(&stop)?);
             tables += 1;
             Err::<(), _>(Refusal::TooLarge.into())
         },
@@ -273,10 +273,8 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
             let planned =
                 QualityBoundPlan::new(settings, quality_with_cp_and_durability, &memory, &stop)
                     .unwrap();
-            let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
-            let BuiltBound::Table(bound) = bound else {
-                panic!("every width has a table");
-            };
+            let built = planned.build(&stop, &mut Statistics::default()).unwrap();
+            let bound = built.accepted.expect("every width has a table");
             for quality in [0, target / 2, target] {
                 assert_eq!(bound.upper(SimulationState { quality, ..state }), -1);
             }
@@ -303,12 +301,12 @@ fn a_table_that_does_not_fit_in_memory_is_replaced() {
     let stop = AtomicFlag::new();
     let mut full = 2;
     let memory = MemoryBudget::unlimited();
-    let fill = |planned: PlannedContour| {
+    let fill = |planned: TablePlan| {
         if full > 0 {
             full -= 1;
             return Err(Refusal::OutOfMemory.into());
         }
-        planned.table.fill(&stop)
+        planned.fill(&stop)
     };
     let quality = quality_with_cp_and_durability;
     let selection = select(settings, quality, &memory, &stop, fill).unwrap();
@@ -337,7 +335,7 @@ fn scalar_and_frozen_lookups_agree() {
             &stop,
         )
         .unwrap();
-        let table = planned.first.accepted.unwrap().table.fill(&stop).unwrap();
+        let table = planned.first.accepted.unwrap().fill(&stop).unwrap();
         for _ in 0..2000 {
             let mut state = SimulationState::new(&sim);
             for _ in 0..rng.random_range(0..12) {
