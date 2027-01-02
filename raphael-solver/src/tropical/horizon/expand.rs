@@ -34,19 +34,19 @@ pub(super) fn into_parts(
     let mut count = 0;
     for labels in layer.into_groups().into_iter().flatten() {
         if count + labels.len() > PART {
-            parts.push(join(std::mem::take(&mut small), memory)?);
+            parts.push(concat(std::mem::take(&mut small), memory)?);
             count = 0;
         }
         count += labels.len();
         small.push(labels);
     }
     if !small.is_empty() {
-        parts.push(join(small, memory)?);
+        parts.push(concat(small, memory)?);
     }
     Ok(parts)
 }
 
-fn join(
+fn concat(
     mut lists: Vec<Buffer<Label>>,
     memory: &MemoryBudget,
 ) -> Result<Buffer<Label>, OutOfMemory> {
@@ -61,16 +61,16 @@ fn join(
 }
 
 // Worker threads borrow the prepared bounds, never the Query or its callback.
-pub(super) struct Checks<'a> {
+pub(super) struct Expansion<'a> {
     pub(super) settings: HorizonSettings,
     pub(super) bound: LayerBound<'a>,
     pub(super) quality_bound: Option<&'a PooledQualityBound>,
-    pub(super) durability: Option<&'a ProgressInSteps>,
+    pub(super) progress_bound: Option<&'a ProgressInSteps>,
 }
 
-impl Checks<'_> {
-    fn durability_allows(&self, bound: ChildBound<'_>, state: SimulationState) -> bool {
-        self.durability
+impl Expansion<'_> {
+    fn progress_allows(&self, bound: ChildBound<'_>, state: SimulationState) -> bool {
+        self.progress_bound
             .is_none_or(|b| b.allows(state, bound.steps_left().get()))
     }
 
@@ -114,11 +114,11 @@ impl Checks<'_> {
     ) -> usize {
         let Some(frozen) = frozen else {
             let allowed =
-                |v: &&Label| bound.allows(v.state) && self.durability_allows(bound, v.state);
+                |v: &&Label| bound.allows(v.state) && self.progress_allows(bound, v.state);
             return labels.iter().filter(allowed).count();
         };
         (labels.iter().zip(frozen.upper(states).to_array()))
-            .filter(|&(v, upper)| upper >= 0 && self.durability_allows(bound, v.state))
+            .filter(|&(v, upper)| upper >= 0 && self.progress_allows(bound, v.state))
             .count()
     }
 
@@ -151,7 +151,7 @@ impl Checks<'_> {
             Child::Unfinished(bound) => {
                 debug_assert!(upper.is_none() || bound.allows(state));
                 (upper.is_some() || bound.allows(state))
-                    && self.durability_allows(bound, state)
+                    && self.progress_allows(bound, state)
                     && self.quality_bound.is_none_or(|b| b.may_reach_cap(state))
             }
         };

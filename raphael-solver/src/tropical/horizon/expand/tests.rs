@@ -119,11 +119,11 @@ fn expansion_matches_the_simulator() {
                         action: None,
                     }));
                 }
-                let checks = Checks {
+                let expansion = Expansion {
                     settings,
                     bound,
                     quality_bound: None,
-                    durability: None,
+                    progress_bound: None,
                 };
                 let mut expected = Vec::new();
                 for (i, label) in labels.iter().enumerate() {
@@ -157,13 +157,13 @@ fn expansion_matches_the_simulator() {
                     };
                     labels.iter().filter(allows).count()
                 };
-                let counts = checks.count(&labels);
+                let counts = expansion.count(&labels);
                 assert_eq!(counts.expanded, labels.len());
                 assert_eq!([counts.one_fewer, counts.two_fewer], [1, 2].map(allowed));
                 fewer += usize::from(counts.two_fewer < counts.one_fewer);
                 let mut trace = Trace::new(&MemoryBudget::unlimited());
                 let recorded = trace.record(&labels, Label::entry).unwrap();
-                let result: Vec<_> = (checks.expand(&recorded).unwrap().iter())
+                let result: Vec<_> = (expansion.expand(&recorded).unwrap().iter())
                     .map(|v| (v.state, v.slow_steps, v.parent, v.action.unwrap()))
                     .collect();
                 assert_eq!(result, expected, "{axis:?}, {remaining} steps left");

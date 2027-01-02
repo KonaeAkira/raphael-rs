@@ -2,10 +2,7 @@
 use std::ops::Range;
 
 use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory};
-use tropical_algebra::{
-    Monomial,
-    skyline::{Kept, Skyline},
-};
+use tropical_algebra::{Monomial, skyline::Kept};
 
 use super::{Label, Steps, TermFields, quality_bound::Ceiling, search_queue::Sorted};
 use crate::tropical::{
@@ -27,12 +24,12 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
 }
 
 /// A cursor over sorted labels. The keys in the calls of `below` and `run` must increase.
-struct Rest<'a> {
+struct Cursor<'a> {
     labels: &'a [Label],
     start: usize,
 }
 
-impl<'a> Rest<'a> {
+impl<'a> Cursor<'a> {
     fn new(labels: Sorted<'a>) -> Self {
         Self {
             labels: labels.as_slice(),
@@ -59,10 +56,10 @@ impl<'a> Rest<'a> {
     }
 }
 
-/// The fields of a label that `join` compares, and the index of the label. `join` reads these entries
-/// instead of the labels, which are twice as large.
+/// The fields of a label that `undominated` compares, and the index of the label. `undominated`
+/// reads these entries instead of the labels, which are twice as large.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Packed {
+pub(super) struct SortEntry {
     /// The progress, CP, durability and quality as one number.
     key: u64,
     duration: u16,
@@ -70,9 +67,9 @@ pub(super) struct Packed {
     index: u32,
 }
 
-const _: () = assert!(size_of::<Packed>() == 16);
+const _: () = assert!(size_of::<SortEntry>() == 16);
 
-impl Packed {
+impl SortEntry {
     fn new(label: &Label, index: u32) -> Self {
         let fields = [label.cp, label.durability, label.quality].map(reversed);
         let [cp, durability, quality] = fields;
@@ -102,18 +99,19 @@ impl Packed {
 }
 
 /// The indices of labels, sorted by `Label::key`. In a run of labels with the same key, no later
-/// label covers an earlier one. Of labels with the same term, the first one has the lowest `upper`,
-/// which is valid for all of them.
+/// label dominates an earlier one. Of labels with the same term, the first one has the lowest
+/// `upper`, which is valid for all of them.
 struct Runs {
-    order: Buffer<Packed>,
+    order: Buffer<SortEntry>,
     /// The part of `order` for each `EffectsKey`.
     effects: Vec<(EffectsKey, Range<usize>)>,
 }
 
 impl Runs {
     fn new(labels: &ChunkList<Label>, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
-        let (mut order, effects) = group_by_effects(labels, EffectsKey::new, Packed::new, memory)?;
-        let rest = |x: &Packed| {
+        let (mut order, effects) =
+            group_by_effects(labels, EffectsKey::new, SortEntry::new, memory)?;
+        let rest = |x: &SortEntry| {
             let label = labels.get(x.index as usize);
             let best = reversed(x.best_quality);
             (x.duration, best, label.upper, label.parent)
@@ -125,7 +123,7 @@ impl Runs {
         Ok(Self { order, effects })
     }
 
-    fn iter(&self) -> impl Iterator<Item = (Key, &[Packed])> {
+    fn iter(&self) -> impl Iterator<Item = (Key, &[SortEntry])> {
         self.effects.iter().flat_map(|(effects, range)| {
             self.order[range.clone()]
                 .chunk_by(|a, b| a.progress() == b.progress())
@@ -145,19 +143,19 @@ pub(super) struct Older<'a> {
     pub shorter: Sorted<'a>,
 }
 
-/// Remove the labels of `new` that a label of any list covers, and the labels of `older.waiting`
-/// that a label of `new` covers. Return the indices of the others of these two lists, sorted by
+/// Remove the labels of `new` that a label of any list dominates, and the labels of `older.waiting`
+/// that a label of `new` dominates. Return the indices of the others of these two lists, sorted by
 /// `Label::key`. The indices of `new` start after those of `older.waiting`.
-pub(super) fn join(
+pub(super) fn undominated(
     new: &ChunkList<Label>,
     older: Older<'_>,
     ceiling: Ceiling,
     memory: &MemoryBudget,
 ) -> Result<Buffer<u32>, OutOfMemory> {
     let steps = Steps::Same(ceiling);
-    let mut waiting = Rest::new(older.waiting);
-    let mut same = Rest::new(older.same);
-    let mut shorter = Rest::new(older.shorter);
+    let mut waiting = Cursor::new(older.waiting);
+    let mut same = Cursor::new(older.same);
+    let mut shorter = Cursor::new(older.shorter);
     let new_start = waiting.labels.len() as u32;
     let runs = Runs::new(new, memory)?;
     let mut left = memory.buffer::<u32>(new.count() + waiting.labels.len())?;
@@ -208,7 +206,7 @@ pub(super) fn join(
 }
 
 #[test]
-fn join_removes_exactly_the_covered_labels() {
+fn undominated_removes_exactly_the_dominated_labels() {
     use super::LabelFields;
     use crate::tropical::tests::settings;
     use rand::{Rng, SeedableRng};
@@ -249,13 +247,13 @@ fn join_removes_exactly_the_covered_labels() {
         .flat_map(|ceiling| (0..200).map(move |round| (round, ceiling)))
     {
         let steps = Steps::Same(ceiling);
-        let covers =
+        let dominates =
             |a: &Label, b: &Label, steps| a.key() == b.key() && a.term(steps).covers(b.term(steps));
-        // Of labels that cover each other, the one with the lowest `upper` and `parent` is kept.
+        // Of labels that dominate each other, the one with the lowest `upper` and `parent` is kept.
         let left = |labels: &[Label]| -> Vec<Label> {
             let better = |a: &Label, b: &Label| {
-                covers(a, b, steps)
-                    && (!covers(b, a, steps) || (a.upper, a.parent) < (b.upper, b.parent))
+                dominates(a, b, steps)
+                    && (!dominates(b, a, steps) || (a.upper, a.parent) < (b.upper, b.parent))
             };
             let is_left = |b: &&Label| !labels.iter().any(|a| better(a, b));
             labels.iter().filter(is_left).copied().collect()
@@ -268,19 +266,19 @@ fn join_removes_exactly_the_covered_labels() {
                 labels.sort_unstable_by_key(Label::key);
                 labels
             });
-        // `join` expects that no expanded label covers a waiting one.
+        // `undominated` expects that no expanded label dominates a waiting one.
         waiting.retain(|b| {
-            !(shorter.iter().any(|a| covers(a, b, Steps::Fewer))
-                || same.iter().any(|a| covers(a, b, steps)))
+            !(shorter.iter().any(|a| dominates(a, b, Steps::Fewer))
+                || same.iter().any(|a| dominates(a, b, steps)))
         });
         let mut expected = left(&new);
         expected.retain(|b| {
-            !(shorter.iter().any(|a| covers(a, b, Steps::Fewer))
-                || same.iter().chain(&waiting).any(|a| covers(a, b, steps)))
+            !(shorter.iter().any(|a| dominates(a, b, Steps::Fewer))
+                || same.iter().chain(&waiting).any(|a| dominates(a, b, steps)))
         });
         let old = waiting
             .iter()
-            .filter(|b| !expected.iter().any(|a| covers(a, b, steps)));
+            .filter(|b| !expected.iter().any(|a| dominates(a, b, steps)));
         let expected: Vec<Label> = old.chain(&expected).copied().collect();
         let older = Older {
             waiting: Sorted::new(&waiting),
@@ -290,7 +288,7 @@ fn join_removes_exactly_the_covered_labels() {
         let mut list = ChunkList::new(&memory);
         (new.iter()).for_each(|&label| list.push_or_grow(label).unwrap());
         let both = [waiting.as_slice(), &new].concat();
-        let actual = join(&list, older, ceiling, &memory).unwrap();
+        let actual = undominated(&list, older, ceiling, &memory).unwrap();
         let actual: Vec<Label> = actual.iter().map(|&i| both[i as usize]).collect();
         assert!(actual.is_sorted_by_key(Label::key));
         assert_eq!(parents(&actual), parents(&expected));

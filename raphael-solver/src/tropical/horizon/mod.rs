@@ -10,7 +10,7 @@ mod quality_limit;
 mod settings;
 
 use super::{
-    Candidate, CheckedSettings, CraftSettings, Query, Statistics, TableCost, Updates,
+    CheckedSettings, CraftSettings, Query, Solution, Statistics, TableCost, Updates,
     contour::ColumnWidth,
     template_graph::{Edge, Template},
 };
@@ -20,7 +20,7 @@ use dp_tables::{
     BuildError, Graph, Recurrence, Transition, memory::OutOfMemory, one_if as done_if,
 };
 use length::FixedLength;
-use progress_bound::{DurabilityGraph, ProgressInSteps};
+use progress_bound::{ProgressGraph, ProgressInSteps};
 use settings::{CapExcluded, HorizonSettings};
 use std::cell::OnceCell;
 use std::num::NonZeroU8;
@@ -36,13 +36,13 @@ const NODE_LIMIT: usize = 24_000;
 const UPDATES_PER_LABEL: u64 = 3_900;
 
 pub(super) enum HorizonResult {
-    Solved(Candidate),
+    Solved(Solution),
     /// Only the query's plan or bound and the counters survive a handoff.
     Handoff,
 }
 
 enum AtLength {
-    Fastest(Candidate),
+    Fastest(Solution),
     Exhausted(LabelCounts),
     Handoff,
 }
@@ -55,9 +55,9 @@ struct HorizonSolver<'a> {
     settings: HorizonSettings,
     bound: Bound,
     timing: BoundTiming,
-    /// The graph for `durability`, if it was explored before the table is needed.
-    durability_graph: Option<DurabilityGraph>,
-    durability: OnceCell<Option<ProgressInSteps>>,
+    /// The graph for `progress_bound`, if it was explored before the table is needed.
+    progress_graph: Option<ProgressGraph>,
+    progress_bound: OnceCell<Option<ProgressInSteps>>,
 }
 
 /// Bound quality for the remaining progress, or progress for the remaining quality.
@@ -124,7 +124,7 @@ pub(super) fn shortest_at_full_quality(
     // solution.
     let settings = query.settings();
     if settings.allow_non_max_quality_solutions
-        && quality_limit::check_cap(&settings) == Verdict::Excluded
+        && quality_limit::rules_out_max_quality(&settings) == Verdict::Excluded
     {
         return Ok(HorizonResult::Handoff);
     }
@@ -181,8 +181,8 @@ fn quality_bound_is_due(
     })
 }
 
-/// The labels of a length that has no solution. The durability table can be built in the middle of
-/// a length. The labels expanded before that count, even if this table excludes them.
+/// The labels of a length that has no solution. The table of `ProgressInSteps` can be built in
+/// the middle of a length. The labels expanded before that count, even if this table excludes them.
 #[derive(Clone, Copy, Default)]
 struct LabelCounts {
     expanded: usize,
@@ -279,10 +279,10 @@ impl<'a> HorizonSolver<'a> {
         let axis = Axis::select(&craft.simulator_settings);
         let bound = Self::price_bound(query, settings, axis, stats)?;
         let first = bound.as_ref().map(|b| *b.candidate_lengths.start());
-        let mut durability_graph = None;
+        let mut progress_graph = None;
         if axis == Axis::Quality && first.is_none_or(|steps| steps > DEFAULT_HORIZON) {
             // Even when Horizon has no candidate length, a progress proof can settle the craft.
-            durability_graph = Self::check_progress(query, stats)?;
+            progress_graph = Self::check_progress(query, stats)?;
         }
         Ok(bound.map(|bound| Self {
             query,
@@ -293,8 +293,8 @@ impl<'a> HorizonSolver<'a> {
             } else {
                 BoundTiming::AfterEqualWork
             },
-            durability_graph,
-            durability: OnceCell::new(),
+            progress_graph,
+            progress_bound: OnceCell::new(),
         }))
     }
 
@@ -336,10 +336,10 @@ impl<'a> HorizonSolver<'a> {
     fn check_progress(
         query: &Query<'_>,
         stats: &mut Statistics,
-    ) -> Result<Option<DurabilityGraph>, SolverException> {
+    ) -> Result<Option<ProgressGraph>, SolverException> {
         let _timer = ScopedTimer::new("Tropical / Horizon / Progress Certificate");
         let stop = query.stop();
-        let graph = bound::optional(DurabilityGraph::explore(
+        let graph = bound::optional(ProgressGraph::explore(
             query.settings(),
             query.memory(),
             stop,
@@ -355,11 +355,11 @@ impl<'a> HorizonSolver<'a> {
     // Build the table only if the expanded labels and the `incoming` ones are more than four times
     // `layer_size`, which is one layer for each CP price of the table. This limit affects only the
     // speed.
-    fn durability_bound<'b>(
+    fn progress_bound<'b>(
         query: &Query<'_>,
         bound: LayerBound<'_>,
-        graph: &mut Option<DurabilityGraph>,
-        durability: &'b OnceCell<Option<ProgressInSteps>>,
+        graph: &mut Option<ProgressGraph>,
+        progress_bound: &'b OnceCell<Option<ProgressInSteps>>,
         incoming: usize,
         stats: &mut Statistics,
     ) -> Result<Option<&'b ProgressInSteps>, SolverException> {
@@ -368,18 +368,18 @@ impl<'a> HorizonSolver<'a> {
         {
             return Ok(None);
         }
-        let table = match durability.get() {
+        let table = match progress_bound.get() {
             Some(table) => table,
             None => {
                 let _timer = ScopedTimer::new("Tropical / Horizon / Durability Projection");
                 let stop = query.stop();
                 let graph = match graph.take() {
                     Some(graph) => Ok(graph),
-                    None => DurabilityGraph::explore(query.settings(), query.memory(), stop),
+                    None => ProgressGraph::explore(query.settings(), query.memory(), stop),
                 };
                 let built = graph.and_then(|graph| ProgressInSteps::build(&graph, stop, stats));
                 let built = bound::optional(built)?;
-                durability.get_or_init(|| built)
+                progress_bound.get_or_init(|| built)
             }
         };
         Ok(table.as_ref())

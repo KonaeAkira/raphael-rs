@@ -31,7 +31,7 @@ impl SortedLabels {
     }
 }
 
-impl Layers {
+impl SearchQueue {
     /// Let several labels wait at depth 0.
     pub(in crate::tropical::contour) fn with_waiting(labels: Vec<Label>, ceiling: Ceiling) -> Self {
         Self {
@@ -101,12 +101,12 @@ fn groups_give_the_same_sources_as_one_sort() {
             });
             labels.push(label);
         }
-        let cut = Cut::new(None, 4, 1000);
+        let score_to_beat = ScoreToBeat::new(None, 4, 1000);
         let queued = QueuedLayer::new(1, labels.iter().copied());
         let sources = into_sources(
             queued,
             SortedLabels::default(),
-            cut,
+            score_to_beat,
             ceiling,
             &Expanded::default(),
         )
@@ -190,7 +190,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
     };
     let ceiling = Ceiling::without_table(1000);
     let memory = MemoryBudget::unlimited();
-    let cut = Cut::new(None, 0, 1000);
+    let score_to_beat = ScoreToBeat::new(None, 0, 1000);
     // `into_sources` uses several threads only for the second count.
     for count in [2_000_u32, 100_000] {
         let sources = |depth, part: Option<u32>, expanded: &Expanded| {
@@ -200,7 +200,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
             into_sources(
                 QueuedLayer::new(depth, labels),
                 SortedLabels::default(),
-                cut,
+                score_to_beat,
                 ceiling,
                 expanded,
             )
@@ -268,7 +268,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
             let total = sources.len();
             let mut sources = memory.collect(sources.into_iter()).unwrap();
             if let Some(row) = expanded.rows.get(3) {
-                remove_covered(Sorted::new(&row.joined()), &mut sources, steps);
+                remove_dominated(Sorted::new(&row.joined()), &mut sources, steps);
             }
             let sources = SortedLabels::from_sorted(sources.to_vec());
             let sources = expanded.add(3, sources, &memory).unwrap();
@@ -290,7 +290,7 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
 #[test]
 fn an_expanded_label_removes_labels_with_one_step_more() {
     let state = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
-    let cut = Cut::new(None, 0, 1000);
+    let score_to_beat = ScoreToBeat::new(None, 0, 1000);
     let memory = MemoryBudget::unlimited();
     let sources = |depth, duration, expanded: &Expanded| {
         let label = Label::from(LabelFields {
@@ -304,7 +304,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
         into_sources(
             queued,
             SortedLabels::default(),
-            cut,
+            score_to_beat,
             Ceiling::without_table(100),
             expanded,
         )
@@ -337,7 +337,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
     let root = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let memory = MemoryBudget::unlimited();
-    let cut = |floor| Cut::new(None, floor, 1000);
+    let score_to_beat = |floor| ScoreToBeat::new(None, floor, 1000);
     // `into_sources` uses several threads only for the second count.
     for (count, spread, repeats) in [(200, 2, 100), (40_000, 40, 2)] {
         for (ceiling, _) in [10, 5]
@@ -369,7 +369,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
                 let queued = QueuedLayer::new(4, labels.iter().copied());
-                into_sources(queued, waiting, cut(floor), ceiling, expanded).unwrap()
+                into_sources(queued, waiting, score_to_beat(floor), ceiling, expanded).unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
             let none = SortedLabels::default;
@@ -472,26 +472,26 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
         })
     };
     let ceiling = Ceiling::without_table(100);
-    let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], ceiling);
+    let mut queue = SearchQueue::with_waiting(vec![label(1, 9), label(5, 1)], ceiling);
     let mut advance = |depth, labels: &[Label], width| {
         let width = NonZeroUsize::new(width).unwrap();
-        let sources = layers
+        let sources = queue
             .take_best(
                 QueuedLayer::new(depth, labels.iter().copied()),
                 width,
-                Cut::new(None, 0, 100),
+                ScoreToBeat::new(None, 0, 100),
                 ceiling,
             )
             .unwrap();
         let labels: Vec<_> = (sources.joined().iter())
             .map(|x| (x.cp, x.quality))
             .collect();
-        let kept: Vec<_> = (layers.expanded.rows.iter()).map(|row| row.len()).collect();
+        let kept: Vec<_> = (queue.expanded.rows.iter()).map(|row| row.len()).collect();
         (labels, kept)
     };
     assert_eq!(advance(0, &[], 1), (vec![(1, 9)], vec![1]));
     assert_eq!(advance(0, &[], 2), (vec![(5, 1)], vec![2]));
-    // The first pass expanded a label that covers the first of these labels.
+    // The first pass expanded a label that dominates the first of these labels.
     let new = [label(1, 8), label(2, 2)];
     assert_eq!(advance(1, &new, 2), (vec![(2, 2)], vec![0, 1]));
 }

@@ -1,4 +1,4 @@
-use super::expand::{Cut, Expansion};
+use super::expand::{Expansion, ScoreToBeat};
 use super::*;
 use crate::actions::{FULL_SEARCH_ACTIONS, use_action_combo};
 use crate::tropical::{ProgressReporter, layer::pruned};
@@ -231,7 +231,7 @@ fn check_expansion(adversarial: bool) {
         // Many states have the same upper bound as the target.
         let quality = *[quality, sim.max_quality].choose(&mut rng).unwrap();
         let (depth, best_steps) = (10, rng.random_range(10..14));
-        let best = Candidate {
+        let best = Solution {
             score: Score {
                 quality,
                 steps: best_steps,
@@ -239,8 +239,14 @@ fn check_expansion(adversarial: bool) {
             },
             actions: Vec::new(),
         };
-        let cut = Cut::new(Some(&best), 0, sim.max_quality);
-        let expansion = Expansion::new(*query.settings(), &breakpoints, quality_bound, depth, cut);
+        let score_to_beat = ScoreToBeat::new(Some(&best), 0, sim.max_quality);
+        let expansion = Expansion::new(
+            *query.settings(),
+            &breakpoints,
+            quality_bound,
+            depth,
+            score_to_beat,
+        );
         let mut expected = Vec::new();
         for (parent, label) in labels.iter().enumerate() {
             for action in FULL_SEARCH_ACTIONS {

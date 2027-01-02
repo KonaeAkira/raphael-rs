@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use std::num::NonZeroUsize;
 
 use raphael_sim::*;
-use tropical_algebra::{Monomial, skyline::Skyline};
+use tropical_algebra::Monomial;
 
 #[cfg(test)]
 use crate::{
@@ -25,7 +25,7 @@ use crate::{
     SolverException,
     actions::ActionCombo,
     tropical::{
-        Candidate, CheckedSettings, Query, Score, Statistics,
+        CheckedSettings, Query, Score, Solution, Statistics,
         layer::{EffectsKey, Pending, PendingLabel, QueuedLayer, SameDepth},
         reversed, sort_key,
         template_graph::{PooledEdge, Template},
@@ -40,7 +40,7 @@ use dp_tables::{
     memory::{Buffer, MemoryBudget, OutOfMemory},
     one_if as done_if,
 };
-use pareto_front::Packed;
+use pareto_front::SortEntry;
 use progress::Breakpoints;
 use quality_bound::Ceiling;
 pub(super) use quality_bound::PooledQualityBound;
@@ -69,7 +69,7 @@ pub(super) fn quality_with_cp_and_durability(
         })
 }
 
-fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>, SolverException> {
+fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Solution>, SolverException> {
     let quality = query.quality_with_cp_and_durability(stats)?;
     let mut beam = Beam::from_root(query, quality)?;
     let mut width = beam.initial_width();
@@ -83,7 +83,7 @@ fn solve(query: &Query<'_>, stats: &mut Statistics) -> Result<Option<Candidate>,
 pub(super) fn best_at_any_length(
     query: &mut Query<'_>,
     stats: &mut Statistics,
-) -> Result<Candidate, SolverException> {
+) -> Result<Solution, SolverException> {
     let _timer = ScopedTimer::new("Tropical / Contour");
     query.drop_bound_if_out_of_memory();
     let best = solve(query, stats)?;
@@ -139,16 +139,16 @@ impl PendingLabel for Label {
 
     type Rule = Ceiling;
 
-    /// `group_by_effects` allocates an entry and a `u32`. Later `join` has the entries and the
-    /// indices that it returns.
-    const INDEX_BYTES: usize = size_of::<Packed>() + size_of::<u32>();
+    /// `group_by_effects` allocates an entry and a `u32`. Later `undominated` has the entries and
+    /// the indices that it returns.
+    const INDEX_BYTES: usize = size_of::<SortEntry>() + size_of::<u32>();
 
     fn prune(
         labels: SameDepth<'_, Self>,
         ceiling: Ceiling,
         memory: &MemoryBudget,
     ) -> Result<Buffer<u32>, OutOfMemory> {
-        pareto_front::join(
+        pareto_front::undominated(
             labels.labels(),
             pareto_front::Older::default(),
             ceiling,
@@ -213,19 +213,15 @@ enum Steps {
     Fewer,
 }
 
-// Removing covered labels is exact at a fixed depth, and also if the covering label has fewer
-// steps and was expanded. Higher durability may
-// upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-impl Skyline<4> for Label {
-    type Context = Steps;
-
-    fn same_run(self, other: Self) -> bool {
-        self.key() == other.key()
-    }
-
+impl Label {
+    // Removing dominated labels is exact at a fixed depth, and also if the dominating label has
+    // fewer steps and was expanded. Higher durability may upgrade an underfunded last Groundwork
+    // but cannot shorten a live prefix.
+    //
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
     // are greater then the final quality is greater, unless both final qualities reach the cap.
+    /// A label is not needed if the term of another label with the same key covers its term.
     fn term(self, steps: Steps) -> Monomial<4> {
         TermFields {
             cp: self.cp,

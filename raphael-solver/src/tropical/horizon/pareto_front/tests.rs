@@ -114,7 +114,7 @@ fn cp_sweep_matches_pairwise_dominance() {
             assert!(
                 labels
                     .iter()
-                    .any(|y| y.covers(&x, WasteNotRule::MoreIsBetter))
+                    .any(|y| y.dominates(&x, WasteNotRule::MoreIsBetter))
             );
         }
         for (i, x) in labels.iter().enumerate() {
@@ -158,9 +158,9 @@ fn random_settings(rng: &mut StdRng) -> Settings {
 }
 
 /// If this holds for two labels then it still holds after any action, or after an action that
-/// replaces a prudent one. It is `Label::covers`, but it also allows Expedience for only the better
-/// label if the worse one has no Steady Hand. The worse label cannot use Expedience then, and the
-/// better one loses it before the next Steady Hand.
+/// replaces a prudent one. It is `Label::dominates`, but it also allows Expedience for only the
+/// better label if the worse one has no Steady Hand. The worse label cannot use Expedience then,
+/// and the better one loses it before the next Steady Hand.
 #[test]
 fn a_label_still_covers_after_each_action() {
     let label = |state| Label {
@@ -169,11 +169,11 @@ fn a_label_still_covers_after_each_action() {
         parent: 0,
         action: None,
     };
-    let covers = |mut better: SimulationState, worse: SimulationState, rule| {
+    let dominates = |mut better: SimulationState, worse: SimulationState, rule| {
         if worse.effects.stellar_steady_hand() == 0 {
             (better.effects).set_expedience(worse.effects.expedience());
         }
-        label(better).covers(&label(worse), rule)
+        label(better).dominates(&label(worse), rule)
     };
     let mut rng = StdRng::seed_from_u64(0);
     let (mut replaced, mut finished, mut expedience) = (0, 0, 0);
@@ -215,7 +215,7 @@ fn a_label_still_covers_after_each_action() {
         if worse.effects.stellar_steady_hand() == 0 {
             worse.effects.set_expedience(false);
         }
-        if !covers(better, worse, rule) {
+        if !dominates(better, worse, rule) {
             continue;
         }
         expedience += usize::from(better.effects.expedience() != worse.effects.expedience());
@@ -241,7 +241,7 @@ fn a_label_still_covers_after_each_action() {
             } else if !worse.is_final(&sim) {
                 assert!(!better.is_final(&sim));
                 assert!(
-                    covers(better, worse, rule),
+                    dominates(better, worse, rule),
                     "{action:?} {better:?} {worse:?}"
                 );
             }
@@ -292,7 +292,7 @@ fn prune_removes_a_label_with_shorter_timers() {
     assert_eq!(kept([label(10, 3, 1), label(11, 2, 1)]), 2);
 
     // `remove_shorter_timers` needs the most memory for each label when its hash table has just
-    // doubled. No other label covers one of these, because those with more CP have less quality.
+    // doubled. No other label dominates one of these, because those with more CP have less quality.
     for count in [29, 57, 113, 225, 449] {
         let mut labels: Vec<_> = (0..count).map(|cp| label(cp, 3, 1)).collect();
         for label in &mut labels {
@@ -335,22 +335,22 @@ fn prune_removes_exactly_the_covered_labels() {
                 });
             }
         }
-        let uncovered = |labels: &[Label], compared: &dyn Fn(&Label, &Label) -> bool| {
-            let covered = |x: &Label| {
+        let undominated = |labels: &[Label], compared: &dyn Fn(&Label, &Label) -> bool| {
+            let dominated = |x: &Label| {
                 let others = labels.iter().filter(|y| y.parent != x.parent);
                 others
-                    .filter(|y| compared(y, x) && y.covers(x, rule))
+                    .filter(|y| compared(y, x) && y.dominates(x, rule))
                     .count()
             };
-            let (kept, removed): (Vec<_>, Vec<_>) = labels.iter().partition(|x| covered(x) == 0);
-            let twice = removed.iter().filter(|x| covered(x) > 1).count();
+            let (kept, removed): (Vec<_>, Vec<_>) = labels.iter().partition(|x| dominated(x) == 0);
+            let twice = removed.iter().filter(|x| dominated(x) > 1).count();
             (kept, removed.len(), twice)
         };
-        let (expected, removed, _) = uncovered(&labels, &|y, x| {
+        let (expected, removed, _) = undominated(&labels, &|y, x| {
             y.state.effects == x.state.effects && y.state.durability == x.state.durability
         });
         other_cp += removed;
-        let (expected, removed, twice) = uncovered(&expected, &|y, x| y.term() == x.term());
+        let (expected, removed, twice) = undominated(&expected, &|y, x| y.term() == x.term());
         shorter += removed;
         chains += twice;
         let parents = |labels: &[Label]| {

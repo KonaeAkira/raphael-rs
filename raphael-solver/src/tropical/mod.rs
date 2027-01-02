@@ -14,7 +14,7 @@ mod trace;
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
 use horizon::HorizonResult;
 use polyfill::{ProgressCallback, SolutionCallback};
-use query::{Candidate, CheckedSettings, CraftSettings, ProgressReporter, Query, Score};
+use query::{CheckedSettings, CraftSettings, ProgressReporter, Query, Score, Solution};
 use raphael_sim::{Action, SimulationState};
 
 /// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what

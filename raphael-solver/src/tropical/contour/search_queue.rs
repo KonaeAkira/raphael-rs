@@ -1,8 +1,8 @@
-//! The labels of one depth and the history of expanded ones.
+//! The labels of each depth that wait for a later pass, and those that were expanded.
 use super::{
     Label, Pending, QueuedLayer, Steps,
-    expand::Cut,
-    pareto_front::{Older, join, skip_below},
+    expand::ScoreToBeat,
+    pareto_front::{Older, skip_below, undominated},
     quality_bound::Ceiling,
 };
 use crate::tropical::layer::{
@@ -14,7 +14,7 @@ use std::{
     num::NonZeroUsize,
     sync::Arc,
 };
-use tropical_algebra::skyline::{Kept, Skyline};
+use tropical_algebra::skyline::Kept;
 
 /// Labels in the groups of a `Layer`, each sorted by `Label::key`. The groups are separate, so that
 /// each step copies only a few of them at a time.
@@ -61,7 +61,7 @@ impl SortedLabels {
         &self.groups
     }
 
-    pub fn join(&self, memory: &MemoryBudget) -> Result<Buffer<Label>, OutOfMemory> {
+    pub fn concat(&self, memory: &MemoryBudget) -> Result<Buffer<Label>, OutOfMemory> {
         let mut joined = memory.buffer(self.len())?;
         for group in &self.groups {
             joined.extend(group.iter().copied());
@@ -111,9 +111,9 @@ impl SortedLabels {
         let (better, &mut rank, _) = ranks.select_nth_unstable_by_key(width - 1, |&x| Reverse(x));
         let better = better.iter().filter(|&&x| x > rank).count();
         drop(ranks);
-        // No two labels have the same rank, key and durability, because one of them would cover
-        // the other. The key begins with the group, so all ties of a group come before those of the next
-        // one.
+        // No two labels have the same rank, key and durability, because one of them would dominate
+        // the other. The key begins with the group, so all ties of a group come before those of the
+        // next one.
         let tie = |label: &Label| (label.key(), label.durability);
         let mut worse = [0; GROUPS];
         let mut ties: [Buffer<_>; GROUPS] = Default::default();
@@ -171,10 +171,10 @@ impl SortedLabels {
     }
 }
 
-/// Remove the labels that a label of `covering` covers. Both are sorted by `Label::key`.
-fn remove_covered(covering: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
+/// Remove the labels that a label of `dominating` dominates. Both are sorted by `Label::key`.
+fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
-    let mut rest = covering.as_slice();
+    let mut rest = dominating.as_slice();
     let mut kept = Kept::new();
     let mut last = None;
     labels.retain(|label| {
@@ -209,18 +209,18 @@ fn merge_group(
     Ok(merged)
 }
 
-/// Return the labels that `cut` allows and no other label dominates. `waiting` holds the labels of
-/// this depth that earlier passes did not expand.
+/// Return the labels that `score_to_beat` allows and no other label dominates. `waiting` holds the
+/// labels of this depth that earlier passes did not expand.
 fn into_sources(
     queued: QueuedLayer<Label>,
     waiting: SortedLabels,
-    cut: Cut,
+    score_to_beat: ScoreToBeat,
     ceiling: Ceiling,
     expanded: &Expanded,
 ) -> Result<SortedLabels, OutOfMemory> {
     let (depth, mut layer) = queued.into_depth_and_layer();
     let threads = Threads::for_labels(layer.count() + waiting.len());
-    layer.retain(|label| cut.eligible(label.upper, depth));
+    layer.retain(|label| score_to_beat.eligible(label.upper, depth));
     let (last_depth, last) = &expanded.last;
     let last = (last_depth + 1 == depth).then_some(&**last);
     let row = |depth| expanded.rows.get(usize::from(depth)).map(|row| &**row);
@@ -237,12 +237,12 @@ fn into_sources(
         (std::mem::take(&mut waiting[i]), expanded)
     });
     // An earlier pass compared the waiting labels with each other and with the labels that were
-    // expanded before this pass, so only `last` and the new labels can cover them.
+    // expanded before this pass, so only `last` and the new labels can dominate them.
     let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
         let new = new.take();
         let memory = new.memory();
-        old.retain(|label| cut.eligible(label.upper, depth));
-        remove_covered(last, &mut old, Steps::Fewer);
+        old.retain(|label| score_to_beat.eligible(label.upper, depth));
+        remove_dominated(last, &mut old, Steps::Fewer);
         if new.count() == 0 {
             old.shrink_to_fit();
             return Ok(old);
@@ -252,7 +252,7 @@ fn into_sources(
             same,
             shorter,
         };
-        let left = join(&new, older, ceiling, memory)?;
+        let left = undominated(&new, older, ceiling, memory)?;
         let labels = memory.collect(left.iter().map(|&i| {
             let i = i as usize;
             *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
@@ -320,14 +320,14 @@ impl Expanded {
     }
 }
 
-pub(super) struct Layers {
+pub(super) struct SearchQueue {
     /// The labels of each depth that no pass has expanded yet.
     waiting: Vec<SortedLabels>,
     expanded: Expanded,
     memory: MemoryBudget,
 }
 
-impl Layers {
+impl SearchQueue {
     pub fn new(root: Label, memory: &MemoryBudget) -> Result<Self, OutOfMemory> {
         Ok(Self {
             waiting: vec![SortedLabels::one(root, memory)?],
@@ -351,7 +351,7 @@ impl Layers {
         if let Some(waiting) = self.waiting.get(depth) {
             add(&mut counts, waiting);
         }
-        let join = copy_bytes::<Label>(counts);
+        let prune = copy_bytes::<Label>(counts);
         let count = counts.iter().sum::<usize>();
         let split = if count > width.get() {
             (most_at_once(counts) * LABEL).max(count * size_of::<u64>())
@@ -366,12 +366,12 @@ impl Layers {
             }
             _ => 0,
         };
-        join.max(split).max(merge)
+        prune.max(split).max(merge)
     }
 
     /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
-    /// cover, but `last` still covers those of the next depth. Return `None` if this would free no
-    /// memory.
+    /// dominate, but `last` still dominates those of the next depth. Return `None` if this would
+    /// free no memory.
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.expanded.free_first()
     }
@@ -390,14 +390,14 @@ impl Layers {
         &mut self,
         queued: QueuedLayer<Label>,
         width: NonZeroUsize,
-        cut: Cut,
+        score_to_beat: ScoreToBeat,
         ceiling: Ceiling,
     ) -> Result<Arc<SortedLabels>, OutOfMemory> {
         let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
-        let sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
+        let sources = into_sources(queued, waiting, score_to_beat, ceiling, &self.expanded)?;
         let (sources, waiting) = sources.split(width, &self.memory)?;
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only

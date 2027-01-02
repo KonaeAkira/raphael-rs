@@ -136,11 +136,11 @@ pub(in crate::tropical) fn check_enumeration(query: &Query<'_>) {
     let mut best = None;
     enumerate(**s, SimulationState::new(sim), 0, 0, &mut best);
     let mut stats = Statistics::default();
-    let HorizonResult::Solved(candidate) = shortest_at_full_quality(query, &mut stats).unwrap()
+    let HorizonResult::Solved(solution) = shortest_at_full_quality(query, &mut stats).unwrap()
     else {
         panic!("Horizon should settle this small search");
     };
-    let actions = query.replay(candidate).unwrap();
+    let actions = query.replay(solution).unwrap();
     let state = SimulationState::from_macro(sim, &actions).unwrap();
     assert!(state.progress >= s.max_progress());
     let duration = actions.iter().map(|a| u16::from(a.time_cost())).sum();
@@ -256,8 +256,8 @@ fn an_expensive_length_builds_the_quality_bound_first_unless_its_columns_are_wid
             settings,
             bound: Bound::without_contour(settings, axis, &stop, &mut stats).unwrap(),
             timing: BoundTiming::BeforeLength,
-            durability_graph: None,
-            durability: OnceCell::new(),
+            progress_graph: None,
+            progress_bound: OnceCell::new(),
         };
         let previous = LabelCounts {
             expanded,
@@ -312,12 +312,12 @@ fn horizon_continues_if_the_quality_bound_allows_the_cap() {
         let query = Query::new(s, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let mut stats = Statistics::default();
         let result = shortest_at_full_quality(&query, &mut stats).unwrap();
-        let HorizonResult::Solved(candidate) = result else {
+        let HorizonResult::Solved(solution) = result else {
             panic!("Horizon should reach the cap");
         };
         let bound = query.cached_quality_bound();
         assert!(bound.is_some_and(|bound| bound.has_table() && bound.root_may_reach_cap()));
-        candidate.score
+        solution.score
     });
     assert_eq!(lenient, strict);
 }
@@ -388,7 +388,7 @@ fn horizon_and_contour_agree_on_random_crafts() {
             continue;
         };
         let contour = contour::best_at_any_length(&mut query, &mut stats).unwrap();
-        let score = |x: &Candidate| (x.score.quality, x.score.steps, x.score.duration);
+        let score = |x: &Solution| (x.score.quality, x.score.steps, x.score.duration);
         assert_eq!(score(&horizon), score(&contour), "{s:?}");
         solved += 1;
     }

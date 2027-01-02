@@ -2,7 +2,7 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
+    CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded, Solution,
     progress::Breakpoints,
 };
 use crate::tropical::{
@@ -19,13 +19,13 @@ pub(super) const BATCH: usize = 128;
 
 /// Which labels can still improve the best macro so far.
 #[derive(Clone, Copy)]
-pub(super) struct Cut {
+pub(super) struct ScoreToBeat {
     threshold: u16,
     best_steps: u16,
 }
 
-impl Cut {
-    pub fn new(incumbent: Option<&Candidate>, required_quality: u16, cap: u16) -> Self {
+impl ScoreToBeat {
+    pub fn new(incumbent: Option<&Solution>, required_quality: u16, cap: u16) -> Self {
         // A finish below the required quality is not kept, so it is never the incumbent.
         incumbent.map_or(
             Self {
@@ -50,7 +50,7 @@ pub(super) struct Expansion<'a> {
     breakpoints: &'a Breakpoints,
     quality_bound: &'a PooledQualityBound,
     depth: u16,
-    cut: Cut,
+    score_to_beat: ScoreToBeat,
 }
 
 impl<'a> Expansion<'a> {
@@ -59,14 +59,14 @@ impl<'a> Expansion<'a> {
         breakpoints: &'a Breakpoints,
         quality_bound: &'a PooledQualityBound,
         depth: u16,
-        cut: Cut,
+        score_to_beat: ScoreToBeat,
     ) -> Self {
         Self {
             settings,
             breakpoints,
             quality_bound,
             depth,
-            cut,
+            score_to_beat,
         }
     }
 
@@ -85,7 +85,7 @@ impl<'a> Expansion<'a> {
                 return None;
             }
             let upper = sim.max_quality.min(state.quality);
-            if upper < self.cut.threshold {
+            if upper < self.score_to_beat.threshold {
                 return None;
             }
             upper
@@ -103,7 +103,7 @@ impl<'a> Expansion<'a> {
             );
             let upper = bound?.min(source.upper.into()) as u16;
             let depth = self.depth + u16::from(shared.steps().get());
-            if !self.cut.eligible(upper, depth) {
+            if !self.score_to_beat.eligible(upper, depth) {
                 return None;
             }
             state.progress = self.breakpoints.round_down(state);
@@ -125,7 +125,7 @@ impl<'a> Expansion<'a> {
             &self.settings,
             sources,
             self.quality_bound,
-            self.cut.threshold.into(),
+            self.score_to_beat.threshold.into(),
             |source, parent, shared, upper| self.child(source, parent, shared, upper),
         )
     }

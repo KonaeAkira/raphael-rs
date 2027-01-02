@@ -100,12 +100,12 @@ impl StepTerms {
 }
 
 /// The actions of a craft with its full durability. Both questions read this graph.
-pub(super) struct DurabilityGraph {
+pub(super) struct ProgressGraph {
     settings: CraftSettings,
     graph: Graph<Node, Edge>,
 }
 
-impl DurabilityGraph {
+impl ProgressGraph {
     pub(super) fn explore(
         craft: CraftSettings,
         memory: &MemoryBudget,
@@ -184,7 +184,7 @@ pub(super) struct ProgressInSteps {
 
 impl ProgressInSteps {
     pub(super) fn build(
-        DurabilityGraph { settings, graph }: &DurabilityGraph,
+        ProgressGraph { settings, graph }: &ProgressGraph,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, BuildError> {
@@ -245,7 +245,7 @@ mod tests {
         let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
         let memory = MemoryBudget::unlimited();
-        let graph = DurabilityGraph::explore(craft, &memory, &stop).unwrap();
+        let graph = ProgressGraph::explore(craft, &memory, &stop).unwrap();
         ProgressInSteps::build(&graph, &stop, &mut Statistics::default()).unwrap()
     }
 
@@ -253,7 +253,7 @@ mod tests {
         let craft = CraftSettings::new(settings).unwrap();
         let stop = AtomicFlag::new();
         let memory = MemoryBudget::unlimited();
-        let graph = DurabilityGraph::explore(craft, &memory, &stop).unwrap();
+        let graph = ProgressGraph::explore(craft, &memory, &stop).unwrap();
         let verdict = graph.check_progress(&stop, &mut Statistics::default());
         verdict.unwrap()
     }

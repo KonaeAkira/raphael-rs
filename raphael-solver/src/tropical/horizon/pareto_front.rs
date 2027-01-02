@@ -1,4 +1,4 @@
-//! The labels of Horizon, and the removal of those that another label covers.
+//! The labels of Horizon, and the removal of those that another label dominates.
 use super::settings::WasteNotRule;
 use crate::{
     actions::ActionCombo,
@@ -54,7 +54,7 @@ impl PendingLabel for Label {
     }
 }
 
-/// The turns that are left of the effects that need not be equal in `Label::covers`.
+/// The turns that are left of the effects that need not be equal in `Label::dominates`.
 struct Timers {
     manipulation: u8,
     waste_not: u8,
@@ -102,7 +102,7 @@ impl Label {
     /// durability and more turns of these effects never make a later action worse, but Waste Not
     /// and Innovation can prevent one (see `WasteNotRule` and below). Veneration and Muscle Memory
     /// must be equal, because more progress can finish the craft too early.
-    fn covers(&self, other: &Self, rule: WasteNotRule) -> bool {
+    fn dominates(&self, other: &Self, rule: WasteNotRule) -> bool {
         let (effects, timers) = split_timers(self.state.effects);
         let (other_effects, other_timers) = split_timers(other.state.effects);
         // This names every timer, so that none is left out below.
@@ -151,7 +151,8 @@ fn prune(
     rule: WasteNotRule,
     memory: &MemoryBudget,
 ) -> Result<Buffer<u32>, OutOfMemory> {
-    let (mut entries, effects) = group_by_effects(labels, |effects| effects, Packed::new, memory)?;
+    let (mut entries, effects) =
+        group_by_effects(labels, |effects| effects, SortEntry::new, memory)?;
     // The loops are faster with a slice, because the address of a slice stays in a register.
     let order = &mut *entries;
     let slowest = order.iter().map(|x| x.slow_steps()).max();
@@ -175,7 +176,7 @@ fn prune(
             }
             let t = usize::from(x.slow_steps());
             let q = 1 + u32::from(x.quality());
-            // `best` holds only `quality`, which is enough to cover a label without
+            // `best` holds only `quality`, which is enough to dominate a label without
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
                 && (x.unreliable_quality() == 0
@@ -205,9 +206,9 @@ fn prune(
 /// The fields of a label that `prune` compares, in the order of the sort, and the index of the
 /// label. `prune` reads these numbers instead of the labels, which are twice as large.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
-struct Packed(u128);
+struct SortEntry(u128);
 
-impl Packed {
+impl SortEntry {
     fn new(label: &Label, index: u32) -> Self {
         let state = &label.state;
         let key = sort_key([
@@ -262,11 +263,11 @@ impl Packed {
 }
 
 /// Remove the index of each label that differs from another one of `kept` only in durability and
-/// timers and is covered by it. Comparing labels with different CP or quality too would take much
+/// timers and is dominated by it. Comparing labels with different CP or quality too would take much
 /// longer and remove few more. If there is no memory, `kept` does not change.
 ///
 /// The labels of `kept` must be different, and sorted by effects and then by durability. Labels
-/// with more turns have greater effects, so only a later label can cover an earlier one.
+/// with more turns have greater effects, so only a later label can dominate an earlier one.
 fn remove_shorter_timers(
     labels: &ChunkList<Label>,
     kept: &mut Buffer<u32>,
@@ -277,14 +278,14 @@ fn remove_shorter_timers(
     const NONE: u32 = u32::MAX;
     let len = kept.len();
     debug_assert_eq!(len, fingerprints.len());
-    // The last label with each fingerprint, and for each label the one before it. Covered labels
+    // The last label with each fingerprint, and for each label the one before it. Dominated labels
     // are left out.
     let mut last = memory.map(len)?;
     let mut previous = memory.buffer(len)?;
-    let mut covered = memory.buffer(len)?;
+    let mut dominated = memory.buffer(len)?;
     previous.resize(len, NONE);
-    covered.resize(len, false);
-    let (previous, covered, indices) = (&mut *previous, &mut *covered, &**kept);
+    dominated.resize(len, false);
+    let (previous, dominated, indices) = (&mut *previous, &mut *dominated, &**kept);
     let label = |i: u32| labels.get(indices[i as usize] as usize);
     for (&fingerprint, i) in fingerprints.iter().zip(0..) {
         let (mut newer, mut other) = (i, last.insert(fingerprint, i)?.unwrap_or(NONE));
@@ -292,9 +293,9 @@ fn remove_shorter_timers(
         while other != NONE {
             let (x, y) = (label(i), label(other));
             let older = previous[other as usize];
-            debug_assert!(y.term() != x.term() || !y.covers(x, rule));
-            if x.covers(y, rule) {
-                covered[other as usize] = true;
+            debug_assert!(y.term() != x.term() || !y.dominates(x, rule));
+            if x.dominates(y, rule) {
+                dominated[other as usize] = true;
                 previous[newer as usize] = older;
             } else {
                 newer = other;
@@ -304,7 +305,7 @@ fn remove_shorter_timers(
     }
     let mut used = 0;
     for i in 0..len {
-        if !covered[i] {
+        if !dominated[i] {
             kept[used] = kept[i];
             used += 1;
         }

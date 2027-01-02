@@ -3,7 +3,7 @@
 use raphael_sim::Action;
 use rayon::prelude::*;
 
-use super::{Candidate, Score};
+use super::{Score, Solution};
 use crate::{SolverException, actions::ActionCombo};
 use dp_tables::memory::{Buffer, MemoryBudget};
 
@@ -135,7 +135,7 @@ impl Trace {
 
     pub fn consider(
         &self,
-        incumbent: &mut Option<Candidate>,
+        incumbent: &mut Option<Solution>,
         target: u16,
         score: Score,
         end: Entry,
@@ -145,7 +145,7 @@ impl Trace {
         {
             return;
         }
-        *incumbent = Some(Candidate {
+        *incumbent = Some(Solution {
             score,
             actions: self.actions(end),
         });
