@@ -20,7 +20,7 @@ pub(super) const UNIT: i32 = 64;
 /// A credit of this size keeps `NO_WALK` negative.
 pub(super) const LARGEST_CREDIT: i32 = -NO_WALK / 4;
 
-// Prices in units of 1/UNIT reward points. All pruning uses integers.
+// In units of `1 / UNIT` reward points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) struct Prices {
     pub(super) cp: i32,
@@ -58,10 +58,8 @@ impl Prices {
 }
 
 pub(super) struct PriceDomain {
-    /// The constraints that hold for the prices of every table.
     constraints: Simplex<4>,
     repairs: [Option<Repair>; 3],
-    /// The most CP and durability units that `PriceTable::credit` counts.
     largest_budget: [i64; 2],
 }
 
@@ -91,7 +89,6 @@ impl PriceDomain {
         })
     }
 
-    /// The prices of `solution`, rounded to `1 / UNIT`, or `None` if they are too large.
     pub(super) fn prices(&self, solution: Solution<4>) -> Option<Prices> {
         let x = solution.prices;
         // `v * UNIT` always fits in `i128`, which makes formal verification easier.
@@ -124,7 +121,6 @@ impl PriceDomain {
         })
     }
 
-    /// The least level that satisfies `constraints` and all `cuts`, and the prices that attain it.
     /// Outside adversarial mode, each cut is a lower bound on the reward.
     pub(super) fn lower(&self, cuts: &[Term]) -> Result<Solution<4>, Unsolved> {
         let mut simplex = self.constraints.clone();
@@ -135,7 +131,6 @@ impl PriceDomain {
     }
 }
 
-/// The cuts of the root at one length, also those of tables that were dropped since.
 pub(super) struct RootCuts {
     pub(super) length: u8,
     pub(super) terms: Vec<Term>,
@@ -150,7 +145,6 @@ impl RootCuts {
     }
 }
 
-/// The prices that attain `lower`, the least level that the cuts at `length` allow.
 pub(super) struct Proposal {
     pub(super) length: u8,
     pub(super) price: Prices,
@@ -163,7 +157,7 @@ pub(super) mod tests {
     use crate::tropical::tests::settings;
     use raphael_sim::Action;
 
-    pub(in crate::tropical::horizon::step_bound) fn solution(
+    pub(in crate::tropical::horizon::reward_in_steps) fn solution(
         prices: [i64; 4],
         denominator: i32,
     ) -> Solution<4> {

@@ -34,7 +34,7 @@ fn consecutive_targets_have_independent_tables() {
             SolveContext::new(input(target), &stop, ProgressReporter::new(&|_| {})).unwrap();
         assert_eq!(
             context
-                .quality_bound(&mut stats)
+                .get_or_build_quality_bound(&mut stats)
                 .unwrap()
                 .root_bound()
                 .upper(),
@@ -59,7 +59,7 @@ fn progress_and_quality_use_different_targets() {
     settings.simulator_settings.max_progress = 200;
     settings.simulator_settings.max_durability = 30;
     let mut context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let quality_bound = context.quality_bound(&mut stats).unwrap();
+    let quality_bound = context.get_or_build_quality_bound(&mut stats).unwrap();
     let root = SimulationState::new(&settings.simulator_settings);
     assert_eq!(quality_bound.upper(root), Some(100));
     assert!(quality_bound.may_reach_max_quality(root));
@@ -143,7 +143,7 @@ fn when_both_words_reach_max_quality_the_faster_one_survives() {
     let stop = AtomicFlag::new();
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let root_bound = context
-        .quality_bound(&mut Statistics::default())
+        .get_or_build_quality_bound(&mut Statistics::default())
         .unwrap()
         .root_bound();
     assert_eq!((x.quality, x.duration), (468, 9));
@@ -193,7 +193,7 @@ fn check_expansion(adversarial: bool) {
     let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
     let mut stats = Statistics::default();
     let breakpoints = Breakpoints::new(*context.settings());
-    let quality_bound = context.quality_bound(&mut stats).unwrap();
+    let quality_bound = context.get_or_build_quality_bound(&mut stats).unwrap();
     assert!(quality_bound.has_table());
     let (mut kept, mut finished, mut possible) = (0, 0, 0);
     for _ in 0..300 {

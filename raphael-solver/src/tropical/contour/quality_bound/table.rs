@@ -28,12 +28,10 @@ pub(in crate::tropical) type QualityRule =
         i32,
     ) -> Result<Recurrence<Template, PooledEdge>, BuildError>;
 
-// The most amounts of budget that can share cells. A lookup can then round the budget up by almost
-// all of them, so a table shares cells only if it does not fit otherwise.
+// A lookup can round the budget up by almost this many amounts.
 // The limit was chosen by measuring 35 setups that need shared cells.
 const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
 
-/// The graph with its budgets. The tables of all progress steps use the same one.
 pub(super) struct Merged<'g> {
     setup: &'g Setup,
     terms: PooledTerms,
@@ -78,9 +76,7 @@ impl<'g> Merged<'g> {
         })
     }
 
-    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `MOST_SHARED`
-    /// amounts of budget share their cells, and the first table shares none. `refusals` gets the
-    /// reason for each table that is refused.
+    /// The first table shares no cells.
     pub(super) fn whole_table<T>(
         &self,
         needs_step: i32,
@@ -131,7 +127,6 @@ impl<'g> Merged<'g> {
     }
 }
 
-/// `None` if the table is refused. Another one may still work, so `refusals` gets the reason.
 pub(super) fn accepted<T>(
     result: Result<T, BuildError>,
     refusals: &mut Vec<Refusal>,
@@ -146,7 +141,6 @@ pub(super) fn accepted<T>(
     }
 }
 
-/// `Table` before it is filled.
 pub(super) struct TablePlan {
     pub(super) width: ColumnWidth,
     setup: Setup,
@@ -181,21 +175,17 @@ pub(in crate::tropical) struct Table {
     cells: Filled<Template, Capped>,
 }
 
-/// A table with everything that is the same for all crafts with some buffs.
 pub(in crate::tropical) struct Frozen<'t> {
     table: &'t Table,
-    /// The reduced state of a craft that has only the buffs.
     constants: [i32; 3],
-    /// The place of each of `Setup::unreliable_levels`, or `None` if the table does not have it.
+    /// `None` if the table does not have the level.
     places: [Option<Place>; MOST_UNRELIABLE_LEVELS],
     unreliable_levels: UnreliableLevels,
 }
 
-/// Less than every bound.
 pub(super) const NO_WALK: i32 = -1;
 
 impl Table {
-    /// Return `None` if the table has no crafts with these buffs.
     pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let settings = &self.setup.settings;
         // `from_simulation` adds the turns of Manipulation to the durability.
@@ -271,7 +261,6 @@ impl Table {
 impl FrozenBound for Frozen<'_> {
     const FINISHED: Finished = Finished::Keep;
 
-    /// `Table::upper` for crafts with the buffs.
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let Table {

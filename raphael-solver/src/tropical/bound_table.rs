@@ -12,8 +12,7 @@ use raphael_sim::Effects;
 use std::num::NonZeroU8;
 use wide::{CmpLt, i32x8};
 
-/// The most bytes that the children of `labels` labels take. A `Vec` that grows gets up to twice the
-/// memory that it needs.
+/// A `Vec` that grows gets up to twice the memory that it needs.
 pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
     2 * labels * FULL_SEARCH_ACTIONS.len() * size_of::<L>()
 }
@@ -21,20 +20,14 @@ pub(super) const fn most_child_bytes<L>(labels: usize) -> usize {
 pub(super) trait BoundTable: Copy {
     type Frozen: FrozenBound;
 
-    /// `effects` are the effects after an action of `steps` steps. Return `None` if the table has
-    /// no bound for them.
     fn freeze(self, effects: Effects, steps: NonZeroU8) -> Option<Self::Frozen>;
 }
 
-/// A `BoundTable` with everything that is the same for all states after one action.
 pub(super) trait FrozenBound {
-    /// What `expand` does with a child that finishes the craft. `Drop` is correct only if `freeze`
-    /// returns `None` when no steps are left. This is a constant of the table, not an argument, so
-    /// formal verification proves that once for each table.
+    /// `Drop` is correct only if `freeze` returns `None` when no steps are left.
     const FINISHED: Finished;
 
-    /// An upper bound for each state that is neither unpaid nor finished. The other states must be
-    /// accepted, but their values are not used. The unit depends on the table.
+    /// The values of unpaid and finished states are not used.
     fn upper(&self, states: States) -> i32x8;
 }
 
@@ -44,9 +37,7 @@ pub(super) enum Finished {
     Drop,
 }
 
-/// Call `child` for each label and each action that the table does not exclude, with the label, its
-/// index in the trace, the action, and the upper bound if the table has one. The table excludes an
-/// unfinished child if its upper bound is below `min_upper`, which has the unit of the table.
+/// `min_upper` has the unit of the table.
 pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     settings: &CheckedSettings,
     labels: &Recorded<'_, L>,
@@ -106,8 +97,6 @@ pub(super) fn expand<L: PendingLabel + Sync, T: BoundTable>(
     Ok(out)
 }
 
-/// Clear the bit of the action in `kept` for each state that cannot pay for the action or that
-/// the table excludes.
 #[inline]
 fn check<F: FrozenBound>(
     settings: &CheckedSettings,

@@ -4,7 +4,7 @@
 //! adversarial mode a touch gains at most as much as with Normal, so the bound holds there too.
 mod table;
 
-use super::{CraftSettings, step_bound::Verdict};
+use super::{CraftSettings, reward_in_steps::Verdict};
 use crate::tropical::polyfill::Repair;
 use raphael_sim::{HeartAndSoul, QuickInnovation, Settings, TrainedEye};
 use table::LIMITS;
@@ -12,14 +12,12 @@ use table::LIMITS;
 /// The lines are checked up to this budget.
 const MAX_BUDGET: u64 = 4700;
 
-/// The prices and the lines for the crafters that have the same actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Limit {
     first_level: u8,
     last_level: u8,
     heart_and_soul: bool,
     quick_innovation: bool,
-    /// The price of one unit of durability. See `repair_price`.
     durability: u16,
     /// What Muscle Memory, Trained Perfection and Heart and Soul can save.
     savings: u16,
@@ -42,15 +40,12 @@ impl Line {
     }
 }
 
-/// The least price of a unit of durability among the repairs of the crafter.
 fn repair_price(sim: &Settings) -> Option<u16> {
     let repairs = Repair::options(sim).into_iter().flatten();
     let price = repairs.map(|repair| 4 * repair.cp / repair.units);
     price.min()?.try_into().ok()
 }
 
-/// `Excluded` if no macro of any length finishes the craft and reaches max quality. This includes
-/// crafts that no macro finishes.
 pub(super) fn max_quality_verdict(settings: &CraftSettings) -> Verdict {
     let sim = &settings.simulator_settings;
     // The table has no prices for these actions.
@@ -82,7 +77,7 @@ pub(super) fn max_quality_verdict(settings: &CraftSettings) -> Verdict {
     }
     let quality = limit.lines.map(|line| line.at(budget));
     if 400 * u64::from(sim.max_quality) > u64::from(sim.base_quality) * quality[0].max(quality[1]) {
-        Verdict::Excluded
+        Verdict::Impossible
     } else {
         Verdict::Unknown
     }

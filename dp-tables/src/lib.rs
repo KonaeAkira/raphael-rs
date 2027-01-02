@@ -40,7 +40,7 @@ pub use graph::{
 };
 pub use plan::{Estimate, Plan};
 pub use reach::MayHaveWalk;
-pub use recurrence::{Recurrence, Transition, all, from_root, one, one_if};
+pub use recurrence::{Recurrence, Transition, all, done_if, from_root, one};
 pub use rows::Place;
 pub use schedule::Cost;
 pub(crate) use schedule::{Complete, Scope, Time};

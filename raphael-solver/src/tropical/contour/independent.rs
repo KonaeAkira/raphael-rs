@@ -1,7 +1,7 @@
 //! The oracle has no search combos, bounds, passes or dominance.
 use super::*;
 use crate::tropical::ProgressReporter;
-use crate::tropical::horizon::{self, HorizonResult};
+use crate::tropical::horizon::{self, NoAnswer};
 use rustc_hash::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -72,13 +72,13 @@ fn compare(sim: Settings) {
         let expected = if allow { optimum } else { full };
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
         let fixed = match horizon::shortest_at_max_quality(&context, &mut stats) {
-            Ok(HorizonResult::Solved(winner)) => {
+            Ok(winner) => {
                 let replayed = score(&sim, &winner.actions);
                 assert_eq!(replayed, winner.score.rank(sim.max_quality));
                 Some(replayed)
             }
-            Ok(HorizonResult::Handoff) => None,
-            Err(SolverException::NoSolution) => {
+            Err(NoAnswer::GaveUp(_)) => None,
+            Err(NoAnswer::Failed(SolverException::NoSolution)) => {
                 assert_eq!(expected, None, "incorrect exclusion for {settings:?}");
                 None
             }
@@ -91,7 +91,7 @@ fn compare(sim: Settings) {
             let context = if use_table {
                 // The table does not support the largest budgets.
                 let supported = sim.max_cp <= 10_000 && sim.max_durability <= 1000;
-                match context.quality_bound(&mut stats) {
+                match context.get_or_build_quality_bound(&mut stats) {
                     Ok(bound) => assert!(bound.has_table() || !supported),
                     Err(SolverException::NoSolution) => {
                         assert_eq!(optimum, None, "incorrect bound for {sim:?}");

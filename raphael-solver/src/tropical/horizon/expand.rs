@@ -3,8 +3,8 @@ use super::{
     LabelCounts,
     pareto_front::Label,
     progress_bound::ProgressInSteps,
+    reward_in_steps::{Child, ChildBound, Frozen, LayerBound},
     settings::HorizonSettings,
-    step_bound::{Child, ChildBound, Frozen, LayerBound},
 };
 use crate::tropical::{
     bound_table::{self, BoundTable, FrozenBound},
@@ -18,13 +18,11 @@ use dp_tables::memory::{Buffer, MemoryBudget, OutOfMemory};
 use raphael_sim::SimulationState;
 use std::num::NonZeroU8;
 
-/// Labels that one task expands.
 pub(super) const CHUNK: usize = 96;
 
 pub(super) const PART: usize = CHUNK * 512;
 
-/// The parts of all groups, of at most `PART` labels each. A part can hold several small groups, so
-/// that a small layer is still expanded in one step.
+/// A part can hold several small groups, so a small layer is still expanded in one step.
 pub(super) fn into_parts(
     layer: PrunedLayer<Label>,
     memory: &MemoryBudget,
@@ -103,8 +101,6 @@ impl Expansion<'_> {
         }
     }
 
-    /// The number of `labels` that `bound` allows. `states` are their states, which all have the
-    /// effects of `frozen`.
     fn count_block(
         &self,
         labels: &[Label],

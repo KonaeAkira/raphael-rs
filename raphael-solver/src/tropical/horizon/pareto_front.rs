@@ -18,10 +18,8 @@ use tropical_algebra::Monomial;
 #[derive(Clone, Copy)]
 pub(super) struct Label {
     pub(super) state: SimulationState,
-    /// The number of steps so far that take 3 seconds. The others take 2.
     pub(super) slow_steps: u8,
     pub(super) parent: u32,
-    /// `None` for the initial state, which has no parent.
     pub(super) action: Option<ActionCombo>,
 }
 
@@ -40,9 +38,8 @@ impl PendingLabel for Label {
 
     type Rule = WasteNotRule;
 
-    /// `remove_shorter_timers` needs the most. It has four lists: three of `u32` and one of `bool`.
-    /// Its hash table has fewer than 16/7 places for each label, of 9 bytes each. `Pending` has memory
-    /// for at least 16 labels, so the rounding in `CountedMap` does not matter.
+    /// `remove_shorter_timers` needs three lists of `u32`, one of `bool`, and a hash table.
+    /// The table has fewer than 16/7 places for each label, of 9 bytes each.
     const INDEX_BYTES: usize = 3 * size_of::<u32>() + 1 + (16 * 9_usize).div_ceil(7);
 
     fn prune(
@@ -54,7 +51,6 @@ impl PendingLabel for Label {
     }
 }
 
-/// The turns that are left of the effects that need not be equal in `Label::dominates`.
 struct Timers {
     manipulation: u8,
     waste_not: u8,
@@ -93,19 +89,15 @@ impl Label {
     pub(super) fn entry(&self) -> Entry {
         self.action.map(|action| (self.parent, action))
     }
-    /// A label is not needed if the term of another label with the same key dominates its term.
     fn term(&self) -> Monomial<3> {
         let best = best_quality(self.state);
         term(self.state.quality, best, self.state.cp, self.slow_steps)
     }
-    /// Whether every finish of `other` also works from this label and is not slower. More
-    /// durability and more turns of these effects never make a later action worse, but Waste Not
-    /// and Innovation can prevent one (see `WasteNotRule` and below). Veneration and Muscle Memory
-    /// must be equal, because more progress can finish the craft too early.
+    /// Waste Not and Innovation can prevent an action, so more turns are not always better.
+    /// Veneration and Muscle Memory must be equal, because more progress can finish too early.
     fn dominates(&self, other: &Self, rule: WasteNotRule) -> bool {
         let (effects, timers) = split_timers(self.state.effects);
         let (other_effects, other_timers) = split_timers(other.state.effects);
-        // This names every timer, so that none is left out below.
         let Timers {
             manipulation,
             waste_not,
@@ -126,12 +118,10 @@ impl Label {
             // Quick Innovation can be used only without Innovation.
             && (!effects.quick_innovation_available() || innovation == other_timers.innovation)
     }
-    /// Whether this unfinished macro can still be better than the finished macro `best`, which has
-    /// the same length. It still needs a final synthesis, which is a slow step.
+    /// It still needs a final synthesis, which is a slow step.
     pub(super) fn may_improve(&self, best: &Self) -> bool {
         self.slow_steps < best.slow_steps
     }
-    /// Whether this finished macro is better than `other`, which has the same length.
     pub(super) fn faster_than(&self, other: &Self) -> bool {
         let score = |v: &Self| (v.slow_steps, Reverse(v.state.quality));
         score(self) < score(other)
@@ -203,8 +193,7 @@ fn prune(
     Ok(kept)
 }
 
-/// The fields of a label that `prune` compares, in the order of the sort, and the index of the
-/// label. `prune` reads these numbers instead of the labels, which are twice as large.
+/// `prune` reads these instead of the labels, which are twice as large.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct SortEntry(u128);
 
@@ -222,7 +211,6 @@ impl SortEntry {
         Self(u128::from(key) << 64 | u128::from(quality) << 32 | u128::from(index))
     }
 
-    /// See `Label::term`.
     fn term(self) -> Monomial<3> {
         let best = u32::from(self.quality()) + u32::from(self.unreliable_quality());
         term(self.quality(), best, self.cp(), self.slow_steps())
@@ -252,8 +240,7 @@ impl SortEntry {
         self.0 as u32
     }
 
-    /// Labels that differ only in their durability and timers have the same fingerprint. `effects`
-    /// are those of the label.
+    /// Equal for labels that differ only in their durability and timers.
     fn fingerprint(self, effects: Effects) -> u32 {
         const DURABILITY: u128 = 0xffff << 96;
         let effects = split_timers(effects).0.into_bits();
@@ -262,12 +249,8 @@ impl SortEntry {
     }
 }
 
-/// Remove the index of each label that differs from another one of `kept` only in durability and
-/// timers and is dominated by it. Comparing labels with different CP or quality too would take much
-/// longer and remove few more. If there is no memory, `kept` does not change.
-///
-/// The labels of `kept` must be different, and sorted by effects and then by durability. Labels
-/// with more turns have greater effects, so only a later label can dominate an earlier one.
+/// Comparing labels with different CP or quality too would take longer and remove few more.
+/// Labels with more turns sort later, so only a later label can dominate an earlier one.
 fn remove_shorter_timers(
     labels: &ChunkList<Label>,
     kept: &mut Buffer<u32>,

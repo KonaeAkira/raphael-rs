@@ -6,7 +6,7 @@ use craft::{Action, Crafts, Effects, OVERDRAW, SETTINGS};
 use dp_tables::memory::MemoryBudget;
 use dp_tables::{
     AtomicFlag, BuildError, Graph, Growing, MoveStorage, Place, Points, Position, Refusal, Scratch,
-    Shape, Transition, X8, one_if as done_if,
+    Shape, Transition, X8, done_if,
 };
 
 const MOST_STEPS: u16 = 60;

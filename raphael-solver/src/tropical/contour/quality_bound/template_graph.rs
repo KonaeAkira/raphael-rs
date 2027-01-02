@@ -7,7 +7,6 @@ use crate::tropical::template_graph::{
 use dp_tables::{BuildError, Graph, GraphBuilder, Outcomes, memory::MemoryBudget};
 use raphael_sim::Effects;
 
-/// A table with more nodes is not built.
 const NODE_LIMIT: usize = 1 << 20;
 
 /// A Contour action. Cost and minimum CP include the value of durability.
@@ -43,7 +42,6 @@ impl PooledEdge {
 /// The buffs do not use the bits from this one on.
 const LEVEL_BITS: u32 = 48;
 
-/// A move with one or two outcomes.
 #[derive(Clone, Copy, Debug)]
 struct Move {
     /// The nodes that the move leads to. They differ only in the `unreliable_level`.
@@ -107,7 +105,6 @@ fn remove_dominated(moves: &mut Vec<Move>) {
     moves.truncate(kept);
 }
 
-/// The graph of `terms`, and the weights of `PooledTerms::reduce`.
 pub(super) fn explore(
     setup: &Setup,
     terms: PooledTerms,

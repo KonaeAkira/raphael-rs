@@ -70,7 +70,7 @@ fn cold_handoff_allows_a_legal_partial_result_only_when_requested() {
     let mut stats = Statistics::default();
     assert!(matches!(
         horizon::shortest_at_max_quality(&context, &mut stats),
-        Ok(horizon::HorizonResult::Handoff)
+        Err(NoAnswer::GaveUp(_))
     ));
     assert!(context.cached_quality_bound().is_none());
     let winner = contour::best_at_any_length(&mut context, &mut stats).unwrap();
@@ -109,7 +109,12 @@ fn a_bound_that_ran_out_of_memory_is_built_again() {
     assert!(!too_large.cached_quality_bound().unwrap().has_table());
     let planned = context().without_memory();
     let built = context().without_memory();
-    assert!(built.quality_bound(&mut stats).unwrap().ran_out_of_memory());
+    assert!(
+        built
+            .get_or_build_quality_bound(&mut stats)
+            .unwrap()
+            .ran_out_of_memory()
+    );
     for mut context in [planned, built] {
         let winner = contour::best_at_any_length(&mut context, &mut stats).unwrap();
         assert_eq!(winner.actions, reference.actions);
@@ -131,7 +136,7 @@ fn warm_handoff_reuses_the_bound_but_starts_from_the_root() {
     let mut stats = Statistics::default();
     assert!(matches!(
         horizon::shortest_at_max_quality(&context, &mut stats),
-        Ok(horizon::HorizonResult::Handoff)
+        Err(NoAnswer::GaveUp(_))
     ));
     assert!(context.cached_quality_bound().is_some());
     let built = stats.bound_values;

@@ -444,7 +444,7 @@ fn excludes(simulator_settings: Settings) -> bool {
         simulator_settings,
         allow_non_max_quality_solutions: true,
     };
-    max_quality_verdict(&CraftSettings::new(settings).unwrap()) == Verdict::Excluded
+    max_quality_verdict(&CraftSettings::new(settings).unwrap()) == Verdict::Impossible
 }
 
 #[test]

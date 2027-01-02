@@ -14,15 +14,13 @@ use super::{
 use crate::tropical::bound_table::most_child_bytes;
 use dp_tables::memory::{OutOfMemory, Reservation};
 
-/// The duration of a macro with more steps might not fit in a `u16`. No action takes more
-/// than 3 seconds.
+/// No action takes more than 3 seconds, and a duration has to fit in a `u16`.
 const MAX_STEPS: u16 = u16::MAX / 3;
 
-/// The labels that are expanded before their children are collected. The search checks
-/// between two blocks whether it was cancelled or `pending` exceeds its limit.
+/// The search checks between two blocks whether it was cancelled.
 const BLOCK: usize = 32_768;
 
-pub(super) struct Beam<'a> {
+pub(super) struct ContourSolver<'a> {
     context: &'a SolveContext<'a>,
     breakpoints: Breakpoints,
     quality_bound: &'a QualityBound,
@@ -30,11 +28,10 @@ pub(super) struct Beam<'a> {
     pending: Pending<Label>,
     pub best_finish: Option<Solution>,
     trace: Trace,
-    /// For the children of a block.
     _children: Reservation,
 }
 
-impl<'a> Beam<'a> {
+impl<'a> ContourSolver<'a> {
     pub fn from_root(
         context: &'a SolveContext<'a>,
         quality_bound: &'a QualityBound,
@@ -142,8 +139,7 @@ impl<'a> Beam<'a> {
         let record_bytes = Trace::record_bytes(labels.len());
         let copy_bytes = labels.len() * size_of::<Label>();
         let filled = labels.groups().iter().filter(|group| !group.is_empty());
-        // Each batch prepares its actions again, so the groups of a small layer share batches if
-        // there is memory for a copy.
+        // Each batch prepares its actions again, so the groups of a small layer share batches.
         let shares_batches = filled.count() > 1
             && labels.len() <= BLOCK
             && self.context.memory().left() >= record_bytes + copy_bytes;
@@ -181,8 +177,7 @@ impl<'a> Beam<'a> {
             stats.expanded_labels = stats.expanded_labels.saturating_add(count);
             self.accept_all(depth, children, stats)?;
             if self.pending.exceeds_limit() {
-                // A label that is dominated now cannot lead to a better result than the label
-                // that dominates it, so it does not have to wait until its layer is taken.
+                // A dominated label cannot lead to a better result, so it does not have to wait.
                 self.pending.prune(self.quality_bound.root_bound())?;
             }
         }
@@ -190,12 +185,10 @@ impl<'a> Beam<'a> {
         Ok(())
     }
 
-    /// See `SearchQueue::forget_expanded`.
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.search_queue.forget_expanded()
     }
 
-    /// Free the part of the memory that the search needs the least.
     fn free_memory(&mut self) -> Result<(), OutOfMemory> {
         if self.forget_expanded().is_some() {
             return Ok(());
@@ -227,8 +220,6 @@ impl<'a> Beam<'a> {
         while self.context.memory().left() + self.pending.advance_bytes()
             < self.search_queue.take_best_bytes(&self.pending, width)
         {
-            // `take_best` can need less, because it first removes the labels that cannot improve
-            // `best_finish`.
             if self.free_memory().is_err() {
                 break;
             }
@@ -252,7 +243,9 @@ mod tests {
         let context = SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context.quality_bound(&mut Statistics::default()).unwrap();
+        let quality = context
+            .get_or_build_quality_bound(&mut Statistics::default())
+            .unwrap();
         // Distinct progress prevents dominance. Every action exhausts durability, so only this layer
         // is expanded.
         let labels: Vec<_> = (0..10)
@@ -261,16 +254,16 @@ mod tests {
                 ..Label::root(&context, quality.root_bound())
             })
             .collect();
-        let mut beam = Beam {
+        let mut solver = ContourSolver {
             search_queue: SearchQueue::with_waiting(labels, quality.root_bound()),
-            ..Beam::from_root(&context, quality).unwrap()
+            ..ContourSolver::from_root(&context, quality).unwrap()
         };
         let mut stats = Statistics::default();
         for (width, expanded, finished) in [(4, 4, false), (5, 9, false), (6, 10, true)] {
             let width = NonZeroUsize::new(width).unwrap();
-            beam.search_pass(width, &mut stats).unwrap();
+            solver.search_pass(width, &mut stats).unwrap();
             assert_eq!(
-                (stats.expanded_labels, !beam.has_waiting_labels()),
+                (stats.expanded_labels, !solver.has_waiting_labels()),
                 (expanded, finished)
             );
         }
@@ -278,79 +271,82 @@ mod tests {
 
     /// Call `test` with a search that has not started, and with 1000 labels that do not dominate each
     /// other.
-    fn with_labels(test: impl FnOnce(Beam<'_>, Vec<Label>)) {
+    fn with_labels(test: impl FnOnce(ContourSolver<'_>, Vec<Label>)) {
         let stop = AtomicFlag::new();
         let context = SolveContext::new(synthesis_only(), &stop, ProgressReporter::new(&|_| {}))
             .unwrap()
             .without_table();
-        let quality = context.quality_bound(&mut Statistics::default()).unwrap();
+        let quality = context
+            .get_or_build_quality_bound(&mut Statistics::default())
+            .unwrap();
         let labels = (0..1000)
             .map(|progress| Label {
                 progress,
                 ..Label::root(&context, quality.root_bound())
             })
             .collect();
-        test(Beam::from_root(&context, quality).unwrap(), labels);
+        test(ContourSolver::from_root(&context, quality).unwrap(), labels);
     }
 
-    /// Give `beam` a finish that no label can improve.
-    fn finish(beam: &mut Beam<'_>) {
-        let max_quality = beam.context.settings().max_quality();
+    /// Give `solver` a finish that no label can improve.
+    fn finish(solver: &mut ContourSolver<'_>) {
+        let max_quality = solver.context.settings().max_quality();
         let score = Score {
             quality: max_quality,
             steps: 0,
             duration: 0,
         };
-        (beam.trace).consider(&mut beam.best_finish, max_quality, score, None);
-        assert!(beam.best_finish.is_some());
+        (solver.trace).consider(&mut solver.best_finish, max_quality, score, None);
+        assert!(solver.best_finish.is_some());
     }
 
     #[test]
     fn a_layer_that_cannot_improve_the_finish_needs_no_memory() {
-        with_labels(|mut beam, labels| {
-            beam.search_queue = SearchQueue::with_waiting(labels, beam.quality_bound.root_bound());
-            finish(&mut beam);
-            let memory = beam.context.memory();
+        with_labels(|mut solver, labels| {
+            solver.search_queue =
+                SearchQueue::with_waiting(labels, solver.quality_bound.root_bound());
+            finish(&mut solver);
+            let memory = solver.context.memory();
             let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
-            let result = beam.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
+            let result = solver.search_pass(NonZeroUsize::MAX, &mut Statistics::default());
             assert!(result.is_ok(), "{result:?}");
         });
     }
 
     #[test]
     fn a_small_layer_is_expanded_without_memory_for_a_copy() {
-        with_labels(|mut beam, labels| {
-            let labels = SortedLabels::new(labels, beam.quality_bound.root_bound());
+        with_labels(|mut solver, labels| {
+            let labels = SortedLabels::new(labels, solver.quality_bound.root_bound());
             let bytes = Trace::record_bytes(labels.len());
             assert!(bytes < labels.len() * size_of::<Label>());
-            finish(&mut beam);
-            let score_to_beat = beam.score_to_beat();
-            let memory = beam.context.memory();
+            finish(&mut solver);
+            let score_to_beat = solver.score_to_beat();
+            let memory = solver.context.memory();
             let _held = memory.reserve(memory.left() - 2 * bytes).unwrap();
-            let result = beam.expand(&labels, 0, score_to_beat, &mut Statistics::default());
+            let result = solver.expand(&labels, 0, score_to_beat, &mut Statistics::default());
             assert!(result.is_ok(), "{result:?}");
         });
     }
 
     #[test]
     fn labels_that_cannot_improve_the_finish_are_freed_first() {
-        with_labels(|mut beam, labels| {
+        with_labels(|mut solver, labels| {
             for label in labels {
-                assert!(beam.pending.push(label).is_ok());
+                assert!(solver.pending.push(label).is_ok());
             }
-            beam.free_memory().unwrap();
-            assert!(beam.pending.waiting(), "no label dominates another one");
-            assert!(beam.free_memory().is_err());
-            finish(&mut beam);
-            beam.free_memory().unwrap();
-            assert!(!beam.pending.waiting());
+            solver.free_memory().unwrap();
+            assert!(solver.pending.waiting(), "no label dominates another one");
+            assert!(solver.free_memory().is_err());
+            finish(&mut solver);
+            solver.free_memory().unwrap();
+            assert!(!solver.pending.waiting());
         });
     }
 
     #[test]
     fn a_refused_label_fits_after_a_prune() {
-        with_labels(|beam, labels| {
-            let root_bound = beam.quality_bound.root_bound();
+        with_labels(|solver, labels| {
+            let root_bound = solver.quality_bound.root_bound();
             let memory = MemoryBudget::new(64 << 10);
             let mut pending = Pending::new(&memory);
             let label = labels[7];

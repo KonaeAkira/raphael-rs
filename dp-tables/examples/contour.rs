@@ -8,7 +8,7 @@ use craft::{
 use dp_tables::memory::MemoryBudget;
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Place, Refusal, Reserved, Scratch, Table, Transition, X8,
-    one_if as done_if,
+    done_if,
 };
 use std::num::NonZeroUsize;
 

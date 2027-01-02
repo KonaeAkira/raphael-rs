@@ -12,9 +12,7 @@ use dp_tables::memory::{Buffer, ChunkList, Counted, MemoryBudget, OutOfMemory, R
 pub(super) const GROUPS: usize = 16;
 const _: () = assert!(GROUPS.is_power_of_two());
 
-/// The number of groups that `for_each_group` works on at the same time. Pruning a group creates an
-/// index of its labels, so more threads need more memory. The groups can have different sizes, above
-/// all in Horizon.
+/// Pruning a group creates an index of its labels, so more threads need more memory.
 fn groups_at_once() -> usize {
     rayon::current_num_threads().min(GROUPS)
 }
@@ -26,9 +24,7 @@ pub(super) enum Threads {
 }
 
 impl Threads {
-    /// Giving the groups of a small layer to other threads would take longer than the work. The
-    /// groups of a larger layer have on average at least 128 labels, as many as a task of
-    /// Contour's `Expansion` has.
+    /// Giving the groups of a small layer to other threads would take longer than the work.
     pub fn for_labels(count: usize) -> Self {
         if count <= GROUPS * 128 {
             Self::One
@@ -38,7 +34,6 @@ impl Threads {
     }
 }
 
-/// Fewer waiting labels than this are not pruned before their layer is taken.
 const LARGE_PENDING_LABELS: usize = if cfg!(test) { 8 } else { 4_000_000 };
 
 pub(super) trait PendingLabel: Copy {
@@ -48,23 +43,19 @@ pub(super) trait PendingLabel: Copy {
         self.state().effects
     }
 
-    /// Labels for which this is equal are in the same group of a `Layer`. It must be equal for labels
-    /// that `prune` compares.
+    /// Must be equal for labels that `prune` compares.
     fn group_effects(&self) -> Effects {
         self.effects()
     }
 
-    /// The action that led to this label, or `None` for the initial state.
     fn action(&self) -> Option<ActionCombo>;
 
-    /// What `prune` needs besides the labels.
     type Rule: Copy + Sync;
 
     /// The most bytes that `prune` takes from `memory` for each label.
     const INDEX_BYTES: usize;
 
-    /// Return the indices of the labels that are not dominated, in sorted order. A label may be
-    /// compared only with labels that have the same `group_effects`.
+    /// Return the indices of the labels that are not dominated, in sorted order.
     fn prune(
         labels: SameDepth<'_, Self>,
         rule: Self::Rule,
@@ -72,8 +63,6 @@ pub(super) trait PendingLabel: Copy {
     ) -> Result<Buffer<u32>, OutOfMemory>;
 }
 
-/// Labels of one depth. Only this module creates one, so `PendingLabel::prune` can compare the
-/// labels without their depth.
 pub(super) struct SameDepth<'a, L>(&'a ChunkList<L>);
 
 impl<'a, L> SameDepth<'a, L> {
@@ -90,8 +79,6 @@ pub(super) fn for_each_group<T>(
     match threads {
         Threads::One => groups.try_for_each(f),
         Threads::All => {
-            // Each task takes the next group when it finishes one, because the groups can have
-            // different sizes.
             let groups = Mutex::new(groups);
             let next = || groups.lock().unwrap().next();
             (0..groups_at_once())
@@ -101,14 +88,11 @@ pub(super) fn for_each_group<T>(
     }
 }
 
-/// The most labels that `for_each_group` can work on at the same time.
 pub(super) fn most_at_once(mut counts: [usize; GROUPS]) -> usize {
     counts.sort_unstable();
     counts[GROUPS - groups_at_once()..].iter().sum()
 }
 
-/// The most bytes that `for_each_group` needs to find the labels to keep in groups of these sizes and
-/// then to copy them. The copy needs only the indices that `PendingLabel::prune` returns.
 pub(super) fn copy_bytes<L: PendingLabel>(counts: [usize; GROUPS]) -> usize {
     let copy = size_of::<u32>() + size_of::<L>();
     most_at_once(counts).saturating_mul(copy.max(L::INDEX_BYTES))
@@ -117,8 +101,7 @@ pub(super) fn copy_bytes<L: PendingLabel>(counts: [usize; GROUPS]) -> usize {
 const KEY_FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
 const _: () = assert!(KEY_FACTOR % 2 == 1);
 
-/// Different effects have different keys, because the factor is odd. The high bits depend on
-/// all effects.
+/// Different effects have different keys, because the factor is odd.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct EffectsKey(u64);
 
@@ -132,12 +115,9 @@ impl EffectsKey {
     }
 }
 
-/// The entries of labels, and the part of them for each of the effects.
 pub(super) type ByEffects<E, K> = (Buffer<E>, Vec<(K, Range<usize>)>);
 
-/// Create an entry from each label and its index. Group the entries by the effects of the labels,
-/// in the order of `key`, which must differ for different effects. There are few different effects,
-/// so a hash table is faster than a sort. `memory` does not count what grows only with the effects.
+/// There are few different effects, so a hash table is faster than a sort.
 pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord + Hash>(
     labels: &ChunkList<L>,
     key: impl Fn(Effects) -> K,
@@ -180,9 +160,7 @@ pub(super) fn group_by_effects<L: PendingLabel, E: Copy + Default, K: Copy + Ord
     Ok((entries, effects))
 }
 
-/// The labels of one depth. Other modules add labels only through `Pending::push`, so that a layer
-/// does not mix depths. If each group is sorted by `EffectsKey`, the groups joined in order are
-/// sorted too.
+/// If each group is sorted by `EffectsKey`, the groups joined in order are sorted too.
 pub(super) struct Layer<L> {
     groups: [ChunkList<L>; GROUPS],
 }
@@ -195,8 +173,6 @@ impl<L: Counted> Layer<L> {
     }
 }
 
-/// A layer that `Pending::advance` returned, and its depth. Keeping them together makes formal
-/// verification easier, because the depth must be the one of this layer.
 pub(super) struct QueuedLayer<L> {
     depth: u16,
     layer: Layer<L>,
@@ -212,10 +188,7 @@ impl<L> QueuedLayer<L> {
     }
 }
 
-/// A layer in which each group is sorted and has no dominated labels. A new label could break
-/// both, so labels cannot be added.
 pub(super) struct PrunedLayer<L> {
-    /// The parts of each group.
     groups: [Vec<Buffer<L>>; GROUPS],
 }
 
@@ -243,7 +216,6 @@ impl<L: PendingLabel + Send> Layer<L> {
         self.groups.each_ref().map(ChunkList::capacity)
     }
 
-    /// Split each group into parts of at most `part` labels.
     pub fn prune(mut self, rule: L::Rule, part: usize) -> Result<PrunedLayer<L>, OutOfMemory> {
         let threads = Threads::for_labels(self.count());
         let groups = self.map_groups([(); GROUPS], threads, |group, ()| {
@@ -259,7 +231,6 @@ impl<L: PendingLabel + Send> Layer<L> {
         Ok(PrunedLayer { groups })
     }
 
-    /// Remove the dominated labels without copying the others. Only the indices need `memory`.
     fn prune_in_place(&mut self, rule: L::Rule, memory: &MemoryBudget) -> Result<(), OutOfMemory> {
         let threads = Threads::for_labels(self.count());
         self.map_groups([(); GROUPS], threads, |group, ()| {
@@ -298,21 +269,16 @@ impl<L> PrunedLayer<L> {
     }
 }
 
-/// The layers that wait for expansion. An action takes one to three steps. So after
-/// `advance` returns the layer of depth d, these are the layers of depths d+1, d+2 and d+3.
+/// An action takes one to three steps, so labels wait in at most three layers.
 pub(super) struct Pending<L> {
-    /// The depth of `layers[0]`. Each of the others is one deeper than the one before it.
-    /// Storing one depth makes formal verification easier than a depth in each layer does,
-    /// because nothing has to prove that the three depths stay consecutive.
+    /// The depth of `layers[0]`. Each of the others is one deeper.
     next_depth: u16,
     layers: [Layer<L>; 3],
     /// The labels are pruned when there are more than this.
     limit: usize,
     memory: MemoryBudget,
-    /// Enough for `prune`. It grows together with the memory for the labels, so the labels can
-    /// always be pruned.
+    /// Enough for `prune`, so the labels can always be pruned.
     index: Reservation,
-    /// Whether `prune_once` was called since the last `advance`.
     pruned_once: bool,
 }
 
@@ -328,16 +294,12 @@ impl<L: PendingLabel + Send> Pending<L> {
         }
     }
 
-    /// The layer and the group of a label.
     fn place(label: &L) -> [usize; 2] {
         let steps = label.action().map_or(1, ActionCombo::steps);
         let group = EffectsKey::new(label.group_effects()).group();
         [usize::from(steps) - 1, group]
     }
 
-    /// `label` must be the initial label, or a child of a label that has the depth of the layer that
-    /// `advance` returned last. The next `advance` returns a label without an action.
-    ///
     /// If there is no memory for the label or for pruning it, return the label.
     #[inline]
     pub fn push(&mut self, label: L) -> Result<(), L> {
@@ -367,8 +329,6 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.layers.iter().map(|layer| layer.count()).sum()
     }
 
-    /// The most bytes that `prune` allocates, also after `grown` gets another chunk. The layers are
-    /// pruned one after the other.
     fn index_bytes(&self, grown: Option<[usize; 2]>) -> usize {
         let layers = self.layers.iter().enumerate().map(|(i, layer)| {
             let mut capacities = layer.capacities();
@@ -382,14 +342,12 @@ impl<L: PendingLabel + Send> Pending<L> {
         layers.max().unwrap_or(0)
     }
 
-    /// The bytes that `advance` frees, because the layer that it returns is not pruned with the others.
     pub fn advance_bytes(&self) -> usize {
         let others = self.layers[1..].iter();
         let index = others.map(|layer| most_at_once(layer.capacities()) * L::INDEX_BYTES);
         self.index.bytes() - index.max().unwrap_or(0)
     }
 
-    /// The sizes of the groups of the layer that `advance` returns next.
     pub fn next_counts(&self) -> [usize; GROUPS] {
         self.layers[0].group_counts()
     }
@@ -398,7 +356,6 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.count() > 0
     }
 
-    /// The depth of the layer that `advance` returns next.
     pub fn next_depth(&self) -> u16 {
         self.next_depth
     }
@@ -418,8 +375,7 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.count() > self.limit
     }
 
-    /// Keep the labels for which `keep` returns `true`. It also gets the depth. Return the number of
-    /// removed labels.
+    /// Return the number of removed labels.
     pub fn retain(&mut self, keep: impl Fn(&L, u16) -> bool + Sync) -> usize {
         let before = self.count();
         for (layer, depth) in self.layers.iter_mut().zip(self.next_depth..) {
@@ -429,14 +385,12 @@ impl<L: PendingLabel + Send> Pending<L> {
         before - self.count()
     }
 
-    /// Give back the memory that `prune` does not need any more.
     fn shrink_index(&mut self) {
         let resized = self.index.try_resize(self.index_bytes(None));
         resized.expect("`index` is large enough for all labels");
     }
 
-    /// Prune the labels to free memory. This is refused if it was already done for this depth. A label
-    /// waits for at most three depths, so this prunes it at most three times.
+    /// A label waits for at most three depths, so this prunes it at most three times.
     pub fn prune_once(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
         if std::mem::replace(&mut self.pruned_once, true) {
             return Err(OutOfMemory);
@@ -444,8 +398,7 @@ impl<L: PendingLabel + Send> Pending<L> {
         self.prune(rule)
     }
 
-    /// The new limit is twice the number of labels that are left, so the total cost of pruning
-    /// is in proportion to the number of labels that are added.
+    /// Doubling the limit keeps the total cost in proportion to the number of labels.
     pub fn prune(&mut self, rule: L::Rule) -> Result<(), OutOfMemory> {
         let memory = MemoryBudget::new(self.index.bytes());
         for layer in &mut self.layers {
@@ -472,14 +425,11 @@ impl<L: PendingLabel + Send> QueuedLayer<L> {
 
 #[cfg(test)]
 impl<L> Pending<L> {
-    /// Take away the memory for pruning.
     pub fn drop_index(&mut self) {
         self.index = Reservation::empty(&self.memory);
     }
 }
 
-/// The labels that `PendingLabel::prune` keeps if all `labels` have the same depth. It gets only the
-/// memory that `INDEX_BYTES` promises. `Pending` has memory for at least 16 labels.
 #[cfg(test)]
 pub(super) fn pruned<L: PendingLabel>(labels: Vec<L>, rule: L::Rule) -> Vec<L> {
     let memory = MemoryBudget::unlimited();

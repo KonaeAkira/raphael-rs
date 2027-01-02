@@ -7,25 +7,21 @@ use super::{Score, Solution};
 use crate::{SolverException, actions::ActionCombo};
 use dp_tables::memory::{Buffer, MemoryBudget};
 
-/// The parent of a label and the action that led to it, or `None` for the initial state.
 pub(super) type Entry = Option<(u32, ActionCombo)>;
 
 const _: () = assert!(size_of::<Entry>() == 8);
 
 struct TraceLayer {
-    /// Index in the trace of `entries[0]`.
     first: usize,
     entries: Buffer<Entry>,
 }
 
-/// The entries of each expanded layer are one allocation of the exact size, so adding a
-/// layer does not copy earlier entries.
+/// One allocation of the exact size per layer, so adding a layer copies no earlier entries.
 pub(super) struct Trace {
     layers: Vec<TraceLayer>,
     memory: MemoryBudget,
 }
 
-/// Labels that `Trace::record` added, and the index in the trace of the first one.
 pub(super) struct Recorded<'a, L> {
     first: u32,
     labels: &'a [L],
@@ -61,9 +57,6 @@ impl<'a, L: Sync> Recorded<'a, L> {
     }
 }
 
-/// The index of the first of `count` new entries after `len` entries, or `None` if an index
-/// would not fit.
-///
 /// This function cannot overflow for any arguments. That makes formal verification easier than
 /// the same arithmetic inside `Trace::record` does.
 fn first_index(len: usize, count: usize) -> Option<u32> {
@@ -90,8 +83,6 @@ impl Trace {
             .map_or(0, |layer| layer.first + layer.entries.len())
     }
 
-    /// Add a layer. Return an error without adding it if an index would not fit in
-    /// a `u32` or if there is no memory.
     pub fn record<'a, L>(
         &mut self,
         labels: &'a [L],

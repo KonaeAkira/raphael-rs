@@ -13,7 +13,6 @@ pub struct Setup {
     pub unreliable_levels: UnreliableLevels,
 }
 
-/// A step in the units of the reduced state, before rounding.
 #[derive(Clone, Copy)]
 pub struct UnroundedEdge {
     pub cost: i32,
@@ -63,7 +62,6 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Sync> Explorer<'g, V> {
         (self.reduce)(&Craft::empty(buffs))
     }
 
-    /// The node after a step without an action.
     pub fn wait(&self, node: Template, buffs: Effects) -> Template {
         let after = buffs.tick_down().with_combo(Combo::None);
         let unreliable_level = if buffs.adversarial_guard_active() {

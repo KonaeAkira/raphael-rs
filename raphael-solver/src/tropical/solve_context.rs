@@ -12,9 +12,8 @@ use super::{
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
-use dp_tables::memory::MemoryBudget;
+use dp_tables::memory::{MemoryBudget, OutOfMemory};
 
-/// Settings that `check_supported` accepted. The bounds rely on these limits.
 #[derive(Clone, Copy)]
 pub(super) struct CheckedSettings(SolverSettings);
 
@@ -37,9 +36,7 @@ impl CheckedSettings {
     }
 }
 
-/// The settings of the craft, with all of its CP and durability. `for_steps` can lower both, and
-/// then a proof about macros of any length may not hold for the craft. Outside tests, only
-/// `SolveContext::with_bounds` creates this type.
+/// The settings of the craft, with all of its CP and durability.
 #[derive(Clone, Copy)]
 pub(super) struct CraftSettings(CheckedSettings);
 
@@ -49,8 +46,6 @@ impl CraftSettings {
         CheckedSettings::new(settings).map(Self)
     }
 
-    /// Lower the CP and the durability to what `steps` steps cannot use up. Every macro of at
-    /// most `steps` steps has the same result as before.
     pub(super) fn for_steps(self, steps: u8) -> CheckedSettings {
         let Self(mut settings) = self;
         let sim = &mut settings.0.simulator_settings;
@@ -60,8 +55,7 @@ impl CraftSettings {
     }
 }
 
-/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`. The result
-/// is wrong above this.
+/// `quality_increase` multiplies the base quality by up to 300 * 500 * 2 in a `u32`.
 const MAX_BASE_QUALITY: u16 = (u32::MAX / (300 * 500 * 2)) as u16;
 // The error message and the documentation give this number.
 const _: () = assert!(MAX_BASE_QUALITY == 14_316);
@@ -99,18 +93,14 @@ impl<'a> ProgressReporter<'a> {
     }
 }
 
-/// The settings of one solve and the quality bound that Horizon and Contour share. The bound is
-/// built at most once, or twice if the first build ran out of memory. The fields are private, so
-/// other modules cannot combine the bound with other settings.
+/// The settings of one solve and the quality bound that both searches share.
 pub(super) struct SolveContext<'a> {
     settings: CraftSettings,
-    /// Both searches and all of their tables share it.
     memory: MemoryBudget,
     stop: &'a AtomicFlag,
     progress: ProgressReporter<'a>,
     reward: RewardRule,
     quality: QualityRule,
-    /// The plan of the bound, from the first call that reads it until the bound is built.
     planned: Cell<Option<QualityBoundPlan>>,
     quality_bound: OnceCell<QualityBound>,
 }
@@ -170,13 +160,6 @@ impl<'a> SolveContext<'a> {
         self.progress.report(processed);
     }
 
-    /// See `QualityBoundPlan::fill_bytes`.
-    pub(super) fn quality_bound_bytes(&self) -> Result<usize, SolverException> {
-        // The closure makes formal verification easier than a method path does.
-        #[expect(clippy::redundant_closure_for_method_calls)]
-        self.read_plan(|planned| planned.fill_bytes())
-    }
-
     pub(super) fn cached_quality_bound(&self) -> Option<&QualityBound> {
         self.quality_bound.get()
     }
@@ -188,7 +171,6 @@ impl<'a> SolveContext<'a> {
         }
     }
 
-    /// Estimating the fill must leave the plan available to either search.
     fn read_plan<T>(
         &self,
         read: impl FnOnce(&QualityBoundPlan) -> T,
@@ -199,14 +181,12 @@ impl<'a> SolveContext<'a> {
         Ok(value)
     }
 
-    /// See `QualityBoundPlan::cost`.
     pub(super) fn quality_bound_cost(&self) -> Result<TableCost, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         self.read_plan(|planned| planned.cost())
     }
 
-    /// See `QualityBoundPlan::column_width`.
     pub(super) fn quality_bound_column_width(
         &self,
     ) -> Result<Option<ColumnWidth>, SolverException> {
@@ -215,8 +195,7 @@ impl<'a> SolveContext<'a> {
         self.read_plan(|planned| planned.column_width())
     }
 
-    // A cache hit must not charge construction work to the second search.
-    pub(super) fn quality_bound(
+    pub(super) fn get_or_build_quality_bound(
         &self,
         stats: &mut Statistics,
     ) -> Result<&QualityBound, SolverException> {
@@ -232,6 +211,18 @@ impl<'a> SolveContext<'a> {
             return Err(SolverException::Interrupted);
         }
         Ok(quality_bound)
+    }
+
+    pub(super) fn build_quality_bound(
+        &self,
+        free: impl FnMut() -> Result<(), OutOfMemory>,
+        stats: &mut Statistics,
+    ) -> Result<&QualityBound, SolverException> {
+        // The closure makes formal verification easier than a method path does.
+        #[expect(clippy::redundant_closure_for_method_calls)]
+        let bytes = self.read_plan(|planned| planned.fill_bytes())?;
+        self.memory.make_room(bytes, free)?;
+        self.get_or_build_quality_bound(stats)
     }
 
     /// Let Contour retry a failed allocation once Horizon has released its tables.
@@ -264,7 +255,6 @@ impl<'a> SolveContext<'a> {
         )
     }
 
-    /// A `SolveContext` whose plan ran out of memory.
     #[cfg(test)]
     pub(super) fn without_memory(self) -> Self {
         let planned = self.take_plan().unwrap().without_memory();

@@ -10,7 +10,6 @@ use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings, SimulationState};
 use tropical_algebra::{Binomial, Monomial, number::Number};
 use wide::i32x8;
 
-/// The deficit that is the demand. The other one is the reward.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Requirement {
     Progress,
@@ -18,8 +17,7 @@ pub enum Requirement {
 }
 
 impl Requirement {
-    // Policy only. A horizon of fully traited Basic Synthesis under
-    // Veneration supplies 1.8 base units per step before rounding.
+    // A horizon of fully traited Basic Synthesis under Veneration supplies 1.8 base units per step.
     // For larger demands, take the smaller normalized requirement as the demand.
     pub fn select(sim: &Settings) -> Self {
         if 5 * u32::from(sim.max_progress)
@@ -34,14 +32,11 @@ impl Requirement {
     }
 }
 
-/// How actions and crafts look to the price tables: steps are the budget. The deficit that
-/// `requirement` names is the demand, and the other one is the reward.
 #[derive(Clone, Copy)]
 pub struct Terms {
     pub requirement: Requirement,
     /// The needs of a reduced state that are one unit of demand.
     pub base: i32,
-    /// The most progress that Muscle Memory can add.
     muscle_memory: i32,
 }
 
@@ -58,8 +53,7 @@ impl Terms {
         }
     }
 
-    /// CP, durability and unused actions have prices, which differ from table to table. A lookup adds
-    /// what they are worth, so the value here is only the quality or the progress.
+    /// CP, durability and unused actions have prices, so a lookup adds what they are worth.
     pub fn reduce(self, craft: &Craft) -> ReducedState {
         let mut buffs = craft.buffs;
         let progress_left = craft.progress_left - self.muscle_memory(buffs);
@@ -91,7 +85,6 @@ impl Terms {
             .with_stellar_steady_hand_charges(initial.stellar_steady_hand_charges())
     }
 
-    /// The needs of a reduced state and the reward for an amount of progress and quality.
     #[inline]
     pub fn needs_and_reward<N: Number>(self, progress: N, quality: N) -> (N, N) {
         let (amount, reward) = match self.requirement {
@@ -101,22 +94,17 @@ impl Terms {
         (amount * 20, reward)
     }
 
-    /// The demand and the reward of an amount of progress and quality.
-    ///
-    /// A demand is rounded up. The sum of the rounded gains of a macro covers the rounded sum, so no
-    /// demand is too high.
+    /// Rounding each gain up covers the rounded sum, so no demand is too high.
     #[inline]
     pub fn project<N: Number>(self, progress: N, quality: N) -> (N, N) {
         let (needs, reward) = self.needs_and_reward(progress, quality);
         ((needs + (self.base - 1)).quotient(self.base), reward)
     }
 
-    /// The demand and the reward of the whole craft.
     pub fn root(self, sim: &Settings) -> (i32, i32) {
         self.project(sim.max_progress.into(), sim.max_quality.into())
     }
 
-    /// Credit for the progress that an active Muscle Memory can still add.
     #[inline]
     pub fn muscle_memory(self, effects: Effects) -> i32 {
         if effects.muscle_memory() > 0 {
@@ -127,8 +115,7 @@ impl Terms {
     }
 }
 
-/// What a step changes besides the reduced state. Spent amounts are negative, unlike in the
-/// `ResourceUsage` of the stock solver.
+/// Spent amounts are negative, unlike in the `ResourceUsage` of the stock solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ResourceChange {
     pub(super) reward: i32,
@@ -143,8 +130,7 @@ pub(super) struct ResourceChange {
 }
 
 impl ResourceChange {
-    /// One step in which only turns go down. This also stands for every action that does no more, such
-    /// as a repair.
+    /// Also stands for every action that does no more, such as a repair.
     pub(super) const WAIT: Self = Self {
         reward: 0,
         cp: 0,
@@ -178,7 +164,6 @@ impl ResourceChange {
         }
     }
 
-    /// What the step spends and earns.
     pub(super) fn term(self) -> Term {
         let powers = [
             self.cp.into(),
@@ -190,7 +175,6 @@ impl ResourceChange {
     }
 }
 
-/// The final action can overdraw this many units of durability.
 const OVERDRAWN_UNITS: i32 = 1;
 
 // Powers are signed balances of CP, five-point durability units, waits
@@ -210,7 +194,6 @@ pub(super) fn perfection_index(effects: Effects) -> usize {
         | usize::from(effects.trained_perfection_active()) << 1
 }
 
-/// The part of `budget` that differs between states with the same effects.
 #[derive(Clone, Copy)]
 pub(super) struct Resources<N> {
     pub(super) cp: N,
@@ -253,7 +236,6 @@ impl<N: Number> Resources<N> {
     }
 }
 
-/// The part of `budget` that states with the same effects have in common.
 pub(super) fn held(effects: Effects, k: u8) -> Term {
     // Manipulation cannot restore durability on the last action.
     let ticks = effects.manipulation().min(k.saturating_sub(1));
@@ -261,7 +243,6 @@ pub(super) fn held(effects: Effects, k: u8) -> Term {
         * HEART_AND_SOUL.powi(effects.heart_and_soul_available().into())
 }
 
-/// What a state can spend in `k` steps.
 pub(super) fn budget(state: SimulationState, k: u8) -> Term {
     Resources::from(state).term() * held(state.effects, k)
 }

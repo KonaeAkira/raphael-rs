@@ -19,14 +19,10 @@ use dp_tables::{
 };
 use raphael_sim::{Action, Effects, Settings};
 
-/// The possible levels of `unreliable_quality` that the graph tells apart: none and any. The two
-/// cases of a state are then that the last touch was Normal and that it was Poor.
 pub(super) const UNRELIABLE_LEVELS: UnreliableLevels = UnreliableLevels::NONE_AND_ANY;
 pub(super) const AFTER_NORMAL: u8 = 0;
 pub(super) const AFTER_POOR: u8 = 1;
 
-/// Steps that spend and cover the same and lead to the same nodes are one edge, which is worth as much
-/// as the best of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edge {
     /// An index into `TemplateGraph::changes`.
@@ -50,10 +46,9 @@ impl Edge {
     }
 }
 
-/// The changes of the moves of one node, each with the index of its move.
 type ChangesOfMoves = Vec<(u32, ResourceChange)>;
 
-/// The moves of `node` with their changes. `Edge::changes` counts from the first change of the node.
+/// `Edge::changes` counts from the first change of the node.
 fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
     terms: Terms,
@@ -137,7 +132,6 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     (moves.collect(), changes)
 }
 
-/// The graph of `terms`, and the changes that its edges refer to.
 fn explore(
     setup: &Setup,
     terms: Terms,
@@ -165,7 +159,6 @@ fn explore(
     Ok((graph.finish()?, changes))
 }
 
-/// What the graph and the lookups need to know about the craft.
 pub(super) struct Model {
     pub(super) settings: CheckedSettings,
     pub(super) terms: Terms,
@@ -177,24 +170,18 @@ impl Model {
         Self { settings, terms }
     }
 
-    /// The progress that a state with `effects` and no progress needs besides the bonus of Muscle
-    /// Memory.
     #[inline]
     pub(super) fn progress_needed(&self, effects: Effects) -> i32 {
         i32::from(self.settings.max_progress()) - self.terms.muscle_memory(effects)
     }
 }
 
-/// The graph of a craft, and what the tables with all prices have in common.
 pub(super) struct TemplateGraph {
     pub(super) model: Model,
     pub(super) graph: Graph<Template, Edge>,
-    /// See `Edge::changes`.
     pub(super) changes: Buffer<ResourceChange>,
     pub(super) exact: Shape<Template, Edge>,
-    /// The shape if durability is free. Waste Not only saves durability and prevents some actions, so
-    /// a state without it has every move of the state with it at the same price. Its value is an upper
-    /// bound for both.
+    /// A state without Waste Not has every move at the same price, so its value bounds both.
     pub(super) free_durability: Shape<Template, Edge>,
     /// The memory of these fields without the `NodeMap`.
     pub(super) bytes: usize,
@@ -270,7 +257,7 @@ impl TemplateGraph {
         root
     }
 
-    /// The number of moves if each change is a move of its own. A move with two outcomes counts twice.
+    /// A move with two outcomes counts twice.
     pub(super) fn change_count(&self) -> usize {
         let moves = self.graph.nodes().flat_map(|(_, moves)| moves);
         let counts = moves.map(|outcomes| match outcomes {

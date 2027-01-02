@@ -22,33 +22,28 @@ pub(super) struct StateChange<P> {
     pub progress: u16,
     pub quality: QualityChange,
     pub effects: Effects,
-    /// What the table of a bound needs besides the states.
     pub frozen: Option<P>,
     min_durability_before: u16,
     pub max_durability_after: u16,
 }
 
-/// How an action changes `quality` and `unreliable_quality`.
 #[derive(Clone, Copy)]
 pub(super) struct QualityChange {
     gain: u16,
-    /// `None` without adversarial mode. `unreliable_quality` is then always 0.
+    /// `None` without adversarial mode.
     unreliable: Option<UnreliableChange>,
 }
 
-/// What adversarial mode adds to a `QualityChange`. `u` is the `unreliable_quality` of the state.
+/// `u` is the `unreliable_quality` of the state.
 #[derive(Clone, Copy)]
 struct UnreliableChange {
     /// The quality also increases by `min(u, most_recovered)`.
     most_recovered: u16,
-    /// `u` becomes `loss + earlier * u`, or 0 if that is negative. `loss` is 0 if `earlier` is
-    /// `Kept`, so the result fits in `u16`.
+    /// `u` becomes `loss + earlier * u`, or 0 if that is negative.
     loss: u16,
     earlier: Earlier,
 }
 
-/// What an action does with the `unreliable_quality` from before it. The value is the factor of
-/// that quality.
 #[derive(Clone, Copy)]
 #[repr(i8)]
 enum Earlier {
@@ -58,10 +53,8 @@ enum Earlier {
 }
 
 impl QualityChange {
-    /// `without` is the state after the action if `u` and the quality were 0 before. `with_most` is
-    /// the same if `u` was `u16::MAX`, or `None` without adversarial mode. Return `None` if these
-    /// two states do not fit the form. They are enough, because every action keeps `u`, drops it or
-    /// subtracts it from a new loss.
+    /// `without` starts with `u` and the quality at 0, and `with_most` with `u` at `u16::MAX`.
+    /// Every action keeps `u`, drops it or subtracts it from a new loss, so two states are enough.
     fn find(without: SimulationState, with_most: Option<SimulationState>) -> Option<Self> {
         let gain = without.quality;
         let Some(with) = with_most else {
@@ -87,8 +80,7 @@ impl QualityChange {
         })
     }
 
-    /// Return the `quality` and the `unreliable_quality` after the action. The quality can be above
-    /// `u16::MAX`.
+    /// The quality can be above `u16::MAX`.
     #[inline]
     pub fn apply<N: Number>(self, quality: N, unreliable: N) -> (N, N) {
         let quality = quality + i32::from(self.gain);

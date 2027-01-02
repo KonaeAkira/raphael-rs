@@ -1,7 +1,7 @@
 //! The bounds of the labels that have a number of steps left.
 use super::{
     prices::UNIT,
-    solver::StepBound,
+    solver::RewardInSteps,
     state::{Requirement, Resources},
     template_graph::{AFTER_NORMAL, AFTER_POOR, Places, TemplateGraph, UNRELIABLE_LEVELS},
 };
@@ -15,37 +15,32 @@ use std::num::NonZeroU8;
 use tropical_algebra::{MaxPlus, number::Number};
 use wide::{CmpGt, CmpLt, i32x8};
 
-/// The bounds for the layers of one length, from the first layer to the last. The tables cover
-/// every length below `remaining`, the number of steps left for the labels of the next layer.
+/// The tables cover every length below `remaining`.
 pub struct RemainingLayers<'a> {
-    pub(super) bound: &'a mut StepBound,
+    pub(super) bound: &'a mut RewardInSteps,
     pub(super) remaining: u8,
 }
 
 impl RemainingLayers<'_> {
-    /// Free the part that this layer and the later ones do not read, then the oldest table.
     pub fn free_least_useful(&mut self) -> Option<()> {
-        let bytes = self.bound.prices.bytes();
-        self.bound.prices.shorten_to(self.remaining);
-        if self.bound.prices.bytes() < bytes {
+        let bytes = self.bound.price_tables.bytes();
+        self.bound.price_tables.shorten_to(self.remaining);
+        if self.bound.price_tables.bytes() < bytes {
             return Some(());
         }
         self.bound.free_least_useful()
     }
 
-    /// `written_bytes` is the size of the labels of the earlier layers. If the tables take fewer
-    /// bytes, free the part that this layer and the later ones do not read. If the next length
-    /// needs that part again, filling it writes fewer than `written_bytes`.
+    /// Free what the later layers do not read if filling it again writes fewer bytes.
     pub fn next_layer(&mut self, written_bytes: usize) -> Option<LayerBound<'_>> {
         self.remaining = self.remaining.checked_sub(1)?;
-        if written_bytes > self.bound.prices.bytes() {
+        if written_bytes > self.bound.price_tables.bytes() {
             // A child of these labels has fewer than `remaining` steps left.
-            self.bound.prices.shorten_to(self.remaining);
+            self.bound.price_tables.shorten_to(self.remaining);
         }
         Some(self.current())
     }
 
-    /// The bound that `next_layer` returned last, with the tables that are left.
     pub fn current(&self) -> LayerBound<'_> {
         LayerBound {
             bound: self.bound,
@@ -54,23 +49,21 @@ impl RemainingLayers<'_> {
     }
 }
 
-/// The bound for labels that have `remaining` steps left. `StepBound::prepare` has extended the
-/// tables to every shorter length.
+/// `RewardInSteps::prepare` has extended the tables to every length below `remaining`.
 #[derive(Clone, Copy)]
 pub struct LayerBound<'a> {
-    pub(super) bound: &'a StepBound,
+    pub(super) bound: &'a RewardInSteps,
     remaining: NonZeroU8,
 }
 
 pub enum Child<'a> {
-    /// No steps are left after this child.
     Last,
     Unfinished(ChildBound<'a>),
 }
 
 #[derive(Clone, Copy)]
 pub struct ChildBound<'a> {
-    bound: &'a StepBound,
+    bound: &'a RewardInSteps,
     steps_left: NonZeroU8,
 }
 
@@ -83,11 +76,10 @@ impl<'a> LayerBound<'a> {
         self.bound.requirement()
     }
 
-    pub fn chosen_work(self) -> CellUpdates {
-        self.bound.chosen_work
+    pub fn spent_work(self) -> CellUpdates {
+        self.bound.spent_work
     }
 
-    /// Return `None` if fewer than `steps` steps are left.
     #[inline]
     pub fn after(self, steps: NonZeroU8) -> Option<Child<'a>> {
         let left = self.remaining.get().checked_sub(steps.get())?;
@@ -100,16 +92,13 @@ impl<'a> LayerBound<'a> {
     }
 }
 
-/// The nodes for the two cases of the states with the same effects.
 struct Cases {
     normal: Places,
-    /// `None` if the graph has no node for the Poor case. Without adversarial mode that is always
-    /// so.
+    /// Always `None` without adversarial mode.
     poor: Option<Places>,
 }
 
 impl Cases {
-    /// Return `None` if the graph has no node for the Normal case.
     fn find(graph: &TemplateGraph, effects: Effects) -> Option<Self> {
         Some(Self {
             normal: graph.find(effects, AFTER_NORMAL)?,
@@ -119,9 +108,7 @@ impl Cases {
         })
     }
 
-    /// The smaller value of the cases of each state. `value` gets the quality that the case has
-    /// earned, and is negative if the case excludes the state. The cases are those of
-    /// `UnreliableLevels::cases` for `UNRELIABLE_LEVELS`.
+    /// The cases are those of `UnreliableLevels::cases` for `UNRELIABLE_LEVELS`.
     #[inline]
     fn least(&self, states: &States, value: impl Fn(Places, i32x8) -> i32x8) -> i32x8 {
         let normal = value(self.normal, states.quality + states.unreliable_quality);
@@ -152,7 +139,7 @@ impl<'a> BoundTable for LayerBound<'a> {
         let Child::Unfinished(child) = self.after(steps)? else {
             return None;
         };
-        let graph = &self.bound.prices.graph;
+        let graph = &self.bound.price_tables.graph;
         Some(Frozen {
             child,
             nodes: Cases::find(graph, effects)?,
@@ -166,12 +153,11 @@ impl FrozenBound for Frozen<'_> {
     /// `freeze` returns `None` if no steps are left, so a finished child is too short.
     const FINISHED: Finished = Finished::Drop;
 
-    /// Negative if a table excludes the state. Otherwise the smallest difference between the value
-    /// of a table and the reward that is still needed, in units of `1 / UNIT`.
+    /// Negative if a table excludes the state. In units of `1 / UNIT`.
     #[inline]
     fn upper(&self, states: States) -> i32x8 {
         let ChildBound { bound, steps_left } = self.child;
-        let model = &bound.prices.graph.model;
+        let model = &bound.price_tables.graph.model;
         let k = steps_left.get();
         let quality = i32x8::splat(model.settings.max_quality().into());
         let progress = (i32x8::splat(self.progress_needed) - states.progress).at_least(0);
@@ -181,7 +167,7 @@ impl FrozenBound for Frozen<'_> {
             let demand = demand.to_array();
             let target = reward * UNIT;
             let mut excess = i32x8::MAX;
-            for table in bound.prices.newest_first() {
+            for table in bound.price_tables.newest_first() {
                 let bounds = table.bounds(k, places);
                 let values = i32x8::new(bounds.cells_x8(demand));
                 let MaxPlus(upper) = MaxPlus(values) * table.credit(resources, self.effects, k);
@@ -201,10 +187,9 @@ impl ChildBound<'_> {
         self.steps_left
     }
 
-    /// Whether every table allows a macro through `state` that reaches max quality.
     #[inline]
     pub fn allows(self, state: SimulationState) -> bool {
-        let graph = &self.bound.prices.graph;
+        let graph = &self.bound.price_tables.graph;
         let allows = |(unreliable_level, more): (u8, i32)| {
             (graph.find(state.effects, unreliable_level)).is_none_or(|places| {
                 self.places_allow(places, state, i32::from(state.quality) + more)
@@ -217,13 +202,13 @@ impl ChildBound<'_> {
     #[inline]
     fn places_allow(self, places: Places, state: SimulationState, earned: i32) -> bool {
         let k = self.steps_left.get();
-        let model = &self.bound.prices.graph.model;
+        let model = &self.bound.price_tables.graph.model;
         let progress = model.progress_needed(state.effects) - i32::from(state.progress);
         let (demand, reward) = model.terms.project(
             progress.max(0),
             (i32::from(model.settings.max_quality()) - earned).max(0),
         );
-        (self.bound.prices.newest_first())
+        (self.bound.price_tables.newest_first())
             .all(|table| table.upper(state, k, places, demand) >= reward * UNIT)
     }
 }

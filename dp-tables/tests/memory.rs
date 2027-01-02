@@ -3,7 +3,7 @@
 //! allocated more, it prints the lines that hold the memory.
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Encoding, FourPoints, Graph, GraphBuilder, MoveStorage,
-    Outcomes, Points, Scratch, all, from_root, memory::MemoryBudget, one_if,
+    Outcomes, Points, Scratch, all, done_if, from_root, memory::MemoryBudget,
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::{
@@ -253,7 +253,7 @@ impl Case {
                     moves.best(|a| {
                         let left = left - a.edge.cost;
                         let missing = missing.saturating_sub(a.edge.cover);
-                        a.gain * (value(a.to, left, missing) + one_if(missing.is_zero()))
+                        a.gain * (value(a.to, left, missing) + done_if(missing.is_zero()))
                     })
                 },
             )

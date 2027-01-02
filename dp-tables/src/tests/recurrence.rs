@@ -1,5 +1,5 @@
 use super::*;
-use crate::{all, from_root, one, one_if};
+use crate::{all, done_if, from_root, one};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn check_plan<C: Encoding>(
@@ -62,7 +62,7 @@ fn exact_spending_preserves_packed_moves_and_every_bound_when_rescored() {
                     let left = budget.require(a.edge.needs) - a.edge.spends;
                     let missing = need.saturating_sub(a.edge.covers);
                     let finish = left.is_zero() & missing.is_zero() & a.edge.ends;
-                    a.gain * (best(a.to, left, missing) + one_if(finish))
+                    a.gain * (best(a.to, left, missing) + done_if(finish))
                 })
             })
             .unwrap();
@@ -121,7 +121,7 @@ fn a_refund_requires_a_falling_key_and_reuses_the_rule_at_each_resolution() {
                     calls.fetch_add(1, Ordering::Relaxed);
                     let left = budget.require(a.edge.needs) - a.edge.spends;
                     let missing = need.saturating_sub(a.edge.covers);
-                    a.gain * (best(a.to, left, missing) + one_if(missing.is_zero() & a.edge.ends))
+                    a.gain * (best(a.to, left, missing) + done_if(missing.is_zero() & a.edge.ends))
                 })
             })
     };
@@ -214,7 +214,7 @@ fn a_rule_cannot_redirect_an_edge_or_test_another_position() {
             .max_plus(|moves, b, d, value| {
                 moves.best(|a| {
                     let test = (b - spend).is_zero() & d.saturating_sub(cover).is_zero();
-                    a.gain * (value(child, b - 1, d.saturating_sub(1)) + one_if(test))
+                    a.gain * (value(child, b - 1, d.saturating_sub(1)) + done_if(test))
                 })
             });
         assert_eq!(result.err(), Some(Refusal::InvalidRule { node: 0 }.into()));
@@ -261,7 +261,7 @@ fn exact_completion_rejects_a_nonzero_offset() {
             moves.best(|a| {
                 let left = b - 1;
                 let need = d.saturating_sub(1);
-                a.gain * (value(a.to, left, need) + one_if(left.is_zero() & need.is_zero()))
+                a.gain * (value(a.to, left, need) + done_if(left.is_zero() & need.is_zero()))
             })
         });
     assert_eq!(result.err(), Some(Refusal::KeyWithExactBudget.into()));
@@ -277,7 +277,7 @@ fn an_empty_row_keeps_its_completion_rule() {
         .max_plus(|moves, b, d, value| {
             moves.best(|a| {
                 let left = b - 1;
-                a.gain * (value(a.to, left, d) + one_if(left.is_zero() & d.is_zero()))
+                a.gain * (value(a.to, left, d) + done_if(left.is_zero() & d.is_zero()))
             })
         })
         .unwrap();
@@ -313,7 +313,7 @@ fn mixed_lanes_distinguish_missing_positions_from_impossible_walks() {
         .max_plus(|moves, b, d, value| {
             moves.best(|a| {
                 let need = d.saturating_sub(1);
-                a.gain * (value(a.to, b - 1, need) + one_if(need.is_zero()))
+                a.gain * (value(a.to, b - 1, need) + done_if(need.is_zero()))
             })
         })
         .unwrap()
@@ -388,7 +388,7 @@ fn exact_spending_does_not_need_a_demand() {
         .max_plus(|moves, amount, change| {
             moves.best(|a| {
                 let left = amount - *a.edge;
-                a.gain * (change((), left) + one_if(left.is_zero()))
+                a.gain * (change((), left) + done_if(left.is_zero()))
             })
         })
         .unwrap()
@@ -417,7 +417,7 @@ fn a_free_move_can_finish_at_a_goal_node() {
         .budget(0)
         .fill_order(|n, b| b + n)
         .max_plus(|moves, b, distance| {
-            moves.best(|a| a.gain * (distance(a.to, b - 0) + one_if(a.to == 0)))
+            moves.best(|a| a.gain * (distance(a.to, b - 0) + done_if(a.to == 0)))
         })
         .unwrap()
         .layout(&scratch(&stop))

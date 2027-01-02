@@ -1,6 +1,6 @@
 //! Bounds on the progress of a craft with exact durability and effects. The graph leaves out
 //! quality, which only removes constraints.
-use super::{DEFAULT_HORIZON, NODE_LIMIT, step_bound::Verdict};
+use super::{DEFAULT_HORIZON, NODE_LIMIT, reward_in_steps::Verdict};
 use crate::{
     AtomicFlag,
     actions::{ActionCombo, FULL_SEARCH_ACTIONS, use_action_combo},
@@ -38,18 +38,14 @@ impl Node {
     }
 }
 
-/// What an action does to the parts of a craft that are not in a `Node`.
 #[derive(Clone, Copy, PartialEq)]
 struct Edge {
     steps: u8,
     progress: u16,
-    /// Negative if the action restores CP.
     cp: i32,
 }
 
-/// How actions and crafts look to `check_progress`: CP is the budget and progress is the demand.
-///
-/// The simulator can restore less CP than an action gives, so a craft never has more than its budget.
+/// The simulator can limit a refund of CP, so a craft never has more than its budget.
 struct CpTerms;
 
 impl CpTerms {
@@ -72,12 +68,10 @@ impl CpTerms {
     }
 }
 
-/// How actions and crafts look to `ProgressInSteps`: steps are the budget, and progress is the score.
 /// The table does not limit CP. Actions pay for it with progress instead.
 #[derive(Clone, Copy)]
 struct StepTerms {
-    /// The progress for one CP. Each price gives an upper bound, because a craft gets the same price
-    /// for its CP as its actions pay.
+    /// Any price gives an upper bound, because the craft gets the same price for its CP.
     cp_prices: [i32; 4],
 }
 
@@ -99,7 +93,6 @@ impl StepTerms {
     }
 }
 
-/// The actions of a craft with its full durability. Both questions read this graph.
 pub(super) struct ProgressGraph {
     settings: CraftSettings,
     graph: Graph<Node, Edge>,
@@ -152,7 +145,6 @@ impl ProgressGraph {
         })
     }
 
-    /// `Excluded` if no macro of any length finishes the craft, at any quality.
     pub(super) fn check_progress(
         &self,
         stop: &AtomicFlag,
@@ -170,12 +162,11 @@ impl ProgressGraph {
         stats.bound_values = stats.bound_values.saturating_add(values);
         Ok(match answer {
             MayHaveWalk::Yes => Verdict::Unknown,
-            MayHaveWalk::No(_) => Verdict::Excluded,
+            MayHaveWalk::No(_) => Verdict::Impossible,
         })
     }
 }
 
-/// Upper bounds on the progress that a craft can still make in a number of steps.
 pub(super) struct ProgressInSteps {
     target: u16,
     terms: StepTerms,
@@ -218,7 +209,6 @@ impl ProgressInSteps {
         })
     }
 
-    /// One upper bound for each price, or `None` if the table does not cover the state.
     fn upper(&self, state: SimulationState, steps: u8) -> Option<[i32; 4]> {
         let Bound::AtMost(scores) = self.table.bound(StepTerms::craft(state, steps)) else {
             return None;
@@ -385,7 +375,7 @@ mod tests {
         for (target, expected) in [
             (240, Verdict::Unknown),
             (360, Verdict::Unknown),
-            (361, Verdict::Excluded),
+            (361, Verdict::Impossible),
         ] {
             s.simulator_settings.max_progress = target;
             assert_eq!(verdict(s), expected);

@@ -5,8 +5,8 @@ use crate::{
     tropical::{
         CraftSettings, Statistics,
         horizon::{
+            reward_in_steps::{Requirement, RewardInSteps},
             settings::WasteNotRule,
-            step_bound::{Requirement, StepBound},
         },
         layer::{QueuedLayer, pruned},
         tests::settings,
@@ -83,7 +83,7 @@ fn expansion_matches_the_simulator() {
         let settings = HorizonSettings::new(CraftSettings::new(settings).unwrap());
         let mut stats = Statistics::default();
         let mut bound =
-            StepBound::without_contour(settings, requirement, &stop, &mut stats).unwrap();
+            RewardInSteps::without_contour(settings, requirement, &stop, &mut stats).unwrap();
         let mut layers = bound
             .prepare(11.try_into().unwrap(), &stop, &mut stats)
             .unwrap();

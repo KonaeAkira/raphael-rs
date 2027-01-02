@@ -29,7 +29,7 @@
 //! ```
 //!
 //! `+` chooses the better alternative. `*` adds the reward of a move to the value of its
-//! continuation. [one] allows stopping with no further reward. With a demand, add [one_if]
+//! continuation. [one] allows stopping with no further reward. With a demand, add [done_if]
 //! to the continuation to say when the walk can end on that move.
 //!
 //! ```compile_fail
@@ -231,8 +231,8 @@ impl From<bool> for Finish<false> {
 pub struct Stop<const EXACT: bool>(Finish<EXACT>);
 
 /// End on this outcome when the remaining demand and any exact spending test are satisfied.
-/// With no demand, use `one_if(left.is_zero())` or a fixed condition such as `one_if(a.to == goal)`.
-pub fn one_if<const EXACT: bool>(finish: impl Into<Finish<EXACT>>) -> Stop<EXACT> {
+/// With no demand, use `done_if(left.is_zero())` or a fixed condition such as `done_if(a.to == goal)`.
+pub fn done_if<const EXACT: bool>(finish: impl Into<Finish<EXACT>>) -> Stop<EXACT> {
     Stop(finish.into())
 }
 

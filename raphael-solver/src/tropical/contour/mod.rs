@@ -1,11 +1,11 @@
 //! Exact all-length optimization, also for crafts that must reach max quality.
 //! Each pass expands a limited number of labels per length. The others wait for the next pass.
-mod beam;
 mod expand;
 mod pareto_front;
 mod progress;
 pub(super) mod quality_bound;
 mod search_queue;
+mod solver;
 
 #[cfg(test)]
 use std::cmp::Reverse;
@@ -32,16 +32,15 @@ use crate::{
     },
     utils::ScopedTimer,
 };
-use beam::Beam;
 use dp_tables::{
-    BuildError, Graph, Recurrence, Transition,
+    BuildError, Graph, Recurrence, Transition, done_if,
     memory::{Buffer, MemoryBudget, OutOfMemory},
-    one_if as done_if,
 };
 use pareto_front::SortEntry;
 use progress::Breakpoints;
 pub(super) use quality_bound::QualityBound;
 use quality_bound::{PooledEdge, RootBound};
+use solver::ContourSolver;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
@@ -71,14 +70,14 @@ fn solve(
     context: &SolveContext<'_>,
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
-    let quality = context.quality_bound(stats)?;
-    let mut beam = Beam::from_root(context, quality)?;
-    let mut width = beam.initial_width();
-    while beam.has_waiting_labels() {
-        beam.search_pass(width, stats)?;
+    let quality = context.get_or_build_quality_bound(stats)?;
+    let mut solver = ContourSolver::from_root(context, quality)?;
+    let mut width = solver.initial_width();
+    while solver.has_waiting_labels() {
+        solver.search_pass(width, stats)?;
         width = width.saturating_mul(TWICE);
     }
-    Ok(beam.best_finish)
+    Ok(solver.best_finish)
 }
 
 pub(super) fn best_at_any_length(
@@ -94,8 +93,7 @@ pub(super) fn best_at_any_length(
     best.ok_or(SolverException::NoSolution)
 }
 
-/// A search holds millions of labels. The fields of the state are stored directly, because
-/// `SimulationState` ends in padding that would make a label 40 bytes.
+/// `SimulationState` ends in padding that would make a label 40 bytes, so its fields are separate.
 #[derive(Clone, Copy)]
 struct Label {
     effects: Effects,
@@ -107,11 +105,9 @@ struct Label {
     unreliable_quality: u16,
     duration: u16,
     upper: u16,
-    /// `None` for the initial state, which has no parent.
     action: Option<ActionCombo>,
 }
 
-/// The fields of a `Label` with the state as one value.
 struct LabelFields {
     state: SimulationState,
     duration: u16,
@@ -140,8 +136,6 @@ impl PendingLabel for Label {
 
     type Rule = RootBound;
 
-    /// `group_by_effects` allocates an entry and a `u32`. Later `undominated` has the entries and
-    /// the indices that it returns.
     const INDEX_BYTES: usize = size_of::<SortEntry>() + size_of::<u32>();
 
     fn prune(
@@ -199,7 +193,6 @@ impl Label {
         (EffectsKey::new(self.effects), self.progress)
     }
 
-    /// A pass expands the labels with the highest ranks. The others wait.
     fn rank(&self) -> u64 {
         sort_key([self.upper, self.quality, self.cp, reversed(self.duration)])
     }
@@ -209,8 +202,7 @@ impl Label {
 enum Steps {
     Same(RootBound),
     /// Any finish of the longer label also works from the shorter one. It then gives at least the
-    /// same quality in fewer steps, so the durations do not matter. The term of the shorter label
-    /// has the shortest duration, so it can also be compared with a term for `Same`.
+    /// same quality in fewer steps, so the durations do not matter.
     Fewer,
 }
 
@@ -222,7 +214,6 @@ impl Label {
     // The final quality of any suffix is min(quality + b, best_quality + a), where
     // a and b depend only on the suffix, or `u16::MAX` if that is less. If both qualities
     // are greater then the final quality is greater, unless both reach max quality.
-    /// A label is not needed if the term of another label with the same key dominates its term.
     fn term(self, steps: Steps) -> Monomial<4> {
         TermFields {
             cp: self.cp,
@@ -436,7 +427,10 @@ mod stellar {
                 let mut stats = Statistics::default();
                 let mut context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let bound = context.quality_bound(&mut stats).unwrap().table();
+                let bound = context
+                    .get_or_build_quality_bound(&mut stats)
+                    .unwrap()
+                    .table();
                 let value = exact(&settings, SimulationState::new(sim), bound);
                 quality_bound::for_each_table(&settings, |table| {
                     assert_eq!(value, exact(&settings, SimulationState::new(sim), table));
@@ -496,25 +490,25 @@ mod stellar {
                 let mut stats = Statistics::default();
                 let context =
                     SolveContext::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-                let quality = context.quality_bound(&mut stats).unwrap();
+                let quality = context.get_or_build_quality_bound(&mut stats).unwrap();
                 let Some(best) = exact(&settings, SimulationState::new(sim), quality.table())
                 else {
                     continue;
                 };
                 for (first, forget) in (1..5).flat_map(|first| [(first, false), (first, true)]) {
-                    let mut beam = Beam::from_root(&context, quality).unwrap();
+                    let mut solver = ContourSolver::from_root(&context, quality).unwrap();
                     for width in first.. {
                         let width = NonZeroUsize::new(width).unwrap();
-                        beam.search_pass(width, &mut stats).unwrap();
-                        while forget && beam.forget_expanded().is_some() {}
-                        let found = beam.best_finish.as_ref();
+                        solver.search_pass(width, &mut stats).unwrap();
+                        while forget && solver.forget_expanded().is_some() {}
+                        let found = solver.best_finish.as_ref();
                         let optimal = found.is_some_and(|x| x.score.rank(sim.max_quality) == best);
-                        if !beam.has_waiting_labels() {
+                        if !solver.has_waiting_labels() {
                             break;
                         }
                         improved += usize::from(!optimal);
                     }
-                    let winner = beam.best_finish.unwrap();
+                    let winner = solver.best_finish.unwrap();
                     assert_eq!(winner.score.rank(sim.max_quality), best);
                     assert!(crate::tropical::solve_context::replay_valid(
                         context.settings(),

@@ -8,13 +8,11 @@ use wide::i32x8;
 // `StateBlock::kept` has one bit for each action.
 const _: () = assert!(FULL_SEARCH_ACTIONS.len() < 64);
 
-/// Up to `LEN` states with the same effects, and the actions kept for each state.
 pub(super) struct StateBlock {
     states: States,
     pub kept: [u64; Self::LEN],
 }
 
-/// Up to `StateBlock::LEN` states with the same effects, one array per field.
 #[derive(Clone, Copy)]
 pub(super) struct States {
     /// After an action, this is negative for a state that cannot pay for it.
@@ -49,7 +47,6 @@ impl States {
 impl StateBlock {
     pub const LEN: usize = 8;
 
-    /// Replace `blocks` with the states of `run`. All of `actions` are kept at first.
     pub fn fill<L, P>(
         blocks: &mut Vec<Self>,
         run: &[L],
@@ -78,7 +75,6 @@ impl StateBlock {
         }
     }
 
-    /// The indices of the kept actions for each state.
     pub fn kept_actions(blocks: &[Self]) -> impl Iterator<Item = impl Iterator<Item = usize>> {
         blocks.iter().flat_map(|block| block.kept).map(|mut kept| {
             std::iter::from_fn(move || {

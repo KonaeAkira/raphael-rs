@@ -28,19 +28,18 @@ threads.
 
 ## Reading a rule
 
-The crafting solvers import `dp_tables::{Transition, one_if as done_if}`.
 Each `Transition { to, edge, gain }` describes one possible outcome.
 The edge carries the caller's data. The gain stands for the score the
 caller supplies later with `earns`. In max-plus arithmetic `*` adds
 scores and `+` chooses the larger score. The other examples abbreviate
-`dp_tables` as `dp` and use `one` and `one_if` directly.
+`dp_tables` as `dp`.
 
 | Expression | Meaning |
 | --- | --- |
 | `moves.best(\|a\| ...)` | Maximize over the node's moves. A paired move contributes its worse outcome. |
 | `a.gain * rest` | Add this outcome's score to the value of the continuation. |
 | `next(a.to, left, need)` | Read the destination with this remaining budget and demand. |
-| `+ one_if(finish)` | Also allow a walk to end on this outcome with zero additional score. |
+| `+ done_if(finish)` | Also allow a walk to end on this outcome with zero additional score. |
 | `one() + moves.best(...)` | Allow stopping before taking a move, even at a node with no moves. |
 | `budget.require(n) - spent` | Require at least `n` before the move and deduct `spent`. A negative spend is a refund. |
 | `need.saturating_sub(amount)` | Reduce the demand, flooring it at zero. |
@@ -53,7 +52,7 @@ or a Boolean from the edge. Rust's `&&` would require a runtime `bool`.
 
 [The Tropical solver](../raphael-solver/src/tropical/mod.rs) gives
 one context both rules. First look for the shortest macro that reaches
-max quality. If Horizon hands the craft back, search all lengths with
+max quality. If Horizon gives up, search all lengths with
 Contour. Replay the winning macro in the simulator.
 
 ```rust
@@ -65,9 +64,13 @@ let mut context = SolveContext::with_bounds(
     contour::quality_with_cp_and_durability,
 )?;
 let stats = &mut self.last_solve_runtime_stats;
-let winner = match horizon::shortest_at_max_quality(&context, stats)? {
-    HorizonResult::Solved(solution) => solution,
-    HorizonResult::Handoff => contour::best_at_any_length(&mut context, stats)?,
+let winner = match horizon::shortest_at_max_quality(&context, stats) {
+    Ok(solution) => solution,
+    Err(NoAnswer::GaveUp(reason)) => {
+        log::info!("Horizon gave up: {reason:?}");
+        contour::best_at_any_length(&mut context, stats)?
+    }
+    Err(NoAnswer::Failed(error)) => return Err(error),
 };
 let actions = context.replay(winner)?;
 ```
@@ -80,27 +83,30 @@ releases its private tables, Contour can retry a failed allocation.
 ### 1. Horizon
 
 [Horizon](../raphael-solver/src/tropical/horizon/mod.rs) tries lengths
-in increasing order. Before each attempt it decides whether to switch
-to Contour. It skips lengths ruled out by the price tables. At the first
-length that works, the fastest finish wins.
+in increasing order. Before each attempt it decides whether to build
+Contour's bound. It gives up if that bound rules out max quality, or if
+the search stalls with it. It skips lengths ruled out by the price
+tables. At the first length that works, the fastest finish wins.
 
 ```rust
-fn solve(&mut self, stats: &mut Statistics) -> Result<HorizonResult, SolverException> {
+fn solve(&mut self, stats: &mut Statistics) -> Result<Solution, NoAnswer> {
     let mut previous = None;
     for steps in self.bound.candidate_lengths() {
-        if self.should_switch_to_contour(steps, previous.take(), stats)? {
-            break;
+        let quality_bound = self.prepare_quality_bound(steps, previous, stats)?;
+        if quality_bound.is_some_and(|bound| !bound.root_may_reach_max_quality()) {
+            return Err(Reason::MaxQualityOutOfReach.into());
         }
-        if self.prices_rule_out(steps, stats)? {
+        if self.check_length(steps, stats)? == Verdict::Impossible {
+            previous = None;
             continue;
         }
-        match self.fastest_finish(steps, stats)? {
-            AtLength::Fastest(winner) => return Ok(HorizonResult::Solved(winner)),
+        match self.fastest_finish(steps, quality_bound, stats)? {
+            AtLength::Fastest(winner) => return Ok(winner),
+            AtLength::Stalled => return Err(Reason::SearchStalled.into()),
             AtLength::Exhausted(counts) => previous = Some(counts),
-            AtLength::Handoff => break,
         }
     }
-    Ok(HorizonResult::Handoff)
+    Err(Reason::NoLengthLeft.into())
 }
 ```
 
@@ -111,7 +117,7 @@ exhausted, so a faster macro at that length can still win.
 #### Record the transitions
 
 Usually the demand is progress and the reward is quality. Horizon can
-also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/step_bound/state.rs)
+also demand quality and maximize progress. The [projection](../raphael-solver/src/tropical/horizon/reward_in_steps/state.rs)
 chooses which quantity to subtract from the demand. The same recurrence
 handles both choices.
 
@@ -134,7 +140,7 @@ pub(super) fn reward_in_exact_steps(
 }
 ```
 
-[Horizon's graph](../raphael-solver/src/tropical/horizon/step_bound/template_graph.rs)
+[Horizon's graph](../raphael-solver/src/tropical/horizon/reward_in_steps/template_graph.rs)
 groups different ways of taking a step. All tables at different prices
 can share the resulting layout.
 
@@ -181,7 +187,7 @@ transitions. Each table owns its weights and cells.
 
 #### Read eight bounds
 
-[Horizon](../raphael-solver/src/tropical/horizon/step_bound/remaining_steps.rs) resolves
+[Horizon](../raphael-solver/src/tropical/horizon/reward_in_steps/remaining_steps.rs) resolves
 places for the two layouts and each possible loss when it freezes the
 lookup. One place can be reused across prices within its layout.
 
@@ -261,18 +267,18 @@ fn solve(
     context: &SolveContext<'_>,
     stats: &mut Statistics,
 ) -> Result<Option<Solution>, SolverException> {
-    let quality = context.quality_bound(stats)?;
-    let mut beam = Beam::from_root(context, quality)?;
-    let mut width = beam.initial_width();
-    while beam.has_waiting_labels() {
-        beam.search_pass(width, stats)?;
+    let quality = context.get_or_build_quality_bound(stats)?;
+    let mut solver = ContourSolver::from_root(context, quality)?;
+    let mut width = solver.initial_width();
+    while solver.has_waiting_labels() {
+        solver.search_pass(width, stats)?;
         width = width.saturating_mul(TWICE);
     }
-    Ok(beam.best_finish)
+    Ok(solver.best_finish)
 }
 ```
 
-In each [beam pass](../raphael-solver/src/tropical/contour/beam.rs)
+In each [pass](../raphael-solver/src/tropical/contour/solver.rs)
 the best finish so far sets the score to beat.
 
 ```rust
@@ -295,7 +301,7 @@ pub fn search_pass(
 }
 ```
 
-`Beam::expand` passes the bound to [the expansion](../raphael-solver/src/tropical/contour/expand.rs).
+`ContourSolver::expand` passes the bound to [the expansion](../raphael-solver/src/tropical/contour/expand.rs).
 For an unfinished macro, the expansion uses the batch lookup if available
 and `self.quality_bound.upper(state)` otherwise. It keeps the smaller of
 the parent's and child's bounds. A completed macro uses its simulated
@@ -408,7 +414,7 @@ representation.
 A node needs no state besides the remaining amount. Every coin costs
 its face value and scores −1. The maximum score is the negative of
 the fewest coins. An amount of zero is already solved before taking a
-coin. `one_if` below allows stopping only **after** a move.
+coin. `done_if` below allows stopping only **after** a move.
 
 ```rust
 let graph = Graph::explore((), 1, &memory, stop, |(), out| {
@@ -421,7 +427,7 @@ let plan = dp::all(&graph)
     .max_plus(|moves, amount, change| {
         moves.best(|a| {
             let left = amount - *a.edge;
-            a.gain * (change((), left) + one_if(left.is_zero()))
+            a.gain * (change((), left) + done_if(left.is_zero()))
         })
     })?
     .layout(&scratch)?
@@ -447,7 +453,7 @@ let plan = dp::all(&graph)
         moves.best(|a| {
             let left = cash - a.edge.price;
             let need = need.saturating_sub(a.edge.protein);
-            a.gain * (taste((), left, need) + one_if(need.is_zero()))
+            a.gain * (taste((), left, need) + done_if(need.is_zero()))
         })
     })?
     .layout(&scratch)?
@@ -511,7 +517,7 @@ let plan = dp::from_root(&graph)
     .max_plus(|moves, b, similarity| {
         moves.best(|a| {
             let done = a.to == (0, 0);
-            a.gain * (similarity(a.to, b - 0) + one_if(done))
+            a.gain * (similarity(a.to, b - 0) + done_if(done))
         })
     })?
     .layout(&scratch)?
@@ -578,7 +584,7 @@ let table = dp::all(&graph)
     .max_plus(|moves, drops, solve| {
         moves.best(|a| {
             let done = a.to.1 == 0;
-            a.gain * (solve(a.to, drops - 1) + one_if(done))
+            a.gain * (solve(a.to, drops - 1) + done_if(done))
         })
     })?
     .layout(&scratch)?
@@ -613,7 +619,7 @@ let plan = dp::all(&graph)
     .max_plus(|moves, time, arrive| {
         moves.best(|a| {
             let done = a.to.0 == goal;
-            a.gain * (arrive(a.to, time - *a.edge) + one_if(done))
+            a.gain * (arrive(a.to, time - *a.edge) + done_if(done))
         })
     })?
     .layout(&scratch)?

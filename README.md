@@ -106,7 +106,7 @@ lengths and search frontiers are discarded.
 Both searches fill their tables with the same
 [update](dp-tables/src/fill.rs). In `best + child * edge`, multiplication
 adds the edge's value to the child's score and addition keeps the better
-alternative. [Horizon](raphael-solver/src/tropical/horizon/step_bound/mod.rs) prices CP, durability
+alternative. [Horizon](raphael-solver/src/tropical/horizon/reward_in_steps/mod.rs) prices CP, durability
 and turns available for repairs. [Contour](raphael-solver/src/tropical/contour/quality_bound/mod.rs)
 puts CP and durability into one budget and uses saturating addition for
 quality.

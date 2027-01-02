@@ -16,14 +16,12 @@ use std::{
 };
 use tropical_algebra::pareto_front::ParetoFront;
 
-/// Labels in the groups of a `Layer`, each sorted by `Label::key`. The groups are separate, so that
-/// each step copies only a few of them at a time.
+/// The groups are separate, so that each step copies only a few of them at a time.
 #[derive(Default)]
 pub(super) struct SortedLabels {
     groups: [Buffer<Label>; GROUPS],
 }
 
-/// Borrowed labels, sorted by `Label::key`.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Sorted<'a>(&'a [Label]);
 
@@ -81,9 +79,7 @@ impl SortedLabels {
         self.groups.iter().all(|group| group.is_empty())
     }
 
-    /// Return the `width` best labels and the others. A group is moved if all of its labels go to the
-    /// same side. Otherwise neither side keeps the memory of the group, which is often much larger
-    /// than the best labels. The choice does not depend on the order of labels with the same key.
+    /// The choice does not depend on the order of labels with the same key.
     fn split(
         self,
         width: NonZeroUsize,
@@ -112,8 +108,7 @@ impl SortedLabels {
         let better = better.iter().filter(|&&x| x > rank).count();
         drop(ranks);
         // No two labels have the same rank, key and durability, because one of them would dominate
-        // the other. The key begins with the group, so all ties of a group come before those of the
-        // next one.
+        // the other. The key begins with the group, so the ties of each group are consecutive.
         let tie = |label: &Label| (label.key(), label.durability);
         let mut worse = [0; GROUPS];
         let mut ties: [Buffer<_>; GROUPS] = Default::default();
@@ -171,7 +166,6 @@ impl SortedLabels {
     }
 }
 
-/// Remove the labels that a label of `dominating` dominates. Both are sorted by `Label::key`.
 fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: Steps) {
     debug_assert!(labels.is_sorted_by_key(Label::key));
     let mut rest = dominating.as_slice();
@@ -191,7 +185,7 @@ fn remove_dominated(dominating: Sorted<'_>, labels: &mut Buffer<Label>, steps: S
     });
 }
 
-/// `old` and `new` are sorted by `Label::key`.
+/// Both are sorted by `Label::key`.
 fn merge_group(
     old: &[Label],
     new: &[Label],
@@ -209,8 +203,6 @@ fn merge_group(
     Ok(merged)
 }
 
-/// Return the labels that `score_to_beat` allows and no other label dominates. `waiting` holds the
-/// labels of this depth that earlier passes did not expand.
 fn into_sources(
     queued: QueuedLayer<Label>,
     waiting: SortedLabels,
@@ -236,8 +228,7 @@ fn into_sources(
         });
         (std::mem::take(&mut waiting[i]), expanded)
     });
-    // An earlier pass compared the waiting labels with each other and with the labels that were
-    // expanded before this pass, so only `last` and the new labels can dominate them.
+    // The waiting labels were already compared with each other and with the older expanded ones.
     let groups = layer.map_groups(older, threads, |new, (mut old, [last, same, shorter])| {
         let new = new.take();
         let memory = new.memory();
@@ -263,7 +254,6 @@ fn into_sources(
     Ok(SortedLabels { groups })
 }
 
-/// Add empty rows until `rows` has the index `row`.
 fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
     rows.try_reserve((row + 1).saturating_sub(rows.len()))?;
     // This loop makes formal verification easier than `resize_with` does.
@@ -275,9 +265,7 @@ fn grow<T: Default>(rows: &mut Vec<T>, row: usize) -> Result<(), OutOfMemory> {
 
 #[derive(Default)]
 struct Expanded {
-    /// The labels of each depth, or an empty row if they were freed.
     rows: Vec<Arc<SortedLabels>>,
-    /// The depth and the labels of the last call of `add`.
     last: (u16, Arc<SortedLabels>),
 }
 
@@ -303,7 +291,6 @@ impl Expanded {
         Ok(sources)
     }
 
-    /// Free the row of the least depth. Return `None` if this would free no memory.
     fn free_first(&mut self) -> Option<()> {
         let (_, last) = &self.last;
         let mut rows = self.rows.iter_mut();
@@ -321,7 +308,6 @@ impl Expanded {
 }
 
 pub(super) struct SearchQueue {
-    /// The labels of each depth that no pass has expanded yet.
     waiting: Vec<SortedLabels>,
     expanded: Expanded,
     memory: MemoryBudget,
@@ -336,9 +322,8 @@ impl SearchQueue {
         })
     }
 
-    /// The most bytes that `take_best` allocates for the next layer of `pending`, in addition to the
-    /// labels that it frees. If very many labels have the rank of the last one within the width, it can
-    /// need more.
+    /// In addition to the labels that `take_best` frees. It can need more if very many labels have
+    /// the rank of the last one within the width.
     pub fn take_best_bytes(&self, pending: &Pending<Label>, width: NonZeroUsize) -> usize {
         const LABEL: usize = size_of::<Label>();
         let depth = usize::from(pending.next_depth());
@@ -358,7 +343,6 @@ impl SearchQueue {
         } else {
             0
         };
-        // A row that has labels gets copies of the new ones, which are also in `last`.
         let merge = match self.expanded.rows.get(depth) {
             Some(row) if !row.is_empty() => {
                 add(&mut counts, row);
@@ -369,9 +353,8 @@ impl SearchQueue {
         prune.max(split).max(merge)
     }
 
-    /// Forget the expanded labels of the least depth. A later pass can then expand labels that they
-    /// dominate, but `last` still dominates those of the next depth. Return `None` if this would
-    /// free no memory.
+    /// A later pass can then expand labels that the forgotten ones dominate.
+    /// Return `None` if this would free no memory.
     pub fn forget_expanded(&mut self) -> Option<()> {
         self.expanded.free_first()
     }
@@ -385,7 +368,6 @@ impl SearchQueue {
         self.waiting.len()
     }
 
-    /// Return the labels of the next depth that this pass expands. The others wait.
     pub fn take_best(
         &mut self,
         queued: QueuedLayer<Label>,
@@ -400,8 +382,7 @@ impl SearchQueue {
         let sources = into_sources(queued, waiting, score_to_beat, root_bound, &self.expanded)?;
         let (sources, waiting) = sources.split(width, &self.memory)?;
         self.waiting[row] = waiting;
-        // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
-        // new labels are compared with the rows before this depth.
+        // A later pass finds new labels of this depth only if labels of a shorter length wait.
         if self.waiting[..row].iter().all(SortedLabels::is_empty) {
             self.expanded.free_before(depth);
         }

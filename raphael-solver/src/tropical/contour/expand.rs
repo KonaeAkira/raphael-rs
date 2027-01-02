@@ -1,6 +1,4 @@
-//! Expand one live label. The upper bound is queried before progress
-//! normalization. Every retained child carries the tighter of its
-//! parent's bound and its own, except that a finish has an exact score.
+//! Expand one label. A child keeps the tighter one of its own bound and that of its parent.
 use super::{
     CheckedSettings, Label, LabelFields, QualityBound, Recorded, Solution, progress::Breakpoints,
     quality_bound::Frozen,
@@ -8,10 +6,8 @@ use super::{
 use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 use dp_tables::memory::OutOfMemory;
 
-/// Labels that one task expands.
 pub(super) const BATCH: usize = 128;
 
-/// Which labels can still improve the best macro so far.
 #[derive(Clone, Copy)]
 pub(super) struct ScoreToBeat {
     threshold: u16,
@@ -112,8 +108,7 @@ impl<'a> Expansion<'a> {
         }))
     }
 
-    // Position in the trace is determined by the source, independently
-    // of Rayon scheduling and of how many children preceding labels emit.
+    // The place in the trace depends only on the label, not on the order in which threads finish.
     fn batch(self, sources: &Recorded<'_, Label>) -> Result<Vec<Label>, OutOfMemory> {
         bound_table::expand(
             &self.settings,

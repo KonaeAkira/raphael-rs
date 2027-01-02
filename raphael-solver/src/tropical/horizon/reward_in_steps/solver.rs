@@ -9,7 +9,7 @@ use super::{
 use crate::tropical::{
     CellUpdates, Statistics, TABLE_BYTES,
     contour::quality_bound::QualityBoundPlan,
-    horizon::{DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, MaxQualityExcluded, RewardRule},
+    horizon::{DEFAULT_HORIZON, HorizonSettings, MAX_HORIZON, NoAnswer, Reason, RewardRule},
     template_graph::Template,
 };
 use crate::{AtomicFlag, SolverException};
@@ -20,21 +20,10 @@ use std::{num::NonZeroU8, ops::RangeInclusive};
 use tropical_algebra::{MaxPlus, number::Number, simplex::Unsolved};
 
 const MAXIMUM_PRICES: usize = 12;
-/// A large search can keep this many tables, even if they take more than `TABLE_BYTES`. One
-/// table is not enough, because the first one has only zero prices and excludes few states.
+/// The first table has only zero prices and excludes few states, so one table is not enough.
 const LARGE_SEARCH_PRICES: usize = 3;
 const TOLERANCE: i64 = 2;
 
-#[derive(Debug)]
-pub enum BoundError {
-    Interrupted,
-    MaxQualityExcluded(MaxQualityExcluded),
-    /// The settings do not support the bound, its table is too large or does not fit its
-    /// types, or it excludes every length that Horizon tries. A search can continue without it.
-    Unavailable,
-}
-
-/// Losing an optional table costs pruning power. Cancellation stops the search.
 pub fn optional<T>(table: Result<T, BuildError>) -> Result<Option<T>, SolverException> {
     match table {
         Ok(value) => Ok(Some(value)),
@@ -43,50 +32,33 @@ pub fn optional<T>(table: Result<T, BuildError>) -> Result<Option<T>, SolverExce
     }
 }
 
-impl From<BuildError> for BoundError {
-    fn from(error: BuildError) -> Self {
-        match error {
-            BuildError::Interrupted => Self::Interrupted,
-            BuildError::NoWalk(_) | BuildError::Refused(_) => Self::Unavailable,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct PricePlan {
-    /// How many lengths fit in the memory, over all tables.
     lengths: usize,
 }
 
 impl PricePlan {
     fn new(lengths: usize) -> Option<Self> {
-        // Every price includes the length of zero.
         (lengths > usize::from(DEFAULT_HORIZON)).then_some(Self { lengths })
     }
 
-    /// The plan for tables with the values of `shape` for each length.
     fn for_shape(shape: &Shape<Template, Edge>) -> Option<Self> {
         let bytes = shape.cells_per_budget().saturating_mul(size_of::<i32>());
         Self::new(TABLE_BYTES / bytes)
     }
 
-    // The number of prices whose tables all fit when they reach length `end`.
     fn price_limit(self, end: u8) -> usize {
         MAXIMUM_PRICES.min(self.lengths / (usize::from(end.max(DEFAULT_HORIZON)) + 1))
     }
 
-    // Keep every original price through the default horizon. Beyond it, trade at most one price for
-    // more lengths.
+    // Trade at most one price for more lengths.
     fn extended_horizon(self, prices: usize) -> u8 {
         let keep = prices.saturating_sub(1).max(1);
         (self.lengths / keep - 1).min(usize::from(MAX_HORIZON)) as u8
     }
 
-    /// The last length to try once every length up to `horizon` is excluded, or `None` if the bound
-    /// is of no use then.
     fn horizon_after(self, horizon: u8) -> Option<u8> {
-        // The search cannot use a bound that excludes every length up to the
-        // horizon. Keep the exclusions and continue at the next length.
+        // The search cannot use a bound that excludes every length, so continue at the next one.
         if horizon != DEFAULT_HORIZON {
             return None;
         }
@@ -99,11 +71,9 @@ impl PricePlan {
 #[derive(Clone, Copy)]
 struct Root {
     state: SimulationState,
-    /// The start of the craft in a table.
     places: Places,
-    /// The whole progress or quality of the craft.
     demand: i32,
-    /// A table excludes a length if the value of the root is below this. In units of `1 / UNIT`.
+    /// In units of `1 / UNIT`.
     target: i32,
 }
 
@@ -113,8 +83,6 @@ impl Root {
     }
 }
 
-// The tables share the lengths in `plan`. Tables are added, extended and
-// dropped only here, so that they fit in the plan if there are more than `least_tables`.
 pub(super) struct PriceTables {
     pub(super) graph: TemplateGraph,
     root: Root,
@@ -126,7 +94,7 @@ pub(super) struct PriceTables {
 }
 
 impl PriceTables {
-    fn new(graph: TemplateGraph, plan: PricePlan) -> Result<Self, BoundError> {
+    fn new(graph: TemplateGraph, plan: PricePlan) -> Result<Self, NoAnswer> {
         let model = &graph.model;
         let sim = &model.settings.simulator_settings;
         let (demand, reward) = model.terms.root(sim);
@@ -139,7 +107,7 @@ impl PriceTables {
                 demand,
                 target: reward * UNIT,
             },
-            domain: PriceDomain::new(sim).map_err(|Unsolved| BoundError::Unavailable)?,
+            domain: PriceDomain::new(sim).map_err(|Unsolved| Reason::NoBound)?,
             plan,
             least_tables: 0,
             tables: Vec::with_capacity(plan.price_limit(DEFAULT_HORIZON)),
@@ -159,12 +127,9 @@ impl PriceTables {
         (self.tables.iter()).any(|table| self.root.upper(table, k) < self.root.target)
     }
 
-    /// Add the cuts of the tables to `cuts`, and return the prices that attain the least level that
-    /// all of them allow. Return `None` if a table with these prices would lower the bound of the
-    /// root by at most `TOLERANCE`, or if there cannot be a new table with these prices.
+    /// Return `None` if a new table would lower the bound of the root by at most `TOLERANCE`.
     fn propose(&mut self, cuts: &mut RootCuts) -> Option<Proposal> {
         let length = cuts.length;
-        // Preserve price order, including ties between supporting cuts.
         for table in &mut self.tables {
             for &cut in table.cuts(&self.graph, self.root, length) {
                 if !cuts.terms.contains(&cut) {
@@ -192,10 +157,7 @@ impl PriceTables {
         })
     }
 
-    /// Add a table with the proposed prices for all lengths up to that of the proposal. If there are
-    /// already `least_tables`, it replaces another one, but never the one that bounds the root
-    /// best. Prefer a table whose cuts are all below the level of the proposal, because the level
-    /// does not depend on them.
+    /// Never replace the table that bounds the root best.
     fn replace(
         &mut self,
         proposal: &Proposal,
@@ -226,13 +188,10 @@ impl PriceTables {
         Ok(())
     }
 
-    /// The number of cell updates that fill a table for all lengths up to `k`. A table for free
-    /// durability needs fewer.
     fn table_work(&self, k: u8) -> CellUpdates {
         CellUpdates(self.graph.exact.update_count(k.into()))
     }
 
-    /// The number of cell updates that fill the tables as they are now.
     fn filled_work(&self) -> CellUpdates {
         let tables = self.tables.iter();
         CellUpdates(tables.map(|table| table.table.update_count()).sum())
@@ -247,27 +206,23 @@ impl PriceTables {
         Ok(())
     }
 
-    /// The memory without the `NodeMap`.
     pub(super) fn bytes(&self) -> usize {
         let tables = self.tables.iter().map(|table| table.table.own_bytes());
         self.graph.bytes + tables.sum::<usize>()
     }
 
-    /// Free the lengths above `end`. `extend_to` fills them again.
     pub(super) fn shorten_to(&mut self, end: u8) {
         for table in &mut self.tables {
             table.table.shorten_to(end.into());
         }
     }
 
-    /// Drop the oldest table, but keep the last one.
     fn drop_oldest(&mut self) -> Option<()> {
         (self.tables.len() > 1).then(|| {
             self.tables.remove(0);
         })
     }
 
-    /// Extend all tables to length `end`. Drop the oldest ones if there is no memory for all.
     fn extend_all_to(
         &mut self,
         end: u8,
@@ -284,7 +239,6 @@ impl PriceTables {
         }
     }
 
-    /// Whether a table excludes length `k`. This extends the tables to `k` until one does.
     fn check_length(
         &mut self,
         k: u8,
@@ -293,8 +247,6 @@ impl PriceTables {
     ) -> Result<Verdict, BuildError> {
         let root = self.root;
         let mut ceiling = i32::MAX;
-        // Later prices are usually tighter. Tables skipped here are
-        // extended once a length survives.
         self.extend_to(k, stop, stats, |table| {
             ceiling = ceiling.min(root.upper(table, k));
             ceiling >= root.target
@@ -302,14 +254,11 @@ impl PriceTables {
         Ok(if ceiling >= root.target {
             Verdict::Unknown
         } else {
-            Verdict::Excluded
+            Verdict::Impossible
         })
     }
 
-    // Extend the newest price first, for as long as `more` returns true.
-    // Drop a price only when tables of this length do not all fit, starting
-    // with the oldest. Until `replace` drops it, that is the table whose prices
-    // are zero, which ignores CP and durability and excludes the fewest states.
+    // The oldest table has zero prices and excludes the fewest states, so drop it first.
     fn extend_to(
         &mut self,
         end: u8,
@@ -331,10 +280,8 @@ impl PriceTables {
 
 pub(super) struct PriceTable {
     pub(super) price: Prices,
-    /// `Prices::perfection` for each `perfection_index`.
     perfection: [MaxPlus<i32>; 4],
     pub(super) table: Growing<Template, Points>,
-    /// The length of the last call of `cuts`, and its result.
     last_cuts: Option<(u8, Vec<Term>)>,
 }
 
@@ -376,9 +323,6 @@ impl PriceTable {
         result
     }
 
-    /// The value of the budget and of Trained Perfection. The value of a product is the sum of the
-    /// values of its factors, so the part that eight states have in common is evaluated once for
-    /// all eight.
     #[inline]
     pub(super) fn credit<N: Number>(
         &self,
@@ -406,7 +350,6 @@ impl PriceTable {
         (MaxPlus(value) * self.credit(s.into(), s.effects, k)).0
     }
 
-    /// The terms of `witness`, without and with Trained Perfection if it is available.
     /// The table must be filled up to `k`.
     fn cuts(&mut self, graph: &TemplateGraph, root: Root, k: u8) -> &[Term] {
         let cuts = match self.last_cuts.take() {
@@ -421,8 +364,6 @@ impl PriceTable {
         &self.last_cuts.insert((k, cuts)).1
     }
 
-    // Differentiate only along a maximizing walk. A tie supplies a valid supporting plane regardless
-    // of which maximizing successor we take.
     fn witness(&self, graph: &TemplateGraph, root: Root, k: u8) -> Option<Term> {
         let start = Position {
             node: graph.root(),
@@ -447,63 +388,48 @@ impl PriceTable {
     }
 }
 
-/// Whether a bound proves that no macro meets a condition. The function that returns it says which
-/// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// No macro meets the condition.
-    Excluded,
-    /// No proof was found, or finding one costs too much.
+    Impossible,
     Unknown,
 }
 
-/// Return an error if no macro of any length can reach max quality.
 fn check_max_quality(
     settings: HorizonSettings,
     graph: &TemplateGraph,
     stop: &AtomicFlag,
-) -> Result<(), BoundError> {
+) -> Result<(), NoAnswer> {
     match BuffClasses::new(graph).prove_max_quality_unreachable(stop) {
-        MaxQualityCheck::Excluded(proof) => {
-            let proof = settings
-                .exclude_max_quality(proof)
-                .ok_or(BoundError::Unavailable)?;
-            Err(BoundError::MaxQualityExcluded(proof))
-        }
-        MaxQualityCheck::Interrupted => Err(BoundError::Interrupted),
+        MaxQualityCheck::Impossible(proof) => Err(settings.exclude_max_quality(proof)),
+        MaxQualityCheck::Interrupted => Err(SolverException::Interrupted.into()),
         MaxQualityCheck::Unknown => Ok(()),
     }
 }
 
-pub struct StepBound {
-    pub(super) prices: PriceTables,
-    /// The cell updates that `choose_prices` has allowed for so far.
-    pub(super) chosen_work: CellUpdates,
-    /// Whether `build` stopped adding tables because of `enough`.
+pub struct RewardInSteps {
+    pub(super) price_tables: PriceTables,
+    pub(super) spent_work: CellUpdates,
     pub stopped_early: bool,
     pub candidate_lengths: RangeInclusive<u8>,
 }
 
-impl StepBound {
+impl RewardInSteps {
     pub fn free_least_useful(&mut self) -> Option<()> {
-        self.prices.drop_oldest()
+        self.price_tables.drop_oldest()
     }
 
     pub fn candidate_lengths(&self) -> impl Iterator<Item = NonZeroU8> + use<> {
         self.candidate_lengths.clone().filter_map(NonZeroU8::new)
     }
 
-    /// The number of values for one length in a table where every node has its own values.
     pub fn layer_size(&self) -> usize {
-        self.prices.graph.exact.cells_per_budget()
+        self.price_tables.graph.exact.cells_per_budget()
     }
 
     pub fn requirement(&self) -> Requirement {
-        self.prices.graph.model.terms.requirement
+        self.price_tables.graph.model.terms.requirement
     }
 
-    /// Stop adding tables once `enough` returns true for the number of cell updates that filled the
-    /// tables so far.
     pub fn build(
         settings: HorizonSettings,
         requirement: Requirement,
@@ -512,70 +438,60 @@ impl StepBound {
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         stats: &mut Statistics,
-    ) -> Result<Self, BoundError> {
+    ) -> Result<Self, NoAnswer> {
         let graph =
             TemplateGraph::new(*settings, requirement, reward_in_exact_steps, memory, stop)?;
-        let plan = PricePlan::for_shape(&graph.exact).ok_or(BoundError::Unavailable)?;
+        let plan = PricePlan::for_shape(&graph.exact).ok_or(Reason::NoBound)?;
         let mut horizon = DEFAULT_HORIZON;
-        let mut prices = PriceTables::new(graph, plan)?;
+        let mut price_tables = PriceTables::new(graph, plan)?;
         let mut price = Prices::default();
         let mut current = 1;
         let mut stopped_early = false;
-        let small_work =
-            QualityBoundPlan::small_work(&settings.simulator_settings, prices.graph.change_count());
-        while !prices.full(current) {
-            let first_price = prices.tables.is_empty();
-            match prices.add(price) {
+        let small_work = QualityBoundPlan::small_work(
+            &settings.simulator_settings,
+            price_tables.graph.change_count(),
+        );
+        while !price_tables.full(current) {
+            let first_price = price_tables.tables.is_empty();
+            match price_tables.add(price) {
                 Ok(()) => {}
-                Err(BuildError::Interrupted) => return Err(BoundError::Interrupted),
-                Err(_) => break,
+                Err(BuildError::NoWalk(_) | BuildError::Refused(_)) if !first_price => break,
+                Err(error) => return Err(error.into()),
             }
-            // A length excluded at any price never becomes feasible again.
-            // Only the first surviving length supplies the next price cuts.
-            while prices.check_length(current, stop, stats)? == Verdict::Excluded {
+            while price_tables.check_length(current, stop, stats)? == Verdict::Impossible {
                 current += 1;
                 if current > horizon {
-                    horizon = plan.horizon_after(horizon).ok_or(BoundError::Unavailable)?;
+                    horizon = plan.horizon_after(horizon).ok_or(Reason::NoLengthLeft)?;
                 }
             }
-            let work = prices.filled_work();
-            // `enough` can plan Contour's bound, which takes time too.
+            let work = price_tables.filled_work();
             if work > small_work && enough(work) {
                 stopped_early = true;
                 break;
             }
-            let Some(proposal) = prices.propose(&mut RootCuts::new(current)) else {
+            let Some(proposal) = price_tables.propose(&mut RootCuts::new(current)) else {
                 break;
             };
             price = proposal.price;
-            // The first price is enough for easy crafts. For the others, check whether a macro of
-            // any length can reach max quality before building more tables.
             if first_price {
-                check_max_quality(settings, &prices.graph, stop)?;
+                check_max_quality(settings, &price_tables.graph, stop)?;
             }
         }
-        if prices.tables.is_empty() {
-            return Err(BoundError::Unavailable);
-        }
-        // Give up at most one of these prices for longer tables.
         let last_candidate_length = if horizon == DEFAULT_HORIZON {
-            plan.extended_horizon(prices.tables.len())
+            plan.extended_horizon(price_tables.tables.len())
         } else {
             horizon
         };
         Ok(Self {
-            prices,
-            chosen_work: CellUpdates::default(),
+            price_tables,
+            spent_work: CellUpdates::default(),
             stopped_early,
             candidate_lengths: current..=last_candidate_length,
         })
     }
 
-    /// Check whether a macro of `steps` steps can reach max quality, and add tables with the best
-    /// prices for this length. Once there are `LARGE_SEARCH_PRICES` tables, each new one replaces
-    /// an old one. Filling the new tables up to the lengths at which they are added takes at most
-    /// `search_work` in the whole search.
-    pub fn choose_prices(
+    /// Filling the new tables takes at most `search_work` in the whole search.
+    pub fn check_length(
         &mut self,
         steps: NonZeroU8,
         search_work: CellUpdates,
@@ -583,31 +499,30 @@ impl StepBound {
         stats: &mut Statistics,
     ) -> Result<Verdict, SolverException> {
         let k = steps.get();
-        let prices = &mut self.prices;
-        let work = prices.table_work(k);
+        let price_tables = &mut self.price_tables;
+        let work = price_tables.table_work(k);
         let affordable = |CellUpdates(chosen)| work.0 <= search_work.0.saturating_sub(chosen);
-        if !affordable(self.chosen_work) {
+        if !affordable(self.spent_work) {
             return Ok(Verdict::Unknown);
         }
-        prices.least_tables = LARGE_SEARCH_PRICES;
-        // If a bound is unavailable then the search can continue with the tables that are left.
-        if optional(prices.extend_all_to(k, stop, stats))?.is_none() {
+        price_tables.least_tables = LARGE_SEARCH_PRICES;
+        if optional(price_tables.extend_all_to(k, stop, stats))?.is_none() {
             return Ok(Verdict::Unknown);
         }
         let mut cuts = RootCuts::new(k);
-        while !prices.excludes(k) {
-            if !affordable(self.chosen_work) {
+        while !price_tables.excludes(k) {
+            if !affordable(self.spent_work) {
                 return Ok(Verdict::Unknown);
             }
-            let Some(proposal) = prices.propose(&mut cuts) else {
+            let Some(proposal) = price_tables.propose(&mut cuts) else {
                 return Ok(Verdict::Unknown);
             };
-            self.chosen_work.0 += work.0;
-            if optional(prices.replace(&proposal, stop, stats))?.is_none() {
+            self.spent_work.0 += work.0;
+            if optional(price_tables.replace(&proposal, stop, stats))?.is_none() {
                 return Ok(Verdict::Unknown);
             }
         }
-        Ok(Verdict::Excluded)
+        Ok(Verdict::Impossible)
     }
 
     pub fn prepare(
@@ -616,9 +531,9 @@ impl StepBound {
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<RemainingLayers<'_>, BuildError> {
-        // The first transition spends at least one step. No live successor
-        // can ask for the whole horizon.
-        self.prices.extend_all_to(horizon.get() - 1, stop, stats)?;
+        // The first action spends at least one step.
+        self.price_tables
+            .extend_all_to(horizon.get() - 1, stop, stats)?;
         Ok(RemainingLayers {
             bound: self,
             remaining: horizon.get(),

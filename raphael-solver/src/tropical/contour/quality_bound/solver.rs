@@ -13,7 +13,6 @@ use dp_tables::{BuildError, Refusal, memory::MemoryBudget};
 use raphael_sim::{Effects, Settings, SimulationState};
 use std::num::NonZeroU8;
 
-/// The first table that fits, before it is filled.
 pub(in crate::tropical) struct QualityBoundPlan {
     settings: CraftSettings,
     quality: QualityRule,
@@ -49,23 +48,19 @@ impl QualityBoundPlan {
         }
     }
 
-    /// Estimate the cell updates that fill the first table that `select` tries, without a plan.
-    /// `moves` is the number of moves in Horizon's graph, which has a similar size but merges the
-    /// nodes that differ only in their unused charges. So this multiplies by the charges. The few
-    /// nodes from before a charge is used do not count.
+    /// Horizon's graph has a similar size but merges nodes that differ only in their charges, so
+    /// this multiplies by them.
     pub(in crate::tropical) fn small_work(sim: &Settings, moves: usize) -> CellUpdates {
         let layers = i32::from(sim.max_cp) / CP_STEP;
         let charges = sim.stellar_steady_hand_charges.max(1);
         CellUpdates(moves as u64 * u64::from(charges) * most_columns(sim) * layers as u64)
     }
 
-    /// The memory that `build` needs in addition to what the plan already has.
     pub(in crate::tropical) fn fill_bytes(&self) -> usize {
         let accepted = self.first.accepted.as_ref();
         accepted.map_or(0, |planned| planned.estimate().reserve_bytes)
     }
 
-    /// Return `None` if no table fits.
     pub(in crate::tropical) fn column_width(&self) -> Option<ColumnWidth> {
         let accepted = self.first.accepted.as_ref();
         accepted.map(|planned| planned.width)
@@ -75,7 +70,6 @@ impl QualityBoundPlan {
         self.first.refusals.contains(&Refusal::OutOfMemory)
     }
 
-    /// The table, and why better ones were not built.
     fn build(
         self,
         stop: &AtomicFlag,
@@ -99,8 +93,7 @@ impl QualityBoundPlan {
                 accepted: Some(table),
                 refusals,
             }),
-            // There was not enough memory for this table. Fill the first one for which there is. This
-            // makes the graph again.
+            // There was not enough memory for this table. Fill the first one that fits.
             Err(BuildError::Refused(_)) => {
                 select(self.settings, self.quality, &self.memory, stop, fill)
             }
@@ -109,7 +102,6 @@ impl QualityBoundPlan {
     }
 }
 
-/// See `select::select`.
 fn select<T>(
     settings: CraftSettings,
     quality: QualityRule,
@@ -140,10 +132,8 @@ fn exception(error: BuildError) -> SolverException {
 
 pub(in crate::tropical) struct QualityBound {
     root_bound: RootBound,
-    /// `None` if no table fits. The craft may still have a solution, so the search continues with the
-    /// max quality as the upper bound of every state.
+    /// Without a table, max quality is the upper bound of every state.
     table: Option<Table>,
-    /// Why better tables were not built.
     refusals: Vec<Refusal>,
 }
 
@@ -154,17 +144,12 @@ pub(in crate::tropical::contour) struct RootBound {
 }
 
 impl RootBound {
-    /// `bound` is the bound of the initial state. Return `None` if it is `None`, which means that the
-    /// craft cannot finish.
-    ///
-    /// A missing table has its own function, `without_table`. This makes formal verification
-    /// easier, because `without_table` cannot report that there is no solution.
+    /// Return `None` if the craft cannot finish.
     pub(in crate::tropical::contour) fn from_root(target: u16, bound: Option<u32>) -> Option<Self> {
         let upper = bound?.min(u32::from(target)) as u16;
         Some(Self { target, upper })
     }
 
-    /// The root bound if there is no table. The craft might not be able to finish.
     pub(in crate::tropical::contour) fn without_table(target: u16) -> Self {
         Self {
             target,
@@ -190,7 +175,6 @@ fn warn_unavailable(refusals: &[Refusal]) {
 }
 
 impl QualityBound {
-    /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
         planned: QualityBoundPlan,
         stop: &AtomicFlag,
@@ -249,7 +233,6 @@ impl QualityBound {
         self.root_bound
     }
 
-    /// Return `None` if the state cannot finish.
     #[inline]
     pub(in crate::tropical::contour) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.table {

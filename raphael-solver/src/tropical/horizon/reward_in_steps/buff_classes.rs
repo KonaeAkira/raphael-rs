@@ -34,7 +34,6 @@ const GAIN: Holdings = Holdings::variable(2);
 const STEADY_HAND: Holdings = Holdings::variable(3);
 const HEART_AND_SOUL: Holdings = Holdings::variable(4);
 const QUICK_INNOVATION: Holdings = Holdings::variable(5);
-/// Turns left of a buff.
 const WASTE_NOT: Holdings = Holdings::variable(6);
 const INNOVATION: Holdings = Holdings::variable(7);
 const VENERATION: Holdings = Holdings::variable(8);
@@ -45,7 +44,6 @@ struct Move {
     term: Holdings,
 }
 
-/// What the states of a class have in common.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     rest: Effects,
@@ -67,24 +65,20 @@ impl Key {
         }
     }
 
-    /// The same key without some of the active buffs.
     fn weaker(self) -> impl Iterator<Item = Self> {
         (0..self.active)
             .filter(move |active| active & !self.active == 0)
             .map(move |active| Self { active, ..self })
     }
 
-    /// Whether `other` is this key or a weaker one.
     fn includes(self, other: Self) -> bool {
         self.rest == other.rest && other.active & !self.active == 0
     }
 }
 
-/// What the classes need to know about a node.
 struct Member {
     class: usize,
     turns: Holdings,
-    /// See `Template::unreliable_level`.
     unreliable_level: u8,
 }
 
@@ -125,10 +119,8 @@ impl<'a> Partition<'a> {
         }
     }
 
-    /// The moves of each class. A touch that Poor can hit is worth the smaller of its two outcomes,
-    /// so the move for Normal alone gives an upper bound. Only Poor leads to the nodes at
-    /// `AFTER_POOR`, so their moves are left out. This needs exactly two `UNRELIABLE_LEVELS`. With
-    /// more, both outcomes could lead to such nodes.
+    /// The move for Normal alone gives an upper bound. Only Poor leads to the nodes at
+    /// `AFTER_POOR`, so their moves are left out. This needs exactly two `UNRELIABLE_LEVELS`.
     fn moves(&self) -> Vec<impl Iterator<Item = Move> + Send> {
         let mut nodes: Vec<_> = self.keys.iter().map(|_| Vec::new()).collect();
         for (node, moves) in self.graph.graph.nodes_as(&self.members) {
@@ -156,7 +148,6 @@ impl<'a> Partition<'a> {
     }
 }
 
-/// What `change` adds to the holdings of a state, without the turns.
 fn holdings(change: &ResourceChange, gain: u16) -> Holdings {
     let powers = [
         change.cp.into(),
@@ -172,8 +163,7 @@ fn holdings(change: &ResourceChange, gain: u16) -> Holdings {
     Holdings::new(change.reward, powers)
 }
 
-/// Prices with a common denominator. `u32` makes formal verification easier, because the product
-/// with an `i32` always fits in an `i64`.
+/// With a `u32` denominator, the product with an `i32` always fits in an `i64`.
 #[derive(Clone, Copy)]
 struct ClassPrices {
     values: [u32; 9],
@@ -181,7 +171,6 @@ struct ClassPrices {
 }
 
 impl ClassPrices {
-    /// Return an error if a number does not fit.
     fn new(values: [i64; 9], denominator: i64) -> Result<Self, Unsolved> {
         let mut prices = Self {
             values: [0; 9],
@@ -203,33 +192,26 @@ impl ClassPrices {
     }
 }
 
-/// `a + b`, or an error on overflow. With this check, formal verification needs no limit on the
-/// length of a walk or on its rewards.
 fn add(a: i64, b: i64) -> Result<i64, Unsolved> {
     a.checked_add(b).ok_or(Unsolved)
 }
 
-/// `walk * term`, or an error on overflow.
 fn join(walk: Holdings, term: Holdings) -> Result<Holdings, Unsolved> {
     walk.checked_mul(term).ok_or(Unsolved)
 }
 
-/// A proof that no macro of any length reaches the required progress and max quality with the settings
-/// of the graph. Only `BuffClasses` can create it.
+/// A proof for macros of any length, with the settings of the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Excluded(());
+pub struct Impossible(());
 
-/// What prices show about the required progress and max quality of a craft.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MaxQualityCheck {
-    Excluded(Excluded),
-    /// No prices exclude max quality. It can still be out of reach.
+    Impossible(Impossible),
     Unknown,
     Interrupted,
 }
 
-/// A task of `value` prices the moves of at least this many classes. `value` runs many times, and on a
-/// small graph starting threads each time takes longer than the work.
+/// On a small graph, starting threads takes longer than the work.
 const CLASSES_PER_TASK: usize = 256;
 
 /// The memory budget does not count the classes. `NODE_LIMIT` keeps them small.
@@ -248,7 +230,6 @@ impl<'a> BuffClasses<'a> {
         };
         let dominates =
             |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.dominates(b.term);
-        // Keep only the moves that no other move dominates.
         let keep = |(class, moves)| {
             let mut kept = Vec::new();
             // The nodes of a class have similar moves in the same order, so continue each search
@@ -285,10 +266,6 @@ impl<'a> BuffClasses<'a> {
         Self { graph, moves }
     }
 
-    /// Look for prices that show that no macro reaches the required progress and max quality.
-    ///
-    /// This holds for the settings of the graph. `HorizonSettings` can have less CP and durability
-    /// than the craft, so longer macros can still reach the reward.
     pub(super) fn prove_max_quality_unreachable(&self, stop: &AtomicFlag) -> MaxQualityCheck {
         // An error means that no prices satisfy the cuts or that a number does not fit. Neither
         // excludes max quality.
@@ -323,11 +300,10 @@ impl<'a> BuffClasses<'a> {
             match self.value(&prices)? {
                 Value::Finite(value, walk) => {
                     if add(value, prices.value(start)?)? < target {
-                        return Ok(MaxQualityCheck::Excluded(Excluded(())));
+                        return Ok(MaxQualityCheck::Impossible(Impossible(())));
                     }
                     cuts.bound(join(start, walk)?)?;
                 }
-                // No loop may gain more than it costs.
                 Value::Unbounded(walks) => {
                     for walk in walks {
                         if stop.is_set() {
@@ -345,7 +321,6 @@ impl<'a> BuffClasses<'a> {
         Ok(MaxQualityCheck::Interrupted)
     }
 
-    /// The most that a walk from the first class can gain.
     fn value(&self, prices: &ClassPrices) -> Result<Value, Unsolved> {
         let weights = self
             .moves
@@ -388,15 +363,12 @@ impl<'a> BuffClasses<'a> {
     }
 }
 
-/// The value of the first class at some prices.
 enum Value {
     /// The value times the denominator of the prices, and the monomial of a walk that attains it.
     Finite(i64, Holdings),
-    /// The monomials of one or more loops with a positive value.
     Unbounded(Vec<Holdings>),
 }
 
-/// The monomial of each loop that the best moves form.
 fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
     let mut loops = Vec::new();
     // For each class, the start of the walk that reached it first.
@@ -425,7 +397,6 @@ fn find_loops(best: &[Option<Move>]) -> Result<Vec<Holdings>, Unsolved> {
     Ok(loops)
 }
 
-/// What a craft holds before its first action.
 fn start(sim: &Settings) -> Holdings {
     let state = SimulationState::new(sim);
     let [cp, mut units, 0, heart_and_soul] = budget(state, 1).powers else {

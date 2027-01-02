@@ -15,16 +15,13 @@ const _: () = assert!(WIDTHS[0] < WIDTHS[1] && WIDTHS[1] < WIDTHS[2]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::tropical) enum ColumnWidth {
-    /// One of `WIDTHS`.
     Narrow,
     /// Wider than `WIDTHS`. The table removes fewer labels, and its bound of the initial state is
     /// often max quality even if max quality is out of reach.
     Wide,
 }
 
-/// The widths to try. After `WIDTHS`, each one is twice as large as the one before. With the last
-/// one, all progress is less than `BLOCK` columns. A table has at least this many, so wider columns
-/// would not make it smaller.
+/// A table has at least `BLOCK` columns, so wider columns than the last would not make it smaller.
 fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     let (base, max) = (settings.base_progress, settings.max_progress);
     let [.., widest] = WIDTHS;
@@ -37,7 +34,6 @@ fn widths(settings: &Settings) -> impl Iterator<Item = (i32, ColumnWidth)> {
     narrow.into_iter().chain(wide)
 }
 
-/// The columns of a layer in the table that is tried first.
 pub(super) fn most_columns(settings: &Settings) -> u64 {
     let width = WIDTHS[0] as u64 * u64::from(settings.base_progress);
     let columns = (1000 * u64::from(settings.max_progress)).div_ceil(width);
@@ -46,7 +42,6 @@ pub(super) fn most_columns(settings: &Settings) -> u64 {
 
 pub(super) struct Selection<T> {
     pub(super) accepted: Option<T>,
-    /// The reason for each table that was refused before the accepted one.
     pub(super) refusals: Vec<Refusal>,
 }
 
@@ -67,7 +62,6 @@ fn setup(settings: &Settings) -> Setup {
     }
 }
 
-/// Offer `accept` the tables that fit in `bytes`, the tightest one first, until it takes one.
 pub(super) fn select<T>(
     settings: &Settings,
     bytes: usize,

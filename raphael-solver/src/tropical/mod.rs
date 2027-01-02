@@ -12,20 +12,16 @@ mod template_graph;
 mod trace;
 
 use crate::{AtomicFlag, SolverException, SolverSettings, utils::ScopedTimer};
-use horizon::HorizonResult;
+use horizon::NoAnswer;
 use polyfill::{ProgressCallback, SolutionCallback};
 use raphael_sim::{Action, SimulationState};
 use solve_context::{
     CheckedSettings, CraftSettings, ProgressReporter, Score, Solution, SolveContext,
 };
 
-/// A web page cannot have more than 4 GiB. The search gets nine tenths of it. The rest is for what
-/// the search does not count, such as temporary copies. The budget is the same on all platforms.
-/// More threads need more of it while they prune, see `layer::groups_at_once`.
+/// A web page cannot have more than 4 GiB. One tenth is for what the search does not count.
 const MEMORY: usize = ((1u64 << 32) / 10 * 9) as usize;
 const _: () = assert!(MEMORY as u64 == (1 << 32) / 10 * 9);
-/// The most memory for the tables of one search. The rest of the budget is for the states that the
-/// search keeps, because their number is not known in advance.
 const TABLE_BYTES: usize = MEMORY / 3;
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -53,8 +49,6 @@ fn best_quality(state: SimulationState) -> u32 {
     u32::from(state.quality) + u32::from(state.unreliable_quality)
 }
 
-/// A number of cell updates of a table (see `Estimate::updates` in `dp_tables`). The searches
-/// compare work in this unit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct CellUpdates(u64);
 
@@ -64,9 +58,7 @@ impl CellUpdates {
     }
 }
 
-/// The cost of filling the table of Contour's bound.
 enum TableCost {
-    /// No table fits, so the bound has no table and costs nothing.
     NoTable,
     Fill(CellUpdates),
 }
@@ -133,9 +125,13 @@ impl<'a> TropicalSolver<'a> {
             contour::quality_with_cp_and_durability,
         )?;
         let stats = &mut self.last_solve_runtime_stats;
-        let winner = match horizon::shortest_at_max_quality(&context, stats)? {
-            HorizonResult::Solved(solution) => solution,
-            HorizonResult::Handoff => contour::best_at_any_length(&mut context, stats)?,
+        let winner = match horizon::shortest_at_max_quality(&context, stats) {
+            Ok(solution) => solution,
+            Err(NoAnswer::GaveUp(reason)) => {
+                log::info!("Horizon gave up: {reason:?}");
+                contour::best_at_any_length(&mut context, stats)?
+            }
+            Err(NoAnswer::Failed(error)) => return Err(error),
         };
         let actions = context.replay(winner)?;
         (self.solution_callback)(&actions);

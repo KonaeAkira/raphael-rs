@@ -1,7 +1,7 @@
 //! The numbers of bytes are what the allocator counts. It counts each thread separately, because the
 //! test harness and rayon can allocate at any time in other threads.
 use dp_tables::{
-    AtomicFlag, Graph, MoveStorage, Points, Scratch, all, memory::MemoryBudget, one_if,
+    AtomicFlag, Graph, MoveStorage, Points, Scratch, all, done_if, memory::MemoryBudget,
 };
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -72,7 +72,7 @@ fn uncounted(nodes: u32, storage: MoveStorage) -> [usize; 5] {
                         let left = left - 1;
                         let missing = missing.saturating_sub(*a.edge as i32);
                         let done = left.is_zero() & missing.is_zero();
-                        a.gain * (value(a.to, left, missing) + one_if(done))
+                        a.gain * (value(a.to, left, missing) + done_if(done))
                     })
                 });
         let shape = recurrence.unwrap().layout(&scratch);

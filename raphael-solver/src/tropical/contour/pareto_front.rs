@@ -12,8 +12,7 @@ use crate::tropical::{
 
 pub(super) type Key = (EffectsKey, u16);
 
-/// The labels from the first one whose key is not below `key`. It is usually near the start, so
-/// look there first.
+/// The first label to keep is usually near the start, so look there first.
 pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     let mut size = 1;
     while size < labels.len() && labels[size - 1].key() < key {
@@ -23,7 +22,7 @@ pub(super) fn skip_below(labels: &[Label], key: Key) -> &[Label] {
     &labels[near.partition_point(|a| a.key() < key)..]
 }
 
-/// A cursor over sorted labels. The keys in the calls of `below` and `run` must increase.
+/// The keys in the calls of `below` and `run` must increase.
 struct Cursor<'a> {
     labels: &'a [Label],
     start: usize,
@@ -56,11 +55,9 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// The fields of a label that `undominated` compares, and the index of the label. `undominated`
-/// reads these entries instead of the labels, which are twice as large.
+/// `undominated` reads these instead of the labels, which are twice as large.
 #[derive(Clone, Copy, Default)]
 pub(super) struct SortEntry {
-    /// The progress, CP, durability and quality as one number.
     key: u64,
     duration: u16,
     best_quality: u16,
@@ -85,7 +82,6 @@ impl SortEntry {
         (self.key >> 48) as u16
     }
 
-    /// See `Label::term`.
     fn term(self, steps: Steps) -> Monomial<4> {
         TermFields {
             cp: reversed((self.key >> 32) as u16),
@@ -98,12 +94,9 @@ impl SortEntry {
     }
 }
 
-/// The indices of labels, sorted by `Label::key`. In a run of labels with the same key, no later
-/// label dominates an earlier one. Of labels with the same term, the first one has the lowest
-/// `upper`, which is valid for all of them.
+/// In a run of labels with the same key, no later label dominates an earlier one.
 struct Runs {
     order: Buffer<SortEntry>,
-    /// The part of `order` for each `EffectsKey`.
     effects: Vec<(EffectsKey, Range<usize>)>,
 }
 
@@ -132,20 +125,14 @@ impl Runs {
     }
 }
 
-/// The labels that earlier steps or passes found.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Older<'a> {
-    /// Labels with the same number of steps that are not expanded yet.
     pub waiting: Sorted<'a>,
-    /// Expanded labels with the same number of steps.
     pub same: Sorted<'a>,
-    /// Expanded labels with fewer steps.
     pub shorter: Sorted<'a>,
 }
 
-/// Remove the labels of `new` that a label of any list dominates, and the labels of `older.waiting`
-/// that a label of `new` dominates. Return the indices of the others of these two lists, sorted by
-/// `Label::key`. The indices of `new` start after those of `older.waiting`.
+/// The returned indices of `new` start after those of `older.waiting`.
 pub(super) fn undominated(
     new: &ChunkList<Label>,
     older: Older<'_>,

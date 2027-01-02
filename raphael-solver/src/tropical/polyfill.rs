@@ -4,16 +4,12 @@ use raphael_sim::*;
 
 pub const TRICKS_OF_THE_TRADE_CP: u16 = 20;
 pub const MASTER_MEND_DURABILITY: u16 = 30;
-/// For each turn.
 pub const MANIPULATION_DURABILITY: u16 = 5;
 pub const MOST_INNER_QUIET: u8 = 10;
-/// The most CP and durability that one step can use.
 pub const MAX_STEP_CP: u16 = 250;
 pub const MAX_STEP_DURABILITY: u16 = 20;
 
-/// Every step costs or restores a multiple of this.
 pub const DURABILITY_UNIT: u16 = 5;
-/// The most units that Trained Perfection saves.
 pub const PERFECTION_UNITS: i32 = (MAX_STEP_DURABILITY / DURABILITY_UNIT) as i32;
 
 pub type SolutionCallback<'a> = dyn Fn(&[Action]) + 'a;
@@ -26,13 +22,10 @@ impl ActionCombo {
     }
 }
 
-/// The seconds that `steps` steps take if `slow_steps` of them take 3 seconds.
 pub fn duration(steps: u8, slow_steps: u8) -> u16 {
     2 * u16::from(steps) + u16::from(slow_steps)
 }
 
-/// The most units that a repair can restore. The units of a craft are rounded up, so this is from 1
-/// point to the maximum.
 pub fn most_restored_units(settings: &Settings) -> u16 {
     (settings.max_durability.div_ceil(DURABILITY_UNIT)).saturating_sub(1)
 }
@@ -40,7 +33,6 @@ pub fn most_restored_units(settings: &Settings) -> u16 {
 #[derive(Clone, Copy)]
 pub struct Repair {
     pub cp: i32,
-    /// The most units that it restores, at least 1.
     pub units: i32,
 }
 

@@ -7,8 +7,7 @@ use crate::utils::maximum_muscle_memory_utilization;
 use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings};
 use std::iter;
 
-/// Half CP in one CP. Most actions spend durability in pairs of 5 points, and prices in half CP can
-/// make their costs whole.
+/// Prices in half CP can make the costs of most actions whole.
 const UNITS_PER_CP: i32 = 2;
 /// CP for one step of the budget. Steps of 1 CP give a tighter bound but take twice as long to fill.
 /// With them, 4,411 crafts that fill a table took 20% longer to solve.
@@ -21,7 +20,6 @@ const QUICK_INNOVATION: i32 = 8;
 const TRICKS_CP: i32 = polyfill::TRICKS_OF_THE_TRADE_CP as i32;
 const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
 
-/// What 5 points of durability cost if the cheapest repair restores them.
 #[derive(Clone, Copy, Debug)]
 struct DurabilityPrice {
     /// In half CP, rounded.
@@ -54,11 +52,9 @@ impl DurabilityPrice {
     }
 }
 
-/// How crafts look to the tables.
 #[derive(Clone, Copy)]
 pub(super) struct PooledTerms {
     repair: DurabilityPrice,
-    /// The most progress that Muscle Memory can add.
     muscle_memory: i32,
 }
 
@@ -70,7 +66,6 @@ impl PooledTerms {
         }
     }
 
-    /// One step of a table's budget, in the unit of `ReducedState::budget`.
     pub(super) fn budget_step(self) -> i32 {
         BUDGET_STEP * self.repair.per
     }

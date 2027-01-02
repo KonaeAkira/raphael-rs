@@ -3,7 +3,7 @@ use crate::SolverSettings;
 use crate::tropical::{horizon::reward_in_exact_steps, tests::settings};
 use raphael_sim::{Condition, SimulationState, SpecialQualityState};
 
-pub(in crate::tropical::horizon::step_bound) fn graph(
+pub(in crate::tropical::horizon::reward_in_steps) fn graph(
     s: SolverSettings,
     requirement: Requirement,
 ) -> TemplateGraph {
@@ -20,7 +20,7 @@ pub(in crate::tropical::horizon::step_bound) fn graph(
 }
 
 /// The number of moves with two outcomes.
-pub(in crate::tropical::horizon::step_bound) fn pairs(g: &TemplateGraph) -> usize {
+pub(in crate::tropical::horizon::reward_in_steps) fn pairs(g: &TemplateGraph) -> usize {
     let moves = g.graph.nodes().flat_map(|(_, moves)| moves);
     moves
         .filter(|outcomes| matches!(outcomes, Outcomes::Worst(_)))

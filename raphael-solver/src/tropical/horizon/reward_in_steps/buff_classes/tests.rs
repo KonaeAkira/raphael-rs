@@ -4,7 +4,7 @@ use crate::{
     actions::{FULL_SEARCH_ACTIONS, use_action_combo},
     tropical::{
         horizon::{
-            step_bound::{
+            reward_in_steps::{
                 Requirement,
                 template_graph::{self, tests::graph},
             },
@@ -55,7 +55,7 @@ fn excluded(s: SolverSettings, requirement: Requirement) -> bool {
     let g = graph(s, requirement);
     let check = BuffClasses::new(&g).prove_max_quality_unreachable(&AtomicFlag::new());
     assert_ne!(check, MaxQualityCheck::Interrupted);
-    check == MaxQualityCheck::Excluded(Excluded(()))
+    check == MaxQualityCheck::Impossible(Impossible(()))
 }
 
 /// The best quality of the macros with at most `steps` steps.
