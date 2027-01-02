@@ -14,14 +14,14 @@ use raphael_sim::{Effects, Settings, SimulationState};
 use std::num::NonZeroU8;
 
 /// The first table that fits, before it is filled.
-pub(in crate::tropical) struct PlannedBound {
+pub(in crate::tropical) struct QualityBoundPlan {
     settings: CraftSettings,
     quality: QualityRule,
     memory: MemoryBudget,
     first: Selection<PlannedContour>,
 }
 
-impl PlannedBound {
+impl QualityBoundPlan {
     pub(in crate::tropical) fn new(
         settings: CraftSettings,
         quality: QualityRule,
@@ -139,7 +139,7 @@ fn exception(error: BuildError) -> SolverException {
     }
 }
 
-/// The bound that `PlannedBound::build` returns.
+/// The bound that `QualityBoundPlan::build` returns.
 // A solve has at most one value of this type at a time, so its size does not matter.
 // Use `allow`, not `expect`, because clippy does not report this lint on 32-bit targets.
 #[allow(clippy::large_enum_variant)]
@@ -150,22 +150,22 @@ enum BuiltBound {
     SearchWithoutTable,
 }
 
-pub(in crate::tropical) struct PooledQualityBound {
-    ceiling: Ceiling,
+pub(in crate::tropical) struct QualityBound {
+    root_bound: RootBound,
     bound: BuiltBound,
     /// Why better tables were not built.
     refusals: Vec<Refusal>,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::tropical::contour) struct Ceiling {
+pub(in crate::tropical::contour) struct RootBound {
     target: u16,
     upper: u16,
 }
 
-impl Ceiling {
-    /// The ceiling from the bound of the initial state. Return `None` if the bound is `None`,
-    /// which means that the craft cannot finish.
+impl RootBound {
+    /// `bound` is the bound of the initial state. Return `None` if it is `None`, which means that the
+    /// craft cannot finish.
     ///
     /// A missing table has its own function, `without_table`. This makes formal verification
     /// easier, because `without_table` cannot report that there is no solution.
@@ -174,7 +174,7 @@ impl Ceiling {
         Some(Self { target, upper })
     }
 
-    /// The ceiling if there is no table. The craft might not be able to finish.
+    /// The root bound if there is no table. The craft might not be able to finish.
     pub(in crate::tropical::contour) fn without_table(target: u16) -> Self {
         Self {
             target,
@@ -194,15 +194,15 @@ impl Ceiling {
 }
 
 /// This only writes to the log. Formal verification treats it as a function without a body, so
-/// keep the logging out of `PooledQualityBound::build`.
+/// keep the logging out of `QualityBound::build`.
 fn warn_unavailable(refusals: &[Refusal]) {
     log::warn!("Searching without a pooled bound: {refusals:?}");
 }
 
-impl PooledQualityBound {
+impl QualityBound {
     /// Return `NoSolution` if the bound shows that the craft cannot finish.
     pub(in crate::tropical) fn build(
-        planned: PlannedBound,
+        planned: QualityBoundPlan,
         stop: &AtomicFlag,
         stats: &mut Statistics,
     ) -> Result<Self, SolverException> {
@@ -210,18 +210,18 @@ impl PooledQualityBound {
         let sim = planned.settings().simulator_settings;
         let (bound, refusals) = planned.build(stop, stats)?;
         let target = sim.max_quality;
-        let ceiling = match &bound {
+        let root_bound = match &bound {
             BuiltBound::Table(table) => {
                 let root = u32::try_from(table.upper(SimulationState::new(&sim))).ok();
-                Ceiling::from_root(target, root).ok_or(SolverException::NoSolution)?
+                RootBound::from_root(target, root).ok_or(SolverException::NoSolution)?
             }
             BuiltBound::SearchWithoutTable => {
                 warn_unavailable(&refusals);
-                Ceiling::without_table(target)
+                RootBound::without_table(target)
             }
         };
         Ok(Self {
-            ceiling,
+            root_bound,
             bound,
             refusals,
         })
@@ -234,7 +234,7 @@ impl PooledQualityBound {
     #[cfg(test)]
     pub(in crate::tropical) fn unavailable(target: u16) -> Self {
         Self {
-            ceiling: Ceiling::without_table(target),
+            root_bound: RootBound::without_table(target),
             bound: BuiltBound::SearchWithoutTable,
             refusals: vec![Refusal::TooLarge],
         }
@@ -252,8 +252,8 @@ impl PooledQualityBound {
         matches!(self.bound, BuiltBound::Table(_))
     }
 
-    pub(in crate::tropical::contour) fn ceiling(&self) -> Ceiling {
-        self.ceiling
+    pub(in crate::tropical::contour) fn root_bound(&self) -> RootBound {
+        self.root_bound
     }
 
     /// Return `None` if the state cannot finish.
@@ -261,21 +261,21 @@ impl PooledQualityBound {
     pub(in crate::tropical::contour) fn upper(&self, state: SimulationState) -> Option<u32> {
         match &self.bound {
             BuiltBound::Table(table) => u32::try_from(table.upper(state)).ok(),
-            BuiltBound::SearchWithoutTable => Some(u32::from(self.ceiling.target)),
+            BuiltBound::SearchWithoutTable => Some(u32::from(self.root_bound.target)),
         }
     }
 
     pub(in crate::tropical) fn root_may_reach_cap(&self) -> bool {
-        !self.ceiling().below_cap()
+        !self.root_bound().below_cap()
     }
 
     #[inline]
     pub(in crate::tropical) fn may_reach_cap(&self, state: SimulationState) -> bool {
-        self.upper(state) >= Some(u32::from(self.ceiling.target))
+        self.upper(state) >= Some(u32::from(self.root_bound.target))
     }
 }
 
-impl<'a> BoundTable for &'a PooledQualityBound {
+impl<'a> BoundTable for &'a QualityBound {
     type Frozen = Frozen<'a, BoxedView>;
 
     fn freeze(self, effects: Effects, _: NonZeroU8) -> Option<Frozen<'a, BoxedView>> {

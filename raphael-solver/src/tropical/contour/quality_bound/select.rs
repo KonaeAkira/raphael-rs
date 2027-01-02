@@ -1,7 +1,7 @@
 //! The choice of the tightest table that fits.
 use super::{
-    state::{BUDGET_STEP, Durability, contour},
-    table::{BoxedView, Merged, Planned, QualityRule, Table, accepted},
+    state::{BUDGET_STEP, DurabilityPrice, contour},
+    table::{BoxedView, Merged, QualityRule, Table, TablePlan, accepted},
 };
 use crate::{
     AtomicFlag,
@@ -25,7 +25,7 @@ pub(in crate::tropical) type ContourTable = Table<BoxedView>;
 
 pub(super) struct PlannedContour {
     pub(super) width: ColumnWidth,
-    pub(super) table: Planned<BoxedView>,
+    pub(super) table: TablePlan<BoxedView>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,7 +92,7 @@ pub(super) fn select<T>(
     mut accept: impl FnMut(PlannedContour) -> Result<T, BuildError>,
 ) -> Result<Selection<T>, BuildError> {
     let setup = setup(settings);
-    let repair = Durability::new(settings);
+    let repair = DurabilityPrice::new(settings);
     let muscle_memory = i32::from(maximum_muscle_memory_utilization(settings)) + 1;
     let reduce = move |craft: &Craft| contour(craft, repair, muscle_memory);
     let mut refusals = Vec::new();
@@ -107,7 +107,7 @@ pub(super) fn select<T>(
     if let Some(merged) = accepted(merged, &mut refusals)? {
         for (step, width) in widths(settings) {
             let needs_step = step * i32::from(settings.base_progress);
-            let accept = |planned: Planned<_>| {
+            let accept = |planned: TablePlan<_>| {
                 let table = planned.boxed();
                 accept(PlannedContour { width, table })
             };

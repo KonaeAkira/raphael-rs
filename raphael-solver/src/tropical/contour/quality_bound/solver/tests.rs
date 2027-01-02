@@ -11,7 +11,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 use raphael_sim::*;
 use wide::i32x8;
 
-impl PlannedBound {
+impl QualityBoundPlan {
     /// A plan for the first table with wide columns.
     pub(in crate::tropical) fn with_wide_columns(self, stop: &AtomicFlag) -> Self {
         let first = select(
@@ -164,7 +164,7 @@ mod suffixes {
         ]);
         let sim = &mut settings.simulator_settings;
         // Here Master Mend restores 3 units for 88 CP. A unit costs 29.5 CP after rounding, so
-        // `Durability` needs `extra`. This is not the case at most other durabilities.
+        // `DurabilityPrice` needs `extra`. This is not the case at most other durabilities.
         (sim.max_durability, sim.max_cp) = (20, 106);
         (sim.max_progress, sim.base_progress) = (505, 101);
         (sim.max_quality, sim.base_quality) = (2000, 101);
@@ -246,7 +246,8 @@ fn cancellation_stops_planning() {
     stop.set();
     let settings = CraftSettings::new(settings(&[Action::BasicSynthesis])).unwrap();
     let memory = MemoryBudget::unlimited();
-    let error = PlannedBound::new(settings, quality_with_cp_and_durability, &memory, &stop).err();
+    let error =
+        QualityBoundPlan::new(settings, quality_with_cp_and_durability, &memory, &stop).err();
     assert_eq!(error, Some(SolverException::Interrupted));
 }
 
@@ -270,7 +271,7 @@ fn a_state_that_cannot_finish_has_no_bound_at_any_target() {
             };
             let settings = CraftSettings::new(s).unwrap();
             let planned =
-                PlannedBound::new(settings, quality_with_cp_and_durability, &memory, &stop)
+                QualityBoundPlan::new(settings, quality_with_cp_and_durability, &memory, &stop)
                     .unwrap();
             let (bound, _) = planned.build(&stop, &mut Statistics::default()).unwrap();
             let BuiltBound::Table(bound) = bound else {
@@ -288,7 +289,7 @@ fn every_charge_but_one_adds_work() {
     let mut sim = settings(&[]).simulator_settings;
     let mut work = |charges| {
         sim.stellar_steady_hand_charges = charges;
-        PlannedBound::small_work(&sim, 100).0
+        QualityBoundPlan::small_work(&sim, 100).0
     };
     let one = work(1);
     assert!(one > 0);
@@ -329,7 +330,7 @@ fn scalar_and_frozen_lookups_agree() {
         sim.adversarial = adversarial;
         let sim = s.simulator_settings;
         let stop = AtomicFlag::new();
-        let planned = PlannedBound::new(
+        let planned = QualityBoundPlan::new(
             CraftSettings::new(s).unwrap(),
             quality_with_cp_and_durability,
             &MemoryBudget::unlimited(),

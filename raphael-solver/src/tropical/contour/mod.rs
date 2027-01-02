@@ -39,7 +39,7 @@ use dp_tables::{
     one_if as done_if,
 };
 use progress::Breakpoints;
-use quality_bound::{Ceiling, PooledQualityBound};
+use quality_bound::{QualityBound, RootBound};
 use runs::Packed;
 
 const TWICE: NonZeroUsize = NonZeroUsize::new(2).unwrap();
@@ -134,7 +134,7 @@ impl PendingLabel for Label {
         self.action
     }
 
-    type Rule = Ceiling;
+    type Rule = RootBound;
 
     /// `group_by_effects` allocates an entry and a `u32`. Later `join` has the entries and the
     /// indices that it returns.
@@ -142,10 +142,10 @@ impl PendingLabel for Label {
 
     fn prune(
         labels: SameDepth<'_, Self>,
-        ceiling: Ceiling,
+        root_bound: RootBound,
         memory: &MemoryBudget,
     ) -> Result<Buffer<u32>, OutOfMemory> {
-        runs::join(labels.labels(), runs::Older::default(), ceiling, memory)
+        runs::join(labels.labels(), runs::Older::default(), root_bound, memory)
     }
 }
 
@@ -198,7 +198,7 @@ impl Label {
 
 #[derive(Clone, Copy)]
 enum Steps {
-    Same(Ceiling),
+    Same(RootBound),
     /// Any finish of the longer label also works from the shorter one. It then gives at least the
     /// same quality in fewer steps, so the durations do not matter. The term of the shorter label
     /// has the shortest duration, so it can also be compared with a term for `Same`.
@@ -241,9 +241,9 @@ struct TermFields {
 impl TermFields {
     fn term(self, steps: Steps) -> Monomial<4> {
         let (time, needed) = match steps {
-            Steps::Same(ceiling) => {
+            Steps::Same(root_bound) => {
                 let time = i32::from(u16::MAX - self.duration);
-                (time, if ceiling.below_cap() { 0 } else { time })
+                (time, if root_bound.below_cap() { 0 } else { time })
             }
             Steps::Fewer => (u16::MAX.into(), u16::MAX.into()),
         };
@@ -262,11 +262,11 @@ impl TermFields {
 }
 
 impl Label {
-    fn root(query: &Query<'_>, ceiling: Ceiling) -> Self {
+    fn root(query: &Query<'_>, root_bound: RootBound) -> Self {
         Self::from(LabelFields {
             state: SimulationState::new(&query.settings().simulator_settings),
             duration: 0,
-            upper: ceiling.upper(),
+            upper: root_bound.upper(),
             parent: 0,
             action: None,
         })
@@ -280,8 +280,8 @@ mod tests;
 
 #[test]
 fn a_label_covers_another_one() {
-    let root = Ceiling::from_root(10, Some(10)).unwrap();
-    let below = Ceiling::from_root(10, Some(5)).unwrap();
+    let root = RootBound::from_root(10, Some(10)).unwrap();
+    let below = RootBound::from_root(10, Some(5)).unwrap();
     let max = u16::MAX;
     let label = |[cp, durability, quality, unreliable_quality, duration]: [u16; 5]| Label {
         effects: Effects::new(),

@@ -6,8 +6,8 @@ use std::num::NonZeroUsize;
 use crate::{SolverException, actions::ActionCombo};
 
 use super::{
-    Breakpoints, Candidate, Label, Pending, PooledQualityBound, Query, QueuedLayer, Score,
-    Statistics, Trace,
+    Breakpoints, Candidate, Label, Pending, QualityBound, Query, QueuedLayer, Score, Statistics,
+    Trace,
     expand::{BATCH, Cut, Expansion},
     layers::{Layers, SortedLabels},
 };
@@ -25,7 +25,7 @@ const BLOCK: usize = 32_768;
 pub(super) struct Beam<'a> {
     query: &'a Query<'a>,
     breakpoints: Breakpoints,
-    quality_bound: &'a PooledQualityBound,
+    quality_bound: &'a QualityBound,
     layers: Layers,
     pending: Pending<Label>,
     pub best_finish: Option<Candidate>,
@@ -37,14 +37,14 @@ pub(super) struct Beam<'a> {
 impl<'a> Beam<'a> {
     pub fn from_root(
         query: &'a Query<'a>,
-        quality_bound: &'a PooledQualityBound,
+        quality_bound: &'a QualityBound,
     ) -> Result<Self, OutOfMemory> {
         let memory = query.memory();
         Ok(Self {
             query,
             quality_bound,
             breakpoints: Breakpoints::new(*query.settings()),
-            layers: Layers::new(Label::root(query, quality_bound.ceiling()), memory)?,
+            layers: Layers::new(Label::root(query, quality_bound.root_bound()), memory)?,
             pending: Pending::new(memory),
             best_finish: None,
             trace: Trace::new(memory),
@@ -71,11 +71,11 @@ impl<'a> Beam<'a> {
         stats: &mut Statistics,
     ) -> Result<(), SolverException> {
         self.pending = Pending::new(self.query.memory());
-        let ceiling = self.quality_bound.ceiling();
+        let root_bound = self.quality_bound.root_bound();
         while let Some(layer) = self.next_length(width)? {
             let depth = layer.depth();
             let cut = self.score_to_beat();
-            let best = self.layers.take_best(layer, width, cut, ceiling)?;
+            let best = self.layers.take_best(layer, width, cut, root_bound)?;
             self.expand(&best, depth, cut, stats)?;
         }
         Ok(())
@@ -177,7 +177,7 @@ impl<'a> Beam<'a> {
             if self.pending.exceeds_limit() {
                 // A label that is dominated now cannot lead to a better result than the label
                 // that dominates it, so it does not have to wait until its layer is taken.
-                self.pending.prune(self.quality_bound.ceiling())?;
+                self.pending.prune(self.quality_bound.root_bound())?;
             }
         }
         self.query.report(stats.expanded_labels);
@@ -199,7 +199,7 @@ impl<'a> Beam<'a> {
         if (self.pending).retain(|label, depth| cut.eligible(label.upper, depth)) > 0 {
             return Ok(());
         }
-        self.pending.prune_once(self.quality_bound.ceiling())
+        self.pending.prune_once(self.quality_bound.root_bound())
     }
 
     fn next_length(
@@ -254,11 +254,11 @@ mod tests {
         let labels: Vec<_> = (0..10)
             .map(|progress| Label {
                 progress,
-                ..Label::root(&query, quality.ceiling())
+                ..Label::root(&query, quality.root_bound())
             })
             .collect();
         let mut beam = Beam {
-            layers: Layers::with_waiting(labels, quality.ceiling()),
+            layers: Layers::with_waiting(labels, quality.root_bound()),
             ..Beam::from_root(&query, quality).unwrap()
         };
         let mut stats = Statistics::default();
@@ -285,7 +285,7 @@ mod tests {
         let labels = (0..1000)
             .map(|progress| Label {
                 progress,
-                ..Label::root(&query, quality.ceiling())
+                ..Label::root(&query, quality.root_bound())
             })
             .collect();
         test(Beam::from_root(&query, quality).unwrap(), labels);
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn a_layer_that_cannot_improve_the_finish_needs_no_memory() {
         with_labels(|mut beam, labels| {
-            beam.layers = Layers::with_waiting(labels, beam.quality_bound.ceiling());
+            beam.layers = Layers::with_waiting(labels, beam.quality_bound.root_bound());
             finish(&mut beam);
             let memory = beam.query.memory();
             let _held = memory.reserve(memory.left() - (16 << 10)).unwrap();
@@ -318,7 +318,7 @@ mod tests {
     #[test]
     fn a_small_layer_is_expanded_without_memory_for_a_copy() {
         with_labels(|mut beam, labels| {
-            let prefixes = SortedLabels::new(labels, beam.quality_bound.ceiling());
+            let prefixes = SortedLabels::new(labels, beam.quality_bound.root_bound());
             let bytes = Trace::record_bytes(prefixes.len());
             assert!(bytes < prefixes.len() * size_of::<Label>());
             finish(&mut beam);
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn a_refused_label_fits_after_a_prune() {
         with_labels(|beam, labels| {
-            let ceiling = beam.quality_bound.ceiling();
+            let root_bound = beam.quality_bound.root_bound();
             let memory = MemoryBudget::new(64 << 10);
             let mut pending = Pending::new(&memory);
             let label = labels[7];
@@ -365,9 +365,9 @@ mod tests {
                 };
                 assert!(pushed > 100);
                 assert_eq!(refused.progress, label.progress);
-                pending.prune_once(ceiling).unwrap();
+                pending.prune_once(root_bound).unwrap();
                 assert!(pending.push(refused).is_ok());
-                assert_eq!(pending.prune_once(ceiling), Err(OutOfMemory));
+                assert_eq!(pending.prune_once(root_bound), Err(OutOfMemory));
                 pending.advance();
             }
         });

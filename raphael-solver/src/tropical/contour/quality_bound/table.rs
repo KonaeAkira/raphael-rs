@@ -4,7 +4,7 @@ use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
     template_graph::{
-        Amounts, Craft, Losses, MOST_LOSSES, PooledEdge, ReducedState, Setup, Steps, Template,
+        Amounts, Craft, Losses, MOST_LOSSES, PooledEdge, ReducedState, Rounding, Setup, Template,
         Weights, numbers, pooled_graph, round_up, weigh,
     },
 };
@@ -79,7 +79,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
         bytes: usize,
         stop: &AtomicFlag,
         refusals: &mut Vec<Refusal>,
-        mut accept: impl FnMut(Planned<V>) -> Result<T, BuildError>,
+        mut accept: impl FnMut(TablePlan<V>) -> Result<T, BuildError>,
     ) -> Result<Option<T>, BuildError> {
         let Self {
             setup,
@@ -87,7 +87,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
             weights,
             ..
         } = *self;
-        let size = Steps {
+        let size = Rounding {
             budget: self.budget_step,
             needs: needs_step,
         };
@@ -105,7 +105,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }
-            let planned = Planned {
+            let planned = TablePlan {
                 setup: setup.clone(),
                 reduce,
                 weights,
@@ -139,22 +139,22 @@ pub(super) fn accepted<T>(
 pub(in crate::tropical) type BoxedView = Box<dyn Fn(&Craft) -> ReducedState + Send + Sync>;
 
 /// `Table` before it is filled.
-pub(super) struct Planned<V> {
+pub(super) struct TablePlan<V> {
     setup: Setup,
     reduce: V,
     weights: Weights,
-    size: Steps,
+    size: Rounding,
     cells: Plan<Template, Capped>,
     estimate: Estimate,
 }
 
-impl<V: Fn(&Craft) -> ReducedState> Planned<V> {
+impl<V: Fn(&Craft) -> ReducedState> TablePlan<V> {
     /// The same plan with a type that has a name.
-    pub(super) fn boxed(self) -> Planned<BoxedView>
+    pub(super) fn boxed(self) -> TablePlan<BoxedView>
     where
         V: Send + Sync + 'static,
     {
-        Planned {
+        TablePlan {
             setup: self.setup,
             reduce: Box::new(self.reduce),
             weights: self.weights,
@@ -183,7 +183,7 @@ pub(in crate::tropical) struct Table<V> {
     setup: Setup,
     reduce: V,
     weights: Weights,
-    size: Steps,
+    size: Rounding,
     cells: Filled<Template, Capped>,
 }
 

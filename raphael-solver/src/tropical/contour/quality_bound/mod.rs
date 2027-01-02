@@ -7,8 +7,8 @@ mod state;
 mod table;
 
 pub(in crate::tropical) use select::ColumnWidth;
-pub(super) use solver::Ceiling;
-pub(in crate::tropical) use solver::{PlannedBound, PooledQualityBound};
+pub(super) use solver::RootBound;
+pub(in crate::tropical) use solver::{QualityBound, QualityBoundPlan};
 pub(in crate::tropical) use table::QualityRule;
 pub(super) use table::{BoxedView, Frozen};
 

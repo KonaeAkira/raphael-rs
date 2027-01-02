@@ -2,7 +2,7 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
+    Candidate, CheckedSettings, Label, LabelFields, QualityBound, Recorded,
     progress::Breakpoints,
     quality_bound::{BoxedView, Frozen},
 };
@@ -44,7 +44,7 @@ impl Cut {
 pub(super) struct Expansion<'a> {
     settings: CheckedSettings,
     breakpoints: &'a Breakpoints,
-    quality_bound: &'a PooledQualityBound,
+    quality_bound: &'a QualityBound,
     depth: u16,
     cut: Cut,
 }
@@ -53,7 +53,7 @@ impl<'a> Expansion<'a> {
     pub fn new(
         settings: CheckedSettings,
         breakpoints: &'a Breakpoints,
-        quality_bound: &'a PooledQualityBound,
+        quality_bound: &'a QualityBound,
         depth: u16,
         cut: Cut,
     ) -> Self {

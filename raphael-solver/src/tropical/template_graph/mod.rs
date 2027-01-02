@@ -39,7 +39,7 @@ pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]
-pub struct Steps {
+pub struct Rounding {
     pub budget: i32,
     pub needs: i32,
 }

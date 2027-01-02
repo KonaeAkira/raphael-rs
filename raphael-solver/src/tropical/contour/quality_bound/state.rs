@@ -21,7 +21,7 @@ const _: () = assert!(HEART_AND_SOUL > TRICKS_CP);
 
 /// What 5 points of durability cost if the cheapest repair restores them.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Durability {
+pub(super) struct DurabilityPrice {
     /// In half CP, rounded.
     price: i32,
     /// At the rounded price, a repair can restore more than it costs. `extra / per` half CP for each CP
@@ -30,7 +30,7 @@ pub(super) struct Durability {
     pub(super) per: i32,
 }
 
-impl Durability {
+impl DurabilityPrice {
     pub(super) fn new(settings: &Settings) -> Self {
         let repairs = Repair::options(settings);
         let mut cheapest = Repair { cp: 100, units: 1 };
@@ -52,7 +52,7 @@ impl Durability {
     }
 }
 
-pub(super) fn contour(craft: &Craft, repair: Durability, muscle_memory: i32) -> ReducedState {
+pub(super) fn contour(craft: &Craft, repair: DurabilityPrice, muscle_memory: i32) -> ReducedState {
     let mut buffs = craft.buffs;
     let mut durability = craft.durability;
     let mut progress_left = craft.progress_left;

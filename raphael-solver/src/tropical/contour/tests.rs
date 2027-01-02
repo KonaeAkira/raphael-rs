@@ -35,7 +35,7 @@ fn consecutive_targets_have_independent_tables() {
             query
                 .quality_with_cp_and_durability(&mut stats)
                 .unwrap()
-                .ceiling()
+                .root_bound()
                 .upper(),
             target
         );
@@ -138,13 +138,13 @@ fn when_both_words_reach_the_cap_the_faster_one_survives() {
     assert!(x.quality > y.quality && x.duration > y.duration);
     let stop = AtomicFlag::new();
     let query = Query::new(settings, &stop, ProgressReporter::new(&|_| {})).unwrap();
-    let ceiling = query
+    let root_bound = query
         .quality_with_cp_and_durability(&mut Statistics::default())
         .unwrap()
-        .ceiling();
+        .root_bound();
     assert_eq!((x.quality, x.duration), (468, 9));
     assert_eq!((y.quality, y.duration), (332, 8));
-    let labels = pruned(vec![x, y], ceiling);
+    let labels = pruned(vec![x, y], root_bound);
     assert!(labels.iter().any(|e| e.duration == y.duration));
 }
 
@@ -301,7 +301,7 @@ fn equal_labels_keep_the_lower_upper_bound() {
         vec![label(5, 0), label(9, 1)],
         vec![label(5, 1), label(9, 0)],
     ] {
-        let labels = pruned(labels, Ceiling::without_table(10));
+        let labels = pruned(labels, RootBound::without_table(10));
         assert_eq!(labels.iter().map(|x| x.upper).collect::<Vec<_>>(), [5]);
     }
 }
