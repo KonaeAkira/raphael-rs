@@ -34,10 +34,6 @@ pub struct ReducedState {
     pub value: i32,
 }
 
-/// The one set of buffs that represents a reduced state in Horizon's graph. Choosing the wrong set
-/// can invalidate the bounds. Contour searches for its own representatives.
-pub type RepresentativeOf<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
-
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]
 pub struct Rounding {

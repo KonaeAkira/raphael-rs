@@ -2,14 +2,14 @@
 //! edge keeps the `ResourceUsage` of every step that it stands for.
 use super::{
     prices::Prices,
-    state::{Change, Requirement, ResourceUsage, Terms},
+    state::{Requirement, ResourceUsage, Terms},
 };
 use crate::tropical::{
     CheckedSettings, TABLE_BYTES,
     horizon::{NODE_LIMIT, RewardRule},
     template_graph::{
-        self, Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, RepresentativeOf,
-        Setup, Template, UnreliableLevels, round_up,
+        self, Amounts, Craft, Explorer, MergedStep, ReducedState, Representative, Setup, Template,
+        UnreliableLevels, round_up,
     },
 };
 use crate::{AtomicFlag, actions::FULL_SEARCH_ACTIONS};
@@ -56,10 +56,9 @@ type UsagesOfMoves = Vec<(u32, ResourceUsage)>;
 /// The moves of `node` with their usages. `Edge::usages` counts from the first usage of the node.
 fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     explorer: &Explorer<'_, V>,
-    needs_step: i32,
+    terms: Terms,
     node: Template,
     representatives: &[Representative],
-    usage: &impl Fn(Change) -> ResourceUsage,
 ) -> (Vec<Outcomes<(Template, Edge)>>, UsagesOfMoves) {
     let waited = explorer.wait(node, representatives[0].buffs);
     let wait_edge = Edge {
@@ -84,11 +83,10 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
         });
         let Amounts {
             cp,
-            durability,
             progress_left,
             quality,
             steps_left,
-            quality_left: _,
+            ..
         } = step.changes[0];
         if to == [waited; 2] && steps_left == -1 && cp <= 0 && progress_left == 0 && quality == 0 {
             return;
@@ -98,7 +96,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             usage_count: 0,
             steps: seen.cost as u8,
             // `TemplateGraph::new` limits the needs of a craft, so `u16::MAX` covers all of them.
-            toward_target: round_up(seen.cover.max(0), needs_step)
+            toward_target: round_up(seen.cover.max(0), terms.base)
                 .try_into()
                 .unwrap_or(u16::MAX),
             can_end: step.can_end,
@@ -114,15 +112,7 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
             edges.push((to, both));
             edges.len() - 1
         });
-        let change = Change {
-            before: step.before,
-            after: step.after,
-            cp,
-            durability,
-            progress: -progress_left,
-            quality,
-        };
-        usages.push((index as u32, usage(change)));
+        usages.push((index as u32, ResourceUsage::new(step, terms)));
     });
     // `BuffClasses` looks at the usages in the order of the actions.
     usages.sort_by_key(|&(edge, _)| edge);
@@ -147,25 +137,21 @@ fn moves<V: Fn(&Craft) -> ReducedState + Sync>(
     (moves.collect(), usages)
 }
 
-/// The budget of the function must be the steps. `usage` gets every step.
-#[expect(clippy::too_many_arguments)]
-fn explore<V: Fn(&Craft) -> ReducedState + Sync>(
+/// The graph of `terms`, and the usages that its edges refer to.
+fn explore(
     setup: &Setup,
-    needs_step: i32,
-    node_limit: usize,
+    terms: Terms,
     memory: &MemoryBudget,
     stop: &AtomicFlag,
-    reduce: V,
-    representative: RepresentativeOf<'_>,
-    usage: impl Fn(Change) -> ResourceUsage + Sync,
 ) -> Result<(Graph<Template, Edge>, Buffer<ResourceUsage>), BuildError> {
-    let explorer = Explorer::new(setup, reduce);
+    let explorer = Explorer::new(setup, |craft| terms.reduce(craft));
+    let initial = Effects::initial(&setup.settings);
     let expand = |node: Template| {
-        let representatives = [explorer.representative(representative(node.buffs))];
-        moves(&explorer, needs_step, node, &representatives, &usage)
+        let buffs = Terms::representative(node.buffs, initial);
+        moves(&explorer, terms, node, &[explorer.representative(buffs)])
     };
     let mut usages = memory.buffer(0)?;
-    let mut graph = GraphBuilder::new(explorer.root(), node_limit, memory, stop)?;
+    let mut graph = GraphBuilder::new(explorer.root(), NODE_LIMIT, memory, stop)?;
     while let Some(batch) = graph.next_batch() {
         batch.expand_with(expand, |(row, of_node)| {
             let first = usages.len() as u32;
@@ -249,17 +235,7 @@ impl TemplateGraph {
                 .collect(),
             unreliable_levels: UNRELIABLE_LEVELS,
         };
-        let initial = Effects::initial(&setup.settings);
-        let (graph, usages) = explore(
-            &setup,
-            model.terms.base,
-            NODE_LIMIT,
-            memory,
-            stop,
-            |craft| model.terms.reduce(craft),
-            &|buffs| Terms::representative(buffs, initial),
-            |change| ResourceUsage::new(&change, model.terms),
-        )?;
+        let (graph, usages) = explore(&setup, model.terms, memory, stop)?;
         let scratch = Scratch {
             bytes: TABLE_BYTES,
             stop,

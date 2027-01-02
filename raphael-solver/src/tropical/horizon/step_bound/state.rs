@@ -3,7 +3,7 @@ use crate::tropical::{
     horizon::DEFAULT_HORIZON,
     polyfill::PERFECTION_UNITS,
     state_block::States,
-    template_graph::{Craft, ReducedState},
+    template_graph::{Craft, MergedStep, ReducedState},
 };
 use crate::utils::maximum_muscle_memory_utilization;
 use raphael_sim::{ActionImpl, Effects, GreatStrides, Settings, SimulationState};
@@ -83,7 +83,8 @@ impl Terms {
         }
     }
 
-    /// The `RepresentativeOf` of `reduce` for a craft that starts with `initial`. A craft that can
+    /// The one set of buffs that represents the reduced state `buffs` in the graph of a craft that
+    /// starts with `initial`. A wrong set can invalidate the bounds. A craft that can
     /// still use Heart and Soul, Quick Innovation and all charges has every move of one that
     /// cannot. The reduced state already pays for Muscle Memory, and Trained Perfection must not be
     /// allowed.
@@ -130,18 +131,6 @@ impl Terms {
     }
 }
 
-/// What a step changes. It has all buffs, also those that the reduced state leaves out.
-pub(super) struct Change {
-    pub(super) before: Effects,
-    pub(super) after: Effects,
-    pub(super) cp: i32,
-    /// See `Craft::durability`.
-    pub(super) durability: i32,
-    pub(super) progress: i32,
-    /// The quality of the first outcome.
-    pub(super) quality: i32,
-}
-
 /// What a step changes besides the reduced state. The amounts that it spends are negative.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ResourceUsage {
@@ -168,13 +157,14 @@ impl ResourceUsage {
         charges: 0,
     };
 
-    pub(super) fn new(change: &Change, terms: Terms) -> Self {
-        let Change { before, after, .. } = *change;
-        let more = |amount: fn(Effects) -> i16| amount(after) - amount(before);
-        let progress = change.progress + terms.muscle_memory(after);
+    pub(super) fn new(step: &MergedStep, terms: Terms) -> Self {
+        // The quality of the first outcome.
+        let change = &step.changes[0];
+        let more = |amount: fn(Effects) -> i16| amount(step.after) - amount(step.before);
+        let progress = terms.muscle_memory(step.after) - change.progress_left;
         let (_, reward) = terms.needs_and_reward(progress, change.quality);
         // With `backload_progress`, progress also takes Quick Innovation away. That is not a use.
-        let quick_innovation = if change.progress > 0 {
+        let quick_innovation = if change.progress_left < 0 {
             0
         } else {
             more(|e| e.quick_innovation_available().into())
