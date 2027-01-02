@@ -7,7 +7,7 @@ use tropical_algebra::{
     skyline::{Kept, Skyline},
 };
 
-use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::Ceiling};
+use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::RootBound};
 use crate::tropical::{
     layer::{EffectsKey, group_by_effects},
     reversed, sort_key,
@@ -151,10 +151,10 @@ pub(super) struct Older<'a> {
 pub(super) fn join(
     new: &ChunkList<Label>,
     older: Older<'_>,
-    ceiling: Ceiling,
+    root_bound: RootBound,
     memory: &MemoryBudget,
 ) -> Result<Buffer<u32>, OutOfMemory> {
-    let steps = Steps::Same(ceiling);
+    let steps = Steps::Same(root_bound);
     let mut waiting = Rest::new(older.waiting);
     let mut same = Rest::new(older.same);
     let mut shorter = Rest::new(older.shorter);
@@ -243,12 +243,12 @@ fn join_removes_exactly_the_covered_labels() {
         parents.sort_unstable();
         parents
     };
-    for (round, ceiling) in [10, 5]
-        .map(|upper| Ceiling::from_root(10, Some(upper)).unwrap())
+    for (round, root_bound) in [10, 5]
+        .map(|upper| RootBound::from_root(10, Some(upper)).unwrap())
         .into_iter()
-        .flat_map(|ceiling| (0..200).map(move |round| (round, ceiling)))
+        .flat_map(|root_bound| (0..200).map(move |round| (round, root_bound)))
     {
-        let steps = Steps::Same(ceiling);
+        let steps = Steps::Same(root_bound);
         let covers =
             |a: &Label, b: &Label, steps| a.key() == b.key() && a.term(steps).covers(b.term(steps));
         // Of labels that cover each other, the one with the lowest `upper` and `parent` is kept.
@@ -290,7 +290,7 @@ fn join_removes_exactly_the_covered_labels() {
         let mut list = ChunkList::new(&memory);
         (new.iter()).for_each(|&label| list.push_or_grow(label).unwrap());
         let both = [waiting.as_slice(), &new].concat();
-        let actual = join(&list, older, ceiling, &memory).unwrap();
+        let actual = join(&list, older, root_bound, &memory).unwrap();
         let actual: Vec<Label> = actual.iter().map(|&i| both[i as usize]).collect();
         assert!(actual.is_sorted_by_key(Label::key));
         assert_eq!(parents(&actual), parents(&expected));

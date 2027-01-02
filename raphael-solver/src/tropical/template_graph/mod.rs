@@ -3,23 +3,19 @@
 //! and builds the graph.
 mod actions;
 mod buffs;
-pub(super) mod contour;
 mod counted;
 mod explore;
 pub(super) mod horizon;
 mod pooled;
-mod table;
 
 use crate::actions::finish_combo;
-pub(super) use contour::{ColumnWidth, ContourTable, PlannedContour, Selection, select};
 pub(super) use counted::{Change, Counted, Edge, Way};
 pub(super) use explore::Setup;
-pub(super) use pooled::PooledEdge;
+pub(super) use pooled::{PooledEdge, pooled_graph};
 use raphael_sim::{
     Action, ActionImpl, Combo, Condition, Effects, Settings, SimulationState, SpecialQualityState,
     StellarSteadyHand,
 };
-pub(super) use table::{BoxedView, Frozen, QualityRule};
 use tropical_algebra::number::Number;
 
 /// What a table sees when it looks at a craft.
@@ -45,21 +41,21 @@ pub type Source<'a> = &'a (dyn Fn(Effects) -> Effects + Sync);
 
 /// Larger steps make the table smaller and the bounds looser.
 #[derive(Clone, Copy, Debug)]
-pub struct Steps {
+pub struct Rounding {
     pub budget: i32,
     pub needs: i32,
 }
 
 /// The weights of each quantity in the budget, the needs and the value.
-type Weights = Amounts<[i32; 3]>;
+pub(super) type Weights = Amounts<[i32; 3]>;
 
-fn numbers(reduced: ReducedState) -> [i32; 3] {
+pub(super) fn numbers(reduced: ReducedState) -> [i32; 3] {
     [reduced.budget, reduced.needs, reduced.value]
 }
 
 /// What the amounts add to the budget, the needs and the value.
 #[inline]
-fn weigh<N: Number>(weights: &Weights, amounts: Amounts<N>) -> [N; 3] {
+pub(super) fn weigh<N: Number>(weights: &Weights, amounts: Amounts<N>) -> [N; 3] {
     let weights = weights.to_array();
     let amounts = amounts.to_array();
     std::array::from_fn(|k| {
@@ -80,19 +76,19 @@ fn weights_at(reduce: &impl Fn(&Craft) -> ReducedState, buffs: Effects) -> Weigh
     }))
 }
 
-fn round_up(amount: i32, step: i32) -> i32 {
+pub(super) fn round_up(amount: i32, step: i32) -> i32 {
     (amount.max(0) + step - 1).div_euclid(step)
 }
 
 /// A number for each quantity of a `Craft`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Amounts<T> {
-    cp: T,
-    durability: T,
-    progress_left: T,
-    quality: T,
-    quality_left: T,
-    steps_left: T,
+    pub cp: T,
+    pub durability: T,
+    pub progress_left: T,
+    pub quality: T,
+    pub quality_left: T,
+    pub steps_left: T,
 }
 
 impl<T: Copy> Amounts<T> {
@@ -153,6 +149,9 @@ pub struct Craft {
     pub steps_left: i32,
 }
 
+/// More steps than any craft takes, for a table that does not count them.
+pub const UNCOUNTED: i32 = 1000;
+
 impl Craft {
     fn new(buffs: Effects, amounts: Amounts<i32>) -> Self {
         let Amounts {
@@ -176,6 +175,21 @@ impl Craft {
 
     pub fn empty(buffs: Effects) -> Self {
         Self::new(buffs, Amounts::default())
+    }
+
+    /// `steps_left` counts only for a table that counts steps.
+    pub fn from_simulation(settings: &Settings, state: &SimulationState, steps_left: i32) -> Self {
+        // Manipulation cannot restore durability on the last step.
+        let turns = i32::from(state.effects.manipulation()).min((steps_left - 1).max(0));
+        Self {
+            buffs: state.effects.with_manipulation(0),
+            cp: state.cp.into(),
+            durability: i32::from(state.durability.div_ceil(5)) + 1 + turns,
+            progress_left: i32::from(settings.max_progress) - i32::from(state.progress),
+            quality: state.quality.into(),
+            quality_left: i32::from(settings.max_quality) - i32::from(state.quality),
+            steps_left,
+        }
     }
 }
 
@@ -215,15 +229,15 @@ const CP: i32 = 2000;
 const DURABILITY: i32 = 100;
 
 /// The most losses that a table can tell apart.
-const MOST_LOSSES: usize = 5;
+pub(super) const MOST_LOSSES: usize = 5;
 
 /// The losses that a table tells apart. The first one is 0. In adversarial mode the last one is
 /// `u16::MAX`, so every loss is one of them or between two of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Losses {
     /// In ascending order. The places from `count` on are `u16::MAX`.
-    values: [u16; MOST_LOSSES],
-    count: usize,
+    pub values: [u16; MOST_LOSSES],
+    pub count: usize,
 }
 
 impl Losses {
@@ -261,7 +275,7 @@ impl Losses {
 
     /// The first of the losses that is at least `loss`. A search would be hard to predict.
     #[inline]
-    fn level(&self, loss: i32) -> usize {
+    pub fn level(&self, loss: i32) -> usize {
         let lower = self
             .values
             .map(|other| usize::from(i32::from(other) < loss));

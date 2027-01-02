@@ -2,15 +2,10 @@
 //! normalization. Every retained child carries the tighter of its
 //! parent's bound and its own, except that a finish has an exact score.
 use super::{
-    Candidate, CheckedSettings, Label, LabelFields, PooledQualityBound, Recorded,
-    progress::Breakpoints,
+    Candidate, CheckedSettings, Label, LabelFields, QualityBound, Recorded, progress::Breakpoints,
+    quality_bound::Frozen,
 };
-use crate::tropical::{
-    bound_table,
-    layer::PendingLabel,
-    shared_action::SharedAction,
-    template_graph::{BoxedView, Frozen},
-};
+use crate::tropical::{bound_table, layer::PendingLabel, shared_action::SharedAction};
 
 use dp_tables::memory::OutOfMemory;
 
@@ -48,7 +43,7 @@ impl Cut {
 pub(super) struct Expansion<'a> {
     settings: CheckedSettings,
     breakpoints: &'a Breakpoints,
-    quality_bound: &'a PooledQualityBound,
+    quality_bound: &'a QualityBound,
     depth: u16,
     cut: Cut,
 }
@@ -57,7 +52,7 @@ impl<'a> Expansion<'a> {
     pub fn new(
         settings: CheckedSettings,
         breakpoints: &'a Breakpoints,
-        quality_bound: &'a PooledQualityBound,
+        quality_bound: &'a QualityBound,
         depth: u16,
         cut: Cut,
     ) -> Self {
@@ -75,7 +70,7 @@ impl<'a> Expansion<'a> {
         self,
         source: &Label,
         parent: u32,
-        shared: &SharedAction<Frozen<'_, BoxedView>>,
+        shared: &SharedAction<Frozen<'_>>,
         upper: Option<i32>,
     ) -> Option<Label> {
         let sim = &self.settings.simulator_settings;

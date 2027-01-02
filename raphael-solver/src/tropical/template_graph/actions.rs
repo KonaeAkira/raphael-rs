@@ -148,10 +148,7 @@ impl<V: Fn(&Craft) -> ReducedState + Sync> Explorer<'_, V> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tropical::template_graph::{
-        Losses, Setup,
-        table::{UNCOUNTED, craft},
-    };
+    use crate::tropical::template_graph::{Losses, Setup, UNCOUNTED};
 
     #[test]
     fn a_step_restores_as_many_units_as_the_simulator() {
@@ -173,8 +170,9 @@ mod tests {
                 value: 0,
             };
             let explorer = Explorer::new(&setup, reduce);
-            let units =
-                |state: &SimulationState| reduce(&craft(&settings, state, UNCOUNTED)).budget;
+            let units = |state: &SimulationState| {
+                reduce(&Craft::from_simulation(&settings, state, UNCOUNTED)).budget
+            };
             for durability in (1..=max_durability).take(40) {
                 let mut state = SimulationState::new(&settings);
                 state.durability = durability;

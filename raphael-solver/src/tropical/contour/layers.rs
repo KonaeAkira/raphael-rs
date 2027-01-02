@@ -2,7 +2,7 @@
 use super::{
     Label, Pending, QueuedLayer, Steps,
     expand::Cut,
-    quality_bound::Ceiling,
+    quality_bound::RootBound,
     runs::{Older, join, skip_below},
 };
 use crate::tropical::layer::{
@@ -215,7 +215,7 @@ fn into_sources(
     queued: QueuedLayer<Label>,
     waiting: SortedLabels,
     cut: Cut,
-    ceiling: Ceiling,
+    root_bound: RootBound,
     expanded: &Expanded,
 ) -> Result<SortedLabels, OutOfMemory> {
     let (depth, mut layer) = queued.into_depth_and_layer();
@@ -252,7 +252,7 @@ fn into_sources(
             same,
             shorter,
         };
-        let left = join(&new, older, ceiling, memory)?;
+        let left = join(&new, older, root_bound, memory)?;
         let labels = memory.collect(left.iter().map(|&i| {
             let i = i as usize;
             *(old.get(i)).unwrap_or_else(|| new.get(i - old.len()))
@@ -391,13 +391,13 @@ impl Layers {
         queued: QueuedLayer<Label>,
         width: NonZeroUsize,
         cut: Cut,
-        ceiling: Ceiling,
+        root_bound: RootBound,
     ) -> Result<Arc<SortedLabels>, OutOfMemory> {
         let depth = queued.depth();
         let row = usize::from(depth);
         grow(&mut self.waiting, row)?;
         let waiting = std::mem::take(&mut self.waiting[row]);
-        let sources = into_sources(queued, waiting, cut, ceiling, &self.expanded)?;
+        let sources = into_sources(queued, waiting, cut, root_bound, &self.expanded)?;
         let (sources, waiting) = sources.split(width, &self.memory)?;
         self.waiting[row] = waiting;
         // A later pass finds new labels of this depth only if labels of a shorter length wait. Only
@@ -412,8 +412,8 @@ impl Layers {
 #[cfg(test)]
 impl SortedLabels {
     /// Sort `labels` and remove the dominated ones.
-    pub fn new(labels: Vec<Label>, ceiling: Ceiling) -> Self {
-        Self::from_sorted(crate::tropical::layer::pruned(labels, ceiling))
+    pub fn new(labels: Vec<Label>, root_bound: RootBound) -> Self {
+        Self::from_sorted(crate::tropical::layer::pruned(labels, root_bound))
     }
 
     fn from_sorted(labels: Vec<Label>) -> Self {
@@ -435,9 +435,9 @@ impl SortedLabels {
 #[cfg(test)]
 impl Layers {
     /// Let several labels wait at depth 0.
-    pub fn with_waiting(labels: Vec<Label>, ceiling: Ceiling) -> Self {
+    pub fn with_waiting(labels: Vec<Label>, root_bound: RootBound) -> Self {
         Self {
-            waiting: vec![SortedLabels::new(labels, ceiling)],
+            waiting: vec![SortedLabels::new(labels, root_bound)],
             expanded: Expanded::default(),
             memory: MemoryBudget::unlimited(),
         }
@@ -468,7 +468,7 @@ fn a_queued_label_waits_for_its_depth() {
         for step in 1..=steps {
             assert!(pending.waiting());
             // Pruning keeps the depths of empty layers.
-            pending.prune(Ceiling::without_table(0)).unwrap();
+            pending.prune(RootBound::without_table(0)).unwrap();
             assert_eq!(pending.next_depth(), step - 1);
             let (depth, layer) = pending.advance().into_depth_and_layer();
             assert_eq!(depth, step - 1);
@@ -486,7 +486,7 @@ fn groups_give_the_same_sources_as_one_sort() {
 
     let start = SimulationState::new(&settings(&[Action::BasicTouch]).simulator_settings);
     let action = super::ActionCombo::Single(Action::BasicTouch);
-    let ceiling = Ceiling::without_table(1000);
+    let root_bound = RootBound::without_table(1000);
     let parents = |labels: &[Label]| {
         let mut parents: Vec<u32> = labels.iter().map(|label| label.parent).collect();
         parents.sort_unstable();
@@ -517,7 +517,7 @@ fn groups_give_the_same_sources_as_one_sort() {
             queued,
             SortedLabels::default(),
             cut,
-            ceiling,
+            root_bound,
             &Expanded::default(),
         )
         .unwrap()
@@ -525,7 +525,7 @@ fn groups_give_the_same_sources_as_one_sort() {
         assert!(sources.is_sorted_by_key(Label::key));
         labels.retain(|label| label.upper >= 4);
         let eligible = labels.len();
-        let expected = pruned(labels, ceiling);
+        let expected = pruned(labels, root_bound);
         // The larger layer has more labels with each key.
         let most = if count == 2_000 {
             eligible
@@ -559,13 +559,13 @@ fn ties_are_split_in_the_order_of_their_keys() {
         })
     });
     let labels: Vec<_> = labels.collect();
-    let ceiling = Ceiling::without_table(1000);
+    let root_bound = RootBound::without_table(1000);
     let memory = MemoryBudget::unlimited();
     let parents = |labels: &[Label]| -> Vec<_> { labels.iter().map(|x| x.parent).collect() };
     let mut sorted = labels.clone();
     sorted.sort_by_key(|label| (Reverse(label.rank()), label.key(), label.durability));
     for width in 1..labels.len() {
-        let layer = SortedLabels::new(labels.clone(), ceiling);
+        let layer = SortedLabels::new(labels.clone(), root_bound);
         assert!(
             layer
                 .groups
@@ -606,7 +606,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
             action: None,
         })
     };
-    let ceiling = Ceiling::without_table(1000);
+    let root_bound = RootBound::without_table(1000);
     let memory = MemoryBudget::unlimited();
     let cut = Cut::new(None, 0, 1000);
     // `into_sources` uses several threads only for the second count.
@@ -619,7 +619,7 @@ fn small_and_large_layers_lose_the_labels_that_expanded_labels_cover() {
                 QueuedLayer::new(depth, labels),
                 SortedLabels::default(),
                 cut,
-                ceiling,
+                root_bound,
                 expanded,
             )
             .unwrap()
@@ -652,12 +652,12 @@ fn history_removes_exactly_the_labels_that_an_expanded_label_dominates() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     let memory = MemoryBudget::unlimited();
     let mut dropped = 0;
-    for (ceiling, losses) in [10, 5]
-        .map(|root| Ceiling::from_root(10, Some(root)).unwrap())
+    for (root_bound, losses) in [10, 5]
+        .map(|root| RootBound::from_root(10, Some(root)).unwrap())
         .into_iter()
-        .flat_map(|ceiling| [1, 4].map(|losses| (ceiling, losses)))
+        .flat_map(|root_bound| [1, 4].map(|losses| (root_bound, losses)))
     {
-        let steps = Steps::Same(ceiling);
+        let steps = Steps::Same(root_bound);
         let mut expanded = Expanded::default();
         let mut before: Vec<Label> = Vec::new();
         for _ in 0..4 {
@@ -733,7 +733,7 @@ fn an_expanded_label_removes_labels_with_one_step_more() {
             queued,
             SortedLabels::default(),
             cut,
-            Ceiling::without_table(100),
+            RootBound::without_table(100),
             expanded,
         )
         .unwrap()
@@ -773,10 +773,10 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
     let cut = |floor| Cut::new(None, floor, 1000);
     // `into_sources` uses several threads only for the second count.
     for (count, spread, repeats) in [(200, 2, 100), (40_000, 40, 2)] {
-        for (ceiling, _) in [10, 5]
-            .map(|upper| Ceiling::from_root(10, Some(upper)).unwrap())
+        for (root_bound, _) in [10, 5]
+            .map(|upper| RootBound::from_root(10, Some(upper)).unwrap())
             .into_iter()
-            .flat_map(|ceiling| (0..repeats).map(move |i| (ceiling, i)))
+            .flat_map(|root_bound| (0..repeats).map(move |i| (root_bound, i)))
         {
             let mut parent = 0;
             let mut labels = || -> Vec<Label> {
@@ -802,12 +802,12 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             };
             let sources = |labels: &[Label], waiting, floor, expanded: &Expanded| {
                 let queued = QueuedLayer::new(4, labels.iter().copied());
-                into_sources(queued, waiting, cut(floor), ceiling, expanded).unwrap()
+                into_sources(queued, waiting, cut(floor), root_bound, expanded).unwrap()
             };
             let [shorter, first, last, second] = std::array::from_fn(|_| labels());
             let none = SortedLabels::default;
             let mut expanded = Expanded::default();
-            let shorter = SortedLabels::new(shorter, ceiling);
+            let shorter = SortedLabels::new(shorter, root_bound);
             expanded.add(3, shorter, &memory).unwrap();
             let left = sources(&first, none(), 0, &expanded);
             let width = NonZeroUsize::new(left.len() / 3).unwrap();
@@ -820,7 +820,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
                     >= rest.joined().iter().map(Label::rank).max()
             );
             expanded.add(4, waiting, &memory).unwrap();
-            let last = SortedLabels::new(last, ceiling);
+            let last = SortedLabels::new(last, root_bound);
             expanded.add(3, last, &memory).unwrap();
 
             let all = [rest.joined(), second.clone()].concat();
@@ -829,7 +829,7 @@ fn waiting_labels_give_the_same_sources_as_new_ones() {
             assert!(actual.joined().is_sorted_by_key(Label::key));
             let states = |labels: &SortedLabels| {
                 let mut states: Vec<_> = (labels.joined().iter())
-                    .map(|label| (label.key(), label.term(Steps::Same(ceiling))))
+                    .map(|label| (label.key(), label.term(Steps::Same(root_bound))))
                     .map(|(key, term)| (key, term.coefficient, term.powers))
                     .collect();
                 states.sort_unstable();
@@ -866,7 +866,7 @@ fn the_choice_of_the_best_labels_ignores_the_order_of_labels_with_one_key() {
             })
         })
         .collect();
-    let sorted = SortedLabels::new(labels, Ceiling::without_table(10)).joined();
+    let sorted = SortedLabels::new(labels, RootBound::without_table(10)).joined();
     let mut reversed: Vec<_> = sorted.iter().rev().copied().collect();
     reversed.sort_by_key(Label::key);
     let memory = MemoryBudget::unlimited();
@@ -913,8 +913,8 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
             action: None,
         })
     };
-    let ceiling = Ceiling::without_table(100);
-    let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], ceiling);
+    let root_bound = RootBound::without_table(100);
+    let mut layers = Layers::with_waiting(vec![label(1, 9), label(5, 1)], root_bound);
     let mut advance = |depth, labels: &[Label], width| {
         let width = NonZeroUsize::new(width).unwrap();
         let sources = layers
@@ -922,7 +922,7 @@ fn new_labels_are_compared_with_all_expanded_labels_one_step_shorter() {
                 QueuedLayer::new(depth, labels.iter().copied()),
                 width,
                 Cut::new(None, 0, 100),
-                ceiling,
+                root_bound,
             )
             .unwrap();
         let labels: Vec<_> = (sources.joined().iter())

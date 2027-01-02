@@ -1,20 +1,18 @@
-//! The tables of Contour.
-use super::{
-    Amounts, Craft, Losses, MOST_LOSSES, ReducedState, Steps, Template, Weights,
-    explore::{Explorer, Setup},
-    numbers,
-    pooled::{NODE_LIMIT, PooledEdge},
-    round_up, weigh,
-};
+//! One table of the bound: the graph, the plan, the filled cells and the lookups.
+use super::{select::ColumnWidth, state::PooledTerms};
 use crate::tropical::{
     bound_table::{Finished, FrozenBound},
     state_block::States,
+    template_graph::{
+        Amounts, Craft, Losses, MOST_LOSSES, PooledEdge, ReducedState, Rounding, Setup, Template,
+        UNCOUNTED, Weights, numbers, pooled_graph, round_up, weigh,
+    },
 };
 use dp_tables::{
     AtomicFlag, BuildError, Capped, Estimate, Graph, Place, Plan, Position, Recurrence, Refusal,
     Scratch, Table as Filled, memory::MemoryBudget,
 };
-use raphael_sim::{Effects, Settings, SimulationState};
+use raphael_sim::{Effects, SimulationState};
 use std::num::NonZeroUsize;
 use tropical_algebra::number::Number;
 use wide::{CmpGt, CmpLt, i32x8};
@@ -26,9 +24,16 @@ pub(in crate::tropical) type QualityRule =
         i32,
     ) -> Result<Recurrence<Template, PooledEdge>, BuildError>;
 
+// The most amounts of budget that can share cells. A lookup can then round the budget up by almost
+// all of them, so a table shares cells only if it does not fit otherwise.
+// The limit was chosen by measuring 35 setups that need shared cells.
+const MOST_SHARED: NonZeroUsize = NonZeroUsize::new(3).unwrap();
+
 /// The graph with its budgets. The tables of all progress steps use the same one.
-pub struct Merged<'g, V> {
-    explorer: Explorer<'g, V>,
+pub(super) struct Merged<'g> {
+    setup: &'g Setup,
+    terms: PooledTerms,
+    weights: Weights,
     budget_step: i32,
     quality: Recurrence<Template, PooledEdge>,
 }
@@ -42,96 +47,79 @@ const NOTHING: SimulationState = SimulationState {
     effects: Effects::new(),
 };
 
-/// More steps than any craft takes, for a table that does not count them.
-pub(super) const UNCOUNTED: i32 = 1000;
-
-/// `steps_left` counts only for a table that counts steps.
-pub(super) fn craft(settings: &Settings, state: &SimulationState, steps_left: i32) -> Craft {
-    // Manipulation cannot restore durability on the last step.
-    let turns = i32::from(state.effects.manipulation()).min((steps_left - 1).max(0));
-    Craft {
-        buffs: state.effects.with_manipulation(0),
-        cp: state.cp.into(),
-        durability: i32::from(state.durability.div_ceil(5)) + 1 + turns,
-        progress_left: i32::from(settings.max_progress) - i32::from(state.progress),
-        quality: state.quality.into(),
-        quality_left: i32::from(settings.max_quality) - i32::from(state.quality),
-        steps_left,
-    }
-}
-
-impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
-    pub fn new(
+impl<'g> Merged<'g> {
+    pub(super) fn new(
         setup: &'g Setup,
-        reduce: V,
-        budget_step: i32,
+        terms: PooledTerms,
         memory: &MemoryBudget,
         stop: &AtomicFlag,
         quality_with_cp_and_durability: QualityRule,
     ) -> Result<Self, BuildError> {
-        let mut explorer = Explorer::new(setup, reduce);
         let settings = &setup.settings;
-        let explored = explorer.explore(NODE_LIMIT, memory, stop, |explorer, node, sources| {
-            explorer.moves(node, sources, budget_step)
-        });
-        let mut graph = explored?;
-        // Only nodes that differ in their loss are often equal.
-        if settings.adversarial {
-            graph = graph.merge_equal()?;
-        }
-        let start = craft(settings, &SimulationState::new(settings), UNCOUNTED);
-        let [pooled_cp, progress, _] = numbers(reduce(&start));
+        let budget_step = terms.budget_step();
+        let (graph, weights) = pooled_graph(
+            setup,
+            |craft| terms.reduce(craft),
+            budget_step,
+            memory,
+            stop,
+        )?;
+        let start = Craft::from_simulation(settings, &SimulationState::new(settings), UNCOUNTED);
+        let [pooled_cp, progress, _] = numbers(terms.reduce(&start));
         let pooled_cp =
             u16::try_from(pooled_cp.div_euclid(budget_step)).map_err(|_| Refusal::TooLarge)?;
         let quality = quality_with_cp_and_durability(&graph, pooled_cp, progress)?
             .reach_group(|state| state.buffs.strip_quality_effects())?
             .node_order(|state| (state.loss, state.buffs.into_bits()))?;
         Ok(Self {
-            explorer,
+            setup,
+            terms,
+            weights,
             budget_step,
             quality,
         })
     }
 
-    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `most_shared`
+    /// Offer `accept` each whole table that fits in `bytes`, until it takes one. At most `MOST_SHARED`
     /// amounts of budget share their cells, and the first table shares none. `refusals` gets the
     /// reason for each table that is refused.
-    pub fn whole_table<T>(
+    pub(super) fn whole_table<T>(
         &self,
         needs_step: i32,
-        most_shared: NonZeroUsize,
+        width: ColumnWidth,
         bytes: usize,
         stop: &AtomicFlag,
         refusals: &mut Vec<Refusal>,
-        mut accept: impl FnMut(Planned<V>) -> Result<T, BuildError>,
+        mut accept: impl FnMut(TablePlan) -> Result<T, BuildError>,
     ) -> Result<Option<T>, BuildError> {
-        let Explorer {
+        let Self {
             setup,
-            reduce,
+            terms,
             weights,
             ..
-        } = self.explorer;
-        let size = Steps {
+        } = *self;
+        let size = Rounding {
             budget: self.budget_step,
             needs: needs_step,
         };
         let scratch = Scratch { bytes, stop };
         let cells = self.quality.layout_at(needs_step, &scratch)?;
-        if cells.cell_bytes::<Capped>(most_shared)? > bytes {
+        if cells.cell_bytes::<Capped>(MOST_SHARED)? > bytes {
             return Err(Refusal::TooLarge.into());
         }
         let cap = setup.settings.max_quality;
         let plan = cells.earns(Capped { cap }, |edge| edge.quality)?;
-        for shared in (1..=most_shared.get()).filter_map(NonZeroUsize::new) {
+        for shared in (1..=MOST_SHARED.get()).filter_map(NonZeroUsize::new) {
             let cells = plan.clone().share_budgets(shared)?;
             let estimate = cells.estimate();
             if estimate.peak_bytes > bytes {
                 refusals.push(Refusal::TooLarge);
                 continue;
             }
-            let planned = Planned {
+            let planned = TablePlan {
+                width,
                 setup: setup.clone(),
-                reduce,
+                terms,
                 weights,
                 size,
                 cells,
@@ -146,7 +134,7 @@ impl<'g, V: Fn(&Craft) -> ReducedState + Copy + Sync> Merged<'g, V> {
 }
 
 /// `None` if the table is refused. Another one may still work, so `refusals` gets the reason.
-pub fn accepted<T>(
+pub(super) fn accepted<T>(
     result: Result<T, BuildError>,
     refusals: &mut Vec<Refusal>,
 ) -> Result<Option<T>, BuildError> {
@@ -160,42 +148,26 @@ pub fn accepted<T>(
     }
 }
 
-pub type BoxedView = Box<dyn Fn(&Craft) -> ReducedState + Send + Sync>;
-
 /// `Table` before it is filled.
-pub struct Planned<V> {
+pub(super) struct TablePlan {
+    pub(super) width: ColumnWidth,
     setup: Setup,
-    reduce: V,
+    terms: PooledTerms,
     weights: Weights,
-    size: Steps,
+    size: Rounding,
     cells: Plan<Template, Capped>,
     estimate: Estimate,
 }
 
-impl<V: Fn(&Craft) -> ReducedState> Planned<V> {
-    /// The same plan with a type that has a name.
-    pub fn boxed(self) -> Planned<BoxedView>
-    where
-        V: Send + Sync + 'static,
-    {
-        Planned {
-            setup: self.setup,
-            reduce: Box::new(self.reduce),
-            weights: self.weights,
-            size: self.size,
-            cells: self.cells,
-            estimate: self.estimate,
-        }
-    }
-
-    pub fn estimate(&self) -> Estimate {
+impl TablePlan {
+    pub(super) fn estimate(&self) -> Estimate {
         self.estimate
     }
 
-    pub fn fill(self, stop: &AtomicFlag) -> Result<Table<V>, BuildError> {
+    pub(super) fn fill(self, stop: &AtomicFlag) -> Result<Table, BuildError> {
         Ok(Table {
             setup: self.setup,
-            reduce: self.reduce,
+            terms: self.terms,
             weights: self.weights,
             size: self.size,
             cells: self.cells.reserve()?.fill(stop)?,
@@ -203,17 +175,17 @@ impl<V: Fn(&Craft) -> ReducedState> Planned<V> {
     }
 }
 
-pub struct Table<V> {
+pub(in crate::tropical) struct Table {
     setup: Setup,
-    reduce: V,
+    terms: PooledTerms,
     weights: Weights,
-    size: Steps,
+    size: Rounding,
     cells: Filled<Template, Capped>,
 }
 
 /// A table with everything that is the same for all crafts with some buffs.
-pub struct Frozen<'t, V> {
-    table: &'t Table<V>,
+pub(in crate::tropical) struct Frozen<'t> {
+    table: &'t Table,
     /// The reduced state of a craft that has only the buffs.
     constants: [i32; 3],
     /// The place of each of `Setup::losses`, or `None` if the table does not have it.
@@ -222,15 +194,16 @@ pub struct Frozen<'t, V> {
 }
 
 /// Less than every bound.
-pub const NO_WALK: i32 = -1;
+pub(super) const NO_WALK: i32 = -1;
 
-impl<V: Fn(&Craft) -> ReducedState> Table<V> {
+impl Table {
     /// Return `None` if the table has no crafts with these buffs.
-    pub fn freeze(&self, effects: Effects) -> Option<Frozen<'_, V>> {
+    pub(super) fn freeze(&self, effects: Effects) -> Option<Frozen<'_>> {
         let settings = &self.setup.settings;
-        // `craft` adds the turns of Manipulation to the durability.
-        let craft = craft(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
-        let reduced = (self.reduce)(&craft);
+        // `from_simulation` adds the turns of Manipulation to the durability.
+        let craft =
+            Craft::from_simulation(settings, &SimulationState { effects, ..NOTHING }, UNCOUNTED);
+        let reduced = self.terms.reduce(&craft);
         let buffs = reduced.buffs;
         let node_map = self.cells.node_map();
         let losses = self.setup.losses;
@@ -248,7 +221,7 @@ impl<V: Fn(&Craft) -> ReducedState> Table<V> {
     }
 
     /// The most quality that the craft can finish with, at most the maximum, or `NO_WALK`.
-    pub fn upper(&self, state: SimulationState) -> i32 {
+    pub(in crate::tropical::contour) fn upper(&self, state: SimulationState) -> i32 {
         let Setup {
             settings, losses, ..
         } = &self.setup;
@@ -257,7 +230,9 @@ impl<V: Fn(&Craft) -> ReducedState> Table<V> {
             budget,
             needs,
             value,
-        } = (self.reduce)(&craft(settings, &state, UNCOUNTED));
+        } = self
+            .terms
+            .reduce(&Craft::from_simulation(settings, &state, UNCOUNTED));
         let budget = budget.div_euclid(self.size.budget);
         let demand = round_up(needs, self.size.needs);
         let [a, b] = losses.cases(state.unreliable_quality);
@@ -285,7 +260,7 @@ impl<V: Fn(&Craft) -> ReducedState> Table<V> {
     }
 }
 
-impl<V: Fn(&Craft) -> ReducedState> FrozenBound for Frozen<'_, V> {
+impl FrozenBound for Frozen<'_> {
     const FINISHED: Finished = Finished::Keep;
 
     /// `Table::upper` for crafts with the buffs.

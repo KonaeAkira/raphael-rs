@@ -12,7 +12,7 @@ pub(super) use crate::tropical::template_graph::horizon::Axis;
 use crate::tropical::{
     TABLE_BYTES, Updates,
     bound_table::{BoundTable, Finished, FrozenBound},
-    contour::PlannedBound,
+    contour::quality_bound::QualityBoundPlan,
     polyfill::{PERFECTION_UNITS, Repair},
     state_block::States,
     template_graph::{self, Change, Counted, Craft, Edge, Losses, Setup, Template, horizon::Terms},
@@ -932,7 +932,7 @@ impl Bound {
         let mut current = 1;
         let mut stopped_early = false;
         let small_work =
-            PlannedBound::small_work(&settings.simulator_settings, prices.graph.way_count());
+            QualityBoundPlan::small_work(&settings.simulator_settings, prices.graph.way_count());
         while !prices.full(current) {
             let first_price = prices.tables.is_empty();
             match prices.add(price) {

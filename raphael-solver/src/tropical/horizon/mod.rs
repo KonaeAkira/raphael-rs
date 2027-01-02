@@ -11,7 +11,7 @@ use super::{
     Candidate, CheckedSettings, CraftSettings, Query, Score, Statistics, TableCost, Updates,
     best_quality,
     bound_table::{self, BoundTable, FrozenBound},
-    contour::{ColumnWidth, PooledQualityBound},
+    contour::quality_bound::{ColumnWidth, QualityBound},
     layer::{Pending, PendingLabel, PrunedLayer, SameDepth, group_by_effects},
     polyfill, reversed,
     shared_action::SharedAction,
@@ -499,7 +499,7 @@ fn join(
 struct Checks<'a> {
     settings: HorizonSettings,
     bound: LayerBound<'a>,
-    quality_bound: Option<&'a PooledQualityBound>,
+    quality_bound: Option<&'a QualityBound>,
     durability: Option<&'a ProgressInSteps>,
 }
 

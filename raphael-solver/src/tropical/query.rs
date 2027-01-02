@@ -7,10 +7,9 @@ use raphael_sim::{Action, SimulationState, StellarSteadyHand};
 
 use super::{
     MEMORY, Statistics, TableCost,
-    contour::{ColumnWidth, PlannedBound, PooledQualityBound},
+    contour::quality_bound::{ColumnWidth, QualityBound, QualityBoundPlan, QualityRule},
     horizon::RewardRule,
     polyfill::{MAX_STEP_CP, MAX_STEP_DURABILITY, ProgressCallback},
-    template_graph::QualityRule,
 };
 use crate::{AtomicFlag, SolverException, SolverSettings};
 use dp_tables::memory::MemoryBudget;
@@ -112,8 +111,8 @@ pub(super) struct Query<'a> {
     reward: RewardRule,
     quality: QualityRule,
     /// The plan of the bound, from the first call that reads it until the bound is built.
-    planned: Cell<Option<PlannedBound>>,
-    quality_bound: OnceCell<PooledQualityBound>,
+    planned: Cell<Option<QualityBoundPlan>>,
+    quality_bound: OnceCell<QualityBound>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,40 +170,43 @@ impl<'a> Query<'a> {
         self.progress.report(processed);
     }
 
-    /// See `PlannedBound::fill_bytes`.
+    /// See `QualityBoundPlan::fill_bytes`.
     pub(super) fn quality_bound_bytes(&self) -> Result<usize, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         self.read_plan(|planned| planned.fill_bytes())
     }
 
-    pub(super) fn cached_quality_bound(&self) -> Option<&PooledQualityBound> {
+    pub(super) fn cached_quality_bound(&self) -> Option<&QualityBound> {
         self.quality_bound.get()
     }
 
-    fn take_plan(&self) -> Result<PlannedBound, SolverException> {
+    fn take_plan(&self) -> Result<QualityBoundPlan, SolverException> {
         match self.planned.take() {
             Some(planned) => Ok(planned),
-            None => PlannedBound::new(self.settings, self.quality, &self.memory, self.stop),
+            None => QualityBoundPlan::new(self.settings, self.quality, &self.memory, self.stop),
         }
     }
 
     /// Estimating the fill must leave the plan available to either search.
-    fn read_plan<T>(&self, read: impl FnOnce(&PlannedBound) -> T) -> Result<T, SolverException> {
+    fn read_plan<T>(
+        &self,
+        read: impl FnOnce(&QualityBoundPlan) -> T,
+    ) -> Result<T, SolverException> {
         let planned = self.take_plan()?;
         let value = read(&planned);
         self.planned.set(Some(planned));
         Ok(value)
     }
 
-    /// See `PlannedBound::cost`.
+    /// See `QualityBoundPlan::cost`.
     pub(super) fn quality_bound_cost(&self) -> Result<TableCost, SolverException> {
         // The closure makes formal verification easier than a method path does.
         #[expect(clippy::redundant_closure_for_method_calls)]
         self.read_plan(|planned| planned.cost())
     }
 
-    /// See `PlannedBound::column_width`.
+    /// See `QualityBoundPlan::column_width`.
     pub(super) fn quality_bound_column_width(
         &self,
     ) -> Result<Option<ColumnWidth>, SolverException> {
@@ -217,12 +219,12 @@ impl<'a> Query<'a> {
     pub(super) fn quality_with_cp_and_durability(
         &self,
         stats: &mut Statistics,
-    ) -> Result<&PooledQualityBound, SolverException> {
+    ) -> Result<&QualityBound, SolverException> {
         let quality_bound = match self.quality_bound.get() {
             Some(quality_bound) => quality_bound,
             None => {
                 let planned = self.take_plan()?;
-                let built = PooledQualityBound::build(planned, self.stop, stats)?;
+                let built = QualityBound::build(planned, self.stop, stats)?;
                 self.quality_bound.get_or_init(|| built)
             }
         };
@@ -237,12 +239,12 @@ impl<'a> Query<'a> {
         let planned = self.planned.get_mut();
         if planned
             .as_ref()
-            .is_some_and(PlannedBound::ran_out_of_memory)
+            .is_some_and(QualityBoundPlan::ran_out_of_memory)
         {
             *planned = None;
         }
         let bound = self.quality_bound.get();
-        if bound.is_some_and(PooledQualityBound::ran_out_of_memory) {
+        if bound.is_some_and(QualityBound::ran_out_of_memory) {
             self.quality_bound.take();
         }
     }
@@ -281,7 +283,7 @@ impl<'a> Query<'a> {
     pub(super) fn without_table(self) -> Self {
         assert!(
             self.quality_bound
-                .set(PooledQualityBound::unavailable(self.settings.max_quality()))
+                .set(QualityBound::unavailable(self.settings.max_quality()))
                 .is_ok()
         );
         self
