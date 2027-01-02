@@ -262,7 +262,7 @@ fn cp_sweep_matches_pairwise_dominance() {
                 !labels
                     .iter()
                     .enumerate()
-                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().covers(x.term()))
+                    .any(|(j, y)| i != j && x.key() == y.key() && y.term().dominates(x.term()))
             );
         }
     }

@@ -261,7 +261,7 @@ impl Label {
         effects == other_effects
             && self.state.progress == other.state.progress
             && self.state.durability >= other.state.durability
-            && self.term().covers(other.term())
+            && self.term().dominates(other.term())
             && manipulation >= other_timers.manipulation
             && great_strides >= other_timers.great_strides
             && stellar_steady_hand >= other_timers.stellar_steady_hand
@@ -324,7 +324,7 @@ fn prune(
             // `unreliable_quality`. For the others, look for one label that covers both.
             if best[t] >= q
                 && (x.unreliable_quality() == 0
-                    || (order[group..used].iter().rev()).any(|y| y.term().covers(x.term())))
+                    || (order[group..used].iter().rev()).any(|y| y.term().dominates(x.term())))
             {
                 continue;
             }

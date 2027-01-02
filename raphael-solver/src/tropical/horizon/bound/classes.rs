@@ -244,7 +244,7 @@ impl<'a> Classes<'a> {
             term: Holdings::ONE,
         };
         let covers =
-            |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.covers(b.term);
+            |a: &Move, b: &Move| keys[a.child].includes(keys[b.child]) && a.term.dominates(b.term);
         // Keep only the moves that no other move covers.
         let keep = |(class, moves)| {
             let mut kept = Vec::new();

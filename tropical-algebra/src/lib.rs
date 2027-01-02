@@ -2,8 +2,8 @@
 //! takes the better reward. At prices `[x, y, ..] / m`, `q C^c D^d ..` has integer numerator
 //! `m*q + c*x + d*y + ..`.
 pub mod number;
+pub mod pareto_front;
 pub mod simplex;
-pub mod skyline;
 
 use bytemuck::Zeroable;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign};
@@ -99,7 +99,7 @@ impl<const N: usize> Monomial<N> {
     }
 
     /// Whether this is worth at least as much as `other` at all nonnegative prices.
-    pub fn covers(self, other: Self) -> bool {
+    pub fn dominates(self, other: Self) -> bool {
         let powers = self.powers.iter().zip(&other.powers);
         // Compare all powers without an early exit, which lets the compiler vectorize this.
         (self.coefficient >= other.coefficient) & powers.fold(true, |all, (a, b)| all & (a >= b))

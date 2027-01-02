@@ -14,7 +14,7 @@ use std::cmp::Reverse;
 use std::num::NonZeroUsize;
 
 use raphael_sim::*;
-use tropical_algebra::{Monomial, skyline::Skyline};
+use tropical_algebra::{Monomial, pareto_front::Dominance};
 
 #[cfg(test)]
 use crate::{
@@ -211,7 +211,7 @@ enum Steps {
 // Removing covered labels is exact at a fixed depth, and also if the covering label has fewer
 // steps and was expanded. Higher durability may
 // upgrade an underfunded last Groundwork but cannot shorten a live prefix.
-impl Skyline<4> for Label {
+impl Dominance<4> for Label {
     type Context = Steps;
 
     fn same_run(self, other: Self) -> bool {
@@ -314,7 +314,7 @@ fn a_label_covers_another_one() {
         ([0, 0, max, max, max], [0, 0, 0, 0, 0], [false, true, true]),
     ] {
         let steps = [Steps::Same(root), Steps::Same(below), Steps::Fewer];
-        let covers = steps.map(|steps| label(a).term(steps).covers(label(b).term(steps)));
+        let covers = steps.map(|steps| label(a).term(steps).dominates(label(b).term(steps)));
         assert_eq!(covers, expected, "{a:?} {b:?}");
     }
 }

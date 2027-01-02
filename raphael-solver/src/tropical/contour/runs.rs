@@ -4,7 +4,7 @@ use std::ops::Range;
 use dp_tables::memory::{Buffer, ChunkList, MemoryBudget, OutOfMemory};
 use tropical_algebra::{
     Monomial,
-    skyline::{Kept, Skyline},
+    pareto_front::{Dominance, ParetoFront},
 };
 
 use super::{Label, Steps, TermFields, layers::Sorted, quality_bound::Ceiling};
@@ -161,8 +161,8 @@ pub(super) fn join(
     let new_start = waiting.labels.len() as u32;
     let runs = Runs::new(new, memory)?;
     let mut left = memory.buffer::<u32>(new.count() + waiting.labels.len())?;
-    let mut kept = Kept::new();
-    let mut added = Kept::new();
+    let mut kept = ParetoFront::new();
+    let mut added = ParetoFront::new();
     for (key, run) in runs.iter() {
         left.extend(waiting.below(key));
         let (old, shorter, same) = (waiting.run(key), shorter.run(key), same.run(key));
@@ -184,7 +184,7 @@ pub(super) fn join(
         added.clear();
         for x in run {
             let term = x.term(steps);
-            if !kept.covers(term) {
+            if !kept.dominates(term) {
                 kept.push(term);
                 left.push(new_start + x.index);
                 if !old.is_empty() {
@@ -195,7 +195,7 @@ pub(super) fn join(
         if first_new < left.len() && !old.is_empty() {
             let mut end = first_old;
             for i in first_old..left.len() {
-                if i >= first_new || !added.covers(old[i - first_old].term(steps)) {
+                if i >= first_new || !added.dominates(old[i - first_old].term(steps)) {
                     left[end] = left[i];
                     end += 1;
                 }
@@ -249,8 +249,9 @@ fn join_removes_exactly_the_covered_labels() {
         .flat_map(|ceiling| (0..200).map(move |round| (round, ceiling)))
     {
         let steps = Steps::Same(ceiling);
-        let covers =
-            |a: &Label, b: &Label, steps| a.key() == b.key() && a.term(steps).covers(b.term(steps));
+        let covers = |a: &Label, b: &Label, steps| {
+            a.key() == b.key() && a.term(steps).dominates(b.term(steps))
+        };
         // Of labels that cover each other, the one with the lowest `upper` and `parent` is kept.
         let left = |labels: &[Label]| -> Vec<Label> {
             let better = |a: &Label, b: &Label| {

@@ -12,7 +12,7 @@ use rayon::prelude::*;
 use std::hash::Hash;
 use tropical_algebra::{
     Monomial,
-    skyline::{self, Skyline},
+    pareto_front::{Dominance, remove_dominated},
 };
 use wide::u16x8;
 
@@ -29,7 +29,7 @@ pub struct Move {
     pub needs: u16,
 }
 
-impl Skyline<2> for Move {
+impl Dominance<2> for Move {
     type Context = ();
 
     fn same_run(self, other: Self) -> bool {
@@ -155,7 +155,7 @@ impl Merged {
                 }
             }
             merged.sort_unstable_by_key(|m| m.child);
-            let kept = skyline::remove_covered(merged, ());
+            let kept = remove_dominated(merged, ());
             merged.truncate(kept);
             merged.sort_unstable_by_key(|m| m.cost);
             Ok::<_, OutOfMemory>(())
