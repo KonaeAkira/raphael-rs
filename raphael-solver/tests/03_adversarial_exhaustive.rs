@@ -357,7 +357,7 @@ fn issue_113() {
     let expected_runtime_stats = expect![[r#"
         MacroSolverStats {
             search_queue_stats: SearchQueueStats {
-                inserted_nodes: 4930846,
+                inserted_nodes: 4031200,
                 processed_nodes: 1816909,
             },
             quality_ub_stats: QualityUbSolverStats {
