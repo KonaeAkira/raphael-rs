@@ -296,7 +296,8 @@ impl<'s, N: Node, E: Counted> GraphBuilder<'s, N, E> {
         row: impl IntoIterator<Item = Outcomes<(N, E)>>,
     ) -> Result<(), BuildError> {
         for outcomes in row {
-            // A method that takes `add_edge` as a closure makes small crafts 4 to 5% slower in Chrome.
+            // A method that takes `add_edge` as a closure makes solvers with small graphs 4 to 5%
+            // slower in Chrome.
             let numbered = match outcomes {
                 Outcomes::Single(a) => Outcomes::Single(self.add_edge(a)?),
                 Outcomes::Worst([a, b]) => Outcomes::Worst([self.add_edge(a)?, self.add_edge(b)?]),
